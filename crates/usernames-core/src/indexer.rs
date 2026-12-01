@@ -35,6 +35,7 @@ use crate::{
         Superseded,
         WindowError,
     },
+    protocol::Protocol,
 };
 
 /// The loop's knobs, resolved by the CLI. The chain itself is carried by the
@@ -107,15 +108,24 @@ impl Indexer {
     }
 
     /// Apply `logs` — every watched log past the cursor through block
-    /// `through`, in chain order — and commit them with the cursor. An error
-    /// leaves the cursor where it was. Returns how many events were NEW —
-    /// replayed journal rows are skipped by the window and not counted, so
-    /// the caller's log line stays honest.
-    async fn commit(&self, logs: &[Log], through: u64) -> anyhow::Result<usize> {
+    /// `through`, in chain order — and commit them with the cursor, and with
+    /// `protocol` when it was read for this window. An error leaves the
+    /// cursor where it was. Returns how many events were NEW — replayed
+    /// journal rows are skipped by the window and not counted, so the
+    /// caller's log line stays honest.
+    async fn commit(
+        &self,
+        logs: &[Log],
+        through: u64,
+        protocol: Option<&Protocol>,
+    ) -> anyhow::Result<usize> {
+        let contracts = &self.config.contracts;
         let mut window = self.writer.begin_window().await?;
         let mut applied = 0usize;
-        for log in logs {
-            match self.config.contracts.decode(log) {
+        // A protocol contract's logs only say when to read the protocol
+        // again, which the session did before this window.
+        for log in logs.iter().filter(|log| contracts.emits(log.address())) {
+            match contracts.decode(log) {
                 Ok(Some((event, position))) => {
                     if window.apply(&event, &position).await? {
                         applied += 1;
@@ -143,6 +153,9 @@ impl Indexer {
                     anyhow::bail!("undecodable log at block {:?}: {e}", log.block_number)
                 }
             }
+        }
+        if let Some(protocol) = protocol {
+            window.set_protocol(protocol).await?;
         }
         window.commit(through).await?;
         Ok(applied)
@@ -214,18 +227,38 @@ impl OneLine for anyhow::Error {
 struct Session<'a> {
     indexer: &'a Indexer,
     provider: RootProvider,
+    /// The protocol values as last stored, whose contracts the windows watch
+    /// beside the indexer's own.
+    protocol: Option<Protocol>,
+    /// Whether the next window reads the protocol whatever its logs: the
+    /// first window of every session does, so a value that changed while no
+    /// session ran, or a store from before protocol values, is read again.
+    stale: bool,
 }
 
 impl<'a> Session<'a> {
     /// A session over `indexer`'s endpoint.
     fn open(indexer: &'a Indexer) -> Self {
         let provider = indexer.config.provider(&indexer.rpc);
-        Self { indexer, provider }
+        Self {
+            indexer,
+            provider,
+            protocol: None,
+            stale: true,
+        }
     }
 
     /// Catch up now and again every poll interval, until cancelled.
-    async fn follow(self, cancel: &CancellationToken) -> anyhow::Result<()> {
+    async fn follow(mut self, cancel: &CancellationToken) -> anyhow::Result<()> {
         let interval = self.indexer.config.poll_interval;
+        self.protocol = self
+            .indexer
+            .writer
+            .store()
+            .state()
+            .await
+            .context("reading the protocol values")?
+            .protocol();
         loop {
             self.catch_up(cancel).await?;
             if cancel
@@ -241,7 +274,7 @@ impl<'a> Session<'a> {
     /// Read the head and commit every confirmed block past the cursor in
     /// `eth_getLogs` windows. A head that has not passed the cursor's
     /// confirmation depth costs no `eth_getLogs` call.
-    async fn catch_up(&self, cancel: &CancellationToken) -> anyhow::Result<()> {
+    async fn catch_up(&mut self, cancel: &CancellationToken) -> anyhow::Result<()> {
         let indexer = self.indexer;
         let config = &indexer.config;
         let (head, mut from) =
@@ -279,13 +312,45 @@ impl<'a> Session<'a> {
     }
 
     /// Fetch blocks `from..=to` and commit them with the cursor; how many
-    /// events were new.
-    async fn commit_fetched(&self, from: u64, to: u64) -> anyhow::Result<usize> {
+    /// events were new. A window holding an event that can change a
+    /// protocol value reads every value again at `to`, which takes in all
+    /// of the window's changes, and the contracts the new values name are
+    /// watched from the next window on.
+    async fn commit_fetched(&mut self, from: u64, to: u64) -> anyhow::Result<usize> {
         let logs = self.fetch(from, to).await?;
-        self.indexer
-            .commit(&logs, to)
+        let protocol = if self.stale || logs.iter().any(Protocol::changed_by) {
+            self.read_protocol(to).await
+        } else {
+            None
+        };
+        let applied = self
+            .indexer
+            .commit(&logs, to, protocol.as_ref())
             .await
-            .with_context(|| format!("blocks {from}..{to}"))
+            .with_context(|| format!("blocks {from}..{to}"))?;
+        if protocol.is_some() {
+            self.protocol = protocol;
+            self.stale = false;
+        }
+        Ok(applied)
+    }
+
+    /// Every protocol value at `block`, or `None` when the read failed: the
+    /// window commits without them and the next one reads again. The
+    /// resolution and escrow answers do not wait on these values, so their
+    /// failure never holds the cursor.
+    async fn read_protocol(&mut self, block: u64) -> Option<Protocol> {
+        let read =
+            Protocol::read(&self.provider, &self.indexer.config.contracts, block).await;
+        match read {
+            Ok(protocol) => Some(protocol),
+            Err(error) => {
+                let error = self.indexer.rpc.redact(&error.into());
+                tracing::warn!(%error, block, "protocol values unread; the next window reads them");
+                self.stale = true;
+                None
+            }
+        }
     }
 
     /// One `eth_getLogs` window, inclusive on both ends, in chain order.
@@ -294,7 +359,7 @@ impl<'a> Session<'a> {
             .indexer
             .config
             .contracts
-            .logs(&self.provider, from, to)
+            .logs(&self.provider, self.protocol.as_ref(), from..=to)
             .await
             .with_context(|| format!("the logs of blocks {from}..{to}"))?;
         // Every log has to sit in the window the cursor will pass.
