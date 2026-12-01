@@ -143,7 +143,7 @@ async fn two_first_starts_on_an_empty_database_build_it_once() {
     built_b.expect("the second start");
     MIGRATOR.run(&a).await.expect("a restart");
 
-    assert_eq!(a.applied().await, [1, 2, 3]);
+    assert_eq!(a.applied().await, [1, 2]);
     assert!(a.built().await);
     db.close().await;
 }
@@ -166,7 +166,7 @@ async fn a_database_001_built_takes_002_in_place_with_its_rows() {
 
     MIGRATOR.run(&pool).await.expect("migration 002 in place");
 
-    assert_eq!(pool.applied().await, [1, 2, 3]);
+    assert_eq!(pool.applied().await, [1, 2]);
     let kept: (i64, String, bool) =
         sqlx::query_as(include_str!("sql/chain_row_after_002.sql"))
             .bind(chain)
