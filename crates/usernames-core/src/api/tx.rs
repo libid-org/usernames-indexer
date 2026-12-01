@@ -29,6 +29,7 @@ pub(crate) async fn escrow(
     let page = params.on(&chain)?;
     let tx_hash = hash.parse_tx_hash()?;
     let chain_id = page.chain.unwrap_or_default();
+    state.synced(page.chain).await?;
 
     let read = state.store.tx_escrow(chain_id, tx_hash, page).await?;
     let block = read
