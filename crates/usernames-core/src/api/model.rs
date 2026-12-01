@@ -170,18 +170,6 @@ pub struct ChainStatus {
     pub platforms: Vec<PlatformStatus>,
 }
 
-/// How far one chain's index had got when an answer was read: its rows hold
-/// every event through `block`, and may hold later ones. A change landed at
-/// or before `block` shows in the answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IndexedThrough {
-    /// The chain.
-    pub chain_id: i64,
-    /// The chain's last indexed block.
-    pub block: u64,
-}
-
 /// One platform's protocol values on a chain, as its contracts answered them
 /// at the chain's `protocolBlock`. A value whose view reverts, or whose
 /// contract is not configured, is absent.
@@ -265,8 +253,6 @@ pub struct HandleBinding {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HandleResolution {
-    /// How far each chain the answer spans was indexed when it was read.
-    pub indexed_through: Vec<IndexedThrough>,
     /// The platform's short key, when this build knows the id.
     pub platform: Option<KnownPlatform>,
     /// The platform id the chain keys by.
@@ -344,8 +330,6 @@ pub struct AddressIdentity {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AddressResolution {
-    /// How far each chain the answer spans was indexed when it was read.
-    pub indexed_through: Vec<IndexedThrough>,
     /// The wallet asked about.
     pub address: Address,
     /// In chain, platform, id-node order.
@@ -860,8 +844,6 @@ pub struct Contribution {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AddressContributions {
-    /// How far each chain the answer spans was indexed when it was read.
-    pub indexed_through: Vec<IndexedThrough>,
     /// The address asked about.
     pub address: Address,
     /// Unix seconds of the oldest price the amounts are valued at: the
@@ -879,8 +861,6 @@ pub struct AddressContributions {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HandleAmounts {
-    /// How far each chain the answer spans was indexed when it was read.
-    pub indexed_through: Vec<IndexedThrough>,
     /// The handle, as far as the store knows it.
     pub handle: HandleRef,
     /// Unix seconds of the oldest price the amounts are valued at: the

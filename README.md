@@ -121,13 +121,6 @@ Every read spans every chain the store holds, and every result carries its
 `chainId`; `?chain=8453` narrows a read to one chain. Nothing about chains
 or contracts is configured on the API: the indexers wrote it.
 
-**How far an answer reaches.** `/v1/resolve/handle/…`,
-`/v1/resolve/handle-node/…`, `/v1/resolve/address/…`, `/v1/escrow/handle/…`,
-`/v1/escrow/node/…` and `/v1/escrow/refundable/…` carry `indexedThrough`:
-for each chain the read spans, its last indexed `block`, read before the
-rows. A change landed at or before that block is in the answer; one after
-it may not be yet.
-
 **Protocol values.** Each chain in `/v1/status` carries what its contracts
 answer about binding there, all read at one block, `protocolBlock`: the
 registry's `operationDomain`, `nodeKeyed` and `proofVerifier`, the
