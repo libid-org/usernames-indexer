@@ -1573,7 +1573,7 @@ async fn a_transaction_answers_the_escrow_payments_it_logged() {
 }
 
 #[tokio::test]
-async fn a_transaction_the_journal_holds_no_payment_of_is_not_indexed() {
+async fn a_transaction_the_journal_holds_no_payment_of_answers_none_at_its_block() {
     let suite = Suite::open(&SUITE, CHAIN).await;
     let carol = Address::repeat_byte(0xC0);
     suite
@@ -1583,12 +1583,13 @@ async fn a_transaction_the_journal_holds_no_payment_of_is_not_indexed() {
     // reached.
     suite.apply(2, NamesEvent::revealed(X, "ann_1")).await;
     for hash in [tx_at(2), tx_at(7)] {
-        let refusal = suite
+        let paid: TxEscrow = suite
             .pool
-            .get::<TxEscrow>(&format!("/v1/tx/{CHAIN}/{hash}"))
+            .get(&format!("/v1/tx/{CHAIN}/{hash}"))
             .await
-            .refusal();
-        assert_eq!(refusal, (StatusCode::NOT_FOUND, ErrorCode::TxNotIndexed));
+            .answer();
+        assert_eq!((paid.tx_hash, paid.block), (hash, 2));
+        assert!(paid.entries.is_empty() && paid.next.is_none(), "{paid:?}");
     }
     suite.done();
 }

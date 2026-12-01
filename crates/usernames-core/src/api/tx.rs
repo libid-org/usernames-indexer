@@ -18,8 +18,9 @@ use super::{
 
 /// `GET /v1/tx/{chain}/{hash}?before=&limit=` — the escrow payments the
 /// transaction logged, `deposited` and `forwarded`, with the chain's last
-/// indexed block. None up to that block is a 404: the transaction is later,
-/// failed, or paid no escrow.
+/// indexed block. No entries means none up to that block: the transaction is
+/// later, failed, or paid no escrow, and the caller tells which by comparing
+/// its receipt's block with `block`.
 pub(crate) async fn escrow(
     State(state): State<AppState>,
     ApiPath((chain, hash)): ApiPath<(String, String)>,
@@ -33,9 +34,6 @@ pub(crate) async fn escrow(
     let block = read
         .cursor
         .ok_or_else(|| ApiError::not_synced(Some(chain_id)))?;
-    if read.rows.rows.is_empty() && page.before.is_none() {
-        return Err(ApiError::tx_not_indexed(chain_id, tx_hash, block));
-    }
     let (entries, next) = state.entries(read.rows).await?;
     Ok(Json(TxEscrow {
         chain_id,

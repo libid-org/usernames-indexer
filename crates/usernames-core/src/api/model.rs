@@ -73,9 +73,6 @@ pub enum ErrorCode {
     HandleImpossible,
     /// No indexer has committed a first window for the chains in scope.
     NotSynced,
-    /// The journal holds no escrow payment of the transaction up to the
-    /// chain's last indexed block: it is later, failed, or paid no escrow.
-    TxNotIndexed,
     /// The stats computation failed moments ago; it runs again once
     /// `STATS_DEADLINE` has passed, so a retry shortly after can succeed.
     StatsBackingOff,
@@ -776,7 +773,8 @@ pub struct TxEscrow {
     pub tx_hash: B256,
     /// The chain's last indexed block: the answer is exact at it.
     pub block: i64,
-    /// Its `deposited` and `forwarded` entries, newest first.
+    /// Its `deposited` and `forwarded` entries, newest first; none when the
+    /// journal holds no payment of it up to `block`.
     pub entries: Vec<HistoryEntry>,
     /// Pass as `before` for the next page; absent on the last one.
     pub next: Option<String>,
