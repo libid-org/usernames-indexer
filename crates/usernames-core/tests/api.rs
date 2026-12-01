@@ -5,7 +5,10 @@ use usernames_core::{
     db::Store,
 };
 
-use alloy::primitives::Address;
+use alloy::primitives::{
+    Address,
+    B256,
+};
 use axum::{
     body::Body,
     http::{
@@ -114,6 +117,15 @@ async fn a_malformed_list_request_is_refused_in_the_envelope() {
         ),
         (
             "/v1/escrow/unclaimed?before=nope".to_string(),
+            bad(ErrorCode::InvalidCursor),
+        ),
+        ("/v1/tx/1/0x1234".to_string(), bad(ErrorCode::InvalidTxHash)),
+        (
+            format!("/v1/tx/base/{}", B256::ZERO),
+            bad(ErrorCode::InvalidChain),
+        ),
+        (
+            format!("/v1/tx/1/{}?before=nope", B256::ZERO),
             bad(ErrorCode::InvalidCursor),
         ),
         (

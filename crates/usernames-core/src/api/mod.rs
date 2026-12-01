@@ -1,9 +1,10 @@
 //! The read API. Resolution answers exactly what the contract's resolvers
 //! answer, from the projections; search, the histories, the escrow's
 //! waiting amounts, the statistics, referral codes and the referrals they
-//! earned are what the chain cannot list. The answers' shapes live in
-//! [`model`]; the handlers here and in the history, escrow, stats, referral
-//! and referrals modules only translate HTTP to store calls and rows to
+//! earned are what the chain cannot list, and the escrow payments of one
+//! transaction what a payment page verifies. The answers' shapes live in
+//! [`model`]; the handlers here and in the history, escrow, stats, referral,
+//! referrals and tx modules only translate HTTP to store calls and rows to
 //! those shapes.
 
 pub mod error;
@@ -16,6 +17,7 @@ mod referral;
 mod referrals;
 pub mod stats;
 mod totals;
+mod tx;
 
 use std::{
     sync::Arc,
@@ -183,6 +185,7 @@ impl AppState {
             .route("/v1/escrow/node/{node}", get(escrow::node))
             .route("/v1/escrow/unclaimed", get(escrow::unclaimed))
             .route("/v1/escrow/totals/{address}", get(totals::totals))
+            .route("/v1/tx/{chain}/{hash}", get(tx::escrow))
             .route("/v1/stats", get(stats::stats))
             .route("/v1/stats/days", get(stats::days))
             .route("/v1/referral/code/{code}", get(referral::code))

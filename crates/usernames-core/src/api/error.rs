@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use alloy::primitives::B256;
 use axum::{
     extract::{
         rejection::{
@@ -93,6 +94,18 @@ impl ApiError {
             message: "more than one bound handle starts with this code; ask for its longer code".into(),
             source: None,
         }
+    }
+
+    /// No escrow payment of `tx_hash` on `chain` in the journal, which holds
+    /// the chain up to `block`.
+    pub(crate) fn tx_not_indexed(chain: i64, tx_hash: B256, block: i64) -> Self {
+        Self::not_found(
+            ErrorCode::TxNotIndexed,
+            format!(
+                "chain {chain} logged no escrow payment in transaction {tx_hash} \
+                 up to block {block}"
+            ),
+        )
     }
 
     /// The stats computation failed moments ago and is not run again yet.

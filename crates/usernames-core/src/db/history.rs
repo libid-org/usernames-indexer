@@ -379,6 +379,22 @@ impl Page<HistoryCursor> {
         statement
     }
 
+    /// A page of the escrow payments transaction `tx_hash` logged on
+    /// `chain_id`: its `deposited` and `forwarded` rows.
+    pub fn tx_lookup(&self, prefix: &str, chain_id: i64, tx_hash: B256) -> Statement {
+        let mut statement = QueryBuilder::new(format!(
+            "{prefix}{} WHERE e.chain_id = ",
+            sql::HANDLE_HISTORY_PROJECTION
+        ));
+        statement
+            .push_bind(chain_id)
+            .push(" AND e.tx_hash = ")
+            .push_bind(tx_hash)
+            .push(" AND e.kind IN ('deposited', 'forwarded')");
+        self.on_one_chain(&mut statement, "e");
+        statement
+    }
+
     /// The chain, the cursor, the order and the fetch limit. On one chain the
     /// chain leaves the comparison, so the address table's key (chain,
     /// address, time) or the node's history index serves the page as one
@@ -455,7 +471,41 @@ pub struct ChainEventsPage {
     pub rows: Rows<HistoryRow, HistoryCursor>,
 }
 
+/// A page of one transaction's escrow payments, and the block the journal
+/// held them at.
+pub struct TxEscrowPage {
+    /// The chain's last indexed block; `None` before its first window.
+    pub cursor: Option<i64>,
+    /// The payments, and the cursor of the next page.
+    pub rows: Rows<HistoryRow, HistoryCursor>,
+}
+
 impl Store {
+    /// The escrow payments transaction `tx_hash` logged on `chain_id`, newest
+    /// first, read in one snapshot with the chain's last indexed block.
+    pub async fn tx_escrow(
+        &self,
+        chain_id: i64,
+        tx_hash: B256,
+        page: Page<HistoryCursor>,
+    ) -> Result<TxEscrowPage, sqlx::Error> {
+        let mut tx = self.pool.begin_with(sql::STATS_SNAPSHOT).await?;
+        let cursor: Option<Option<i64>> = sqlx::query_scalar(sql::CHAIN_CURSOR)
+            .bind(chain_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let rows = page
+            .tx_lookup("", chain_id, tx_hash)
+            .build_query_as()
+            .fetch_all(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(TxEscrowPage {
+            cursor: cursor.flatten(),
+            rows: page.split(rows),
+        })
+    }
+
     /// A chain's events, newest first, as `events` narrows them, and when
     /// they were read.
     pub async fn chain_history(

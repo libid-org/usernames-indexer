@@ -178,6 +178,23 @@ impl HistoryPlans for PgConnection {
             }
         }
 
+        // The volume's batch of 500 deposits in one transaction.
+        let batch = B256::repeat_byte(0xab);
+        let in_tx: &[&str] = &["events_tx_escrow_idx:chain_id,tx_hash"];
+        let tx_cursor = Some(HistoryCursor {
+            block_time: 7000,
+            chain_id: 1,
+            block_number: 7000,
+            log_index: 250,
+        });
+        for (name, before) in [
+            ("a transaction's payments", None),
+            ("a transaction's payments, past a cursor", tx_cursor),
+        ] {
+            let statement = page(Some(1), before).tx_lookup("EXPLAIN ", 1, batch);
+            plans.push(Plan::of(self, name, Some(in_tx), statement).await);
+        }
+
         let reads = [
             (
                 "previous holders",

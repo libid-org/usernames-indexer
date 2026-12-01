@@ -145,6 +145,27 @@ impl ChainHistoryParams {
     }
 }
 
+/// `GET /v1/tx/{chain}/{hash}`'s query: a page of the transaction's
+/// payments.
+#[derive(Deserialize)]
+pub struct TxParams {
+    before: Option<String>,
+    limit: Option<String>,
+}
+
+impl TxParams {
+    /// The page asked for on `chain`.
+    pub(crate) fn on(self, chain: &str) -> Result<Page<HistoryCursor>, ApiError> {
+        let Self { before, limit } = self;
+        PageParams {
+            chain: Some(chain.to_owned()),
+            before,
+            limit,
+        }
+        .page()
+    }
+}
+
 /// A handle as a request names it: by its text on a platform, folded and
 /// hashed here the way `depositToHandle` keys it, or by its node.
 pub enum HandleKey {
@@ -216,6 +237,8 @@ pub trait Param {
     fn parse_address(&self) -> Result<Address, ApiError>;
     /// A 0x-hex 32-byte node.
     fn parse_node(&self) -> Result<B256, ApiError>;
+    /// A 0x-hex 32-byte transaction hash.
+    fn parse_tx_hash(&self) -> Result<B256, ApiError>;
     /// A count from the query string named `name`: typed as a number in the
     /// extractor, `limit=ten` would get axum's plain-text 400.
     fn parse_count(&self, name: &str) -> Result<i64, ApiError>;
@@ -257,6 +280,15 @@ impl Param for str {
             ApiError::bad_request(
                 ErrorCode::InvalidNode,
                 format!("{self:?} is not a 0x-hex 32-byte node"),
+            )
+        })
+    }
+
+    fn parse_tx_hash(&self) -> Result<B256, ApiError> {
+        B256::from_str(self).map_err(|_| {
+            ApiError::bad_request(
+                ErrorCode::InvalidTxHash,
+                format!("{self:?} is not a 0x-hex 32-byte transaction hash"),
             )
         })
     }

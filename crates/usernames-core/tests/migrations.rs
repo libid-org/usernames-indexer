@@ -142,7 +142,7 @@ async fn two_first_starts_on_an_empty_database_build_it_once() {
     built_b.expect("the second start");
     MIGRATOR.run(&a).await.expect("a restart");
 
-    assert_eq!(a.applied().await, [1]);
+    assert_eq!(a.applied().await, [1, 3]);
     assert!(a.built().await);
     db.close().await;
 }
@@ -151,13 +151,13 @@ async fn two_first_starts_on_an_empty_database_build_it_once() {
 async fn a_database_with_migrations_this_build_lacks_is_refused() {
     let db = Empty::open("usernames_migrations_earlier").await;
     let pool = db.pool().await;
-    Release::of(&[1, 3, 4, 5, 6, 7]).migrate(&pool).await;
+    Release::of(&[1, 4, 5, 6, 7]).migrate(&pool).await;
 
     assert!(matches!(
         MIGRATOR.run(&pool).await,
-        Err(MigrateError::VersionMissing(3))
+        Err(MigrateError::VersionMissing(4))
     ));
-    assert_eq!(pool.applied().await, [1, 3, 4, 5, 6, 7]);
+    assert_eq!(pool.applied().await, [1, 4, 5, 6, 7]);
     assert!(!pool.built().await);
     db.close().await;
 }
