@@ -487,6 +487,37 @@ async fn a_window_aborted_in_its_fold_is_retried_and_counts_once() {
     chain.stop(running).await;
 }
 
+/// A catch-up over several windows, the deployment's own config events in
+/// its first, reads the protocol values once, after its last `eth_getLogs`:
+/// a replay never asks an endpoint for state at blocks it may have pruned.
+#[tokio::test]
+async fn a_catch_up_reads_the_protocol_values_once_at_its_target() {
+    let chain = Chain::start(43132).await;
+    let head = chain.head().await;
+    let running = chain.run(chain.config(0));
+    chain.wait_for_index(head).await;
+
+    let windows = chain.relay.times("eth_getLogs");
+    assert!(windows.len() > 1, "the catch-up spans one window");
+    let last_window = windows.last().copied().expect("a window");
+    let reads: Vec<_> = chain
+        .relay
+        .times("eth_call")
+        .into_iter()
+        .filter(|at| *at > windows[0])
+        .collect();
+    assert!(!reads.is_empty(), "the protocol values were never read");
+    assert!(
+        reads.iter().all(|at| *at > last_window),
+        "{} of {} reads came before the last window",
+        reads.iter().filter(|at| **at < last_window).count(),
+        reads.len()
+    );
+    let state = chain.writer.store().state().await.expect("the chain's row");
+    assert_eq!(state.protocol().map(|protocol| protocol.block), Some(head));
+    chain.stop(running).await;
+}
+
 /// An endpoint whose `eth_getLogs` answers leave out `blockTimestamp` still
 /// has every event indexed, at its block's time.
 #[tokio::test]
