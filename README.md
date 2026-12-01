@@ -130,10 +130,10 @@ slot 1, `quote` (the registry's `quoteBind`: the Notary Fees a bind
 forwards), `proofLifetime` in seconds, and the `notaryService` and its
 `notaryFee`, or the `jwtRoots` list of a signed-token platform. A value
 whose view reverted, or whose contract is unset, is absent. The indexer
-reads them through Multicall3 at the end of each window that logged a
-change to one (a fee, a share, a verifier slot, trust or JWT roots, a
-Notary Service's fee or keys, the Proof Verifier, an upgrade), and on the
-first window after it starts. A failed read is tried again on the next
+reads them through Multicall3 once a catch-up reaches its target, after it
+starts and after a window that logged a change to one (a fee, a share, a
+verifier slot, trust or JWT roots, a Notary Service's fee or keys, the
+Proof Verifier, an upgrade). A failed read is tried again on the next
 catch-up; after a change it withdraws the values, so `protocolBlock` and
 every value answer null until a read succeeds.
 
