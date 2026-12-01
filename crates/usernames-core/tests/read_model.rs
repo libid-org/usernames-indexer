@@ -1220,6 +1220,42 @@ async fn unbound_handle_and_impossible_text_name_their_codes() {
     chains.done();
 }
 
+/// A row a later release wrote, naming a platform this build does not know,
+/// still reads: the chain's indexer can start and replay it, and its status
+/// serves the platforms this build knows.
+#[tokio::test]
+async fn a_stored_platform_this_build_lacks_is_skipped() {
+    let chains = Chains::open(1).await;
+    let writer = chains.store.writer().await;
+    writer.apply_tx(1, Vec::new()).await;
+    sqlx::query(include_str!("sql/set_stored_platforms.sql"))
+        .bind(CHAIN)
+        .bind(1_i64)
+        .bind(include_str!("fixtures/platforms_with_unknown.json"))
+        .execute(&chains.pool)
+        .await
+        .expect("the stored platforms");
+
+    let protocol = chains
+        .store
+        .state()
+        .await
+        .expect("the chain's row reads")
+        .protocol()
+        .expect("protocol values");
+    let platforms: Vec<_> = protocol.platforms.iter().map(|p| p.platform).collect();
+    assert_eq!(platforms, [KnownPlatform::X]);
+    let status: Status = chains.pool.get("/v1/status").await.answer();
+    let chain = status
+        .chains
+        .iter()
+        .find(|c| c.chain_id == CHAIN)
+        .unwrap_or_else(|| panic!("chain {CHAIN} is listed: {status:?}"));
+    assert_eq!(chain.platforms.len(), 1, "{chain:?}");
+    assert_eq!(chain.platforms[0].quote, Some(U256::from(14u64)));
+    chains.done();
+}
+
 /// A wallet is the same address on every chain; its bindings are not. With
 /// no chain named, a read answers from every chain the store holds and each
 /// result says which one it is from; `?chain=` narrows to one.

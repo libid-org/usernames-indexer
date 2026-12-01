@@ -230,9 +230,10 @@ struct Session<'a> {
     /// The protocol values as last stored, whose contracts the windows watch
     /// beside the indexer's own.
     protocol: Option<Protocol>,
-    /// Whether the next window reads the protocol whatever its logs: the
-    /// first window of every session does, so a value that changed while no
-    /// session ran, or a store from before protocol values, is read again.
+    /// Whether the protocol values are read at the next catch-up's target:
+    /// set by an event that can change one, by a failed read, and at every
+    /// session's start, so a value that changed while no session ran is
+    /// read again.
     stale: bool,
 }
 
@@ -301,7 +302,7 @@ impl<'a> Session<'a> {
             if vouched {
                 indexer.writer.touch_chain_target(config.stale_after).await;
             }
-            total += self.commit_fetched(from, to).await?;
+            total += self.commit_fetched(from, to, target).await?;
             from = to + 1;
         }
         indexer.writer.set_window_error(None).await;
@@ -312,13 +313,22 @@ impl<'a> Session<'a> {
     }
 
     /// Fetch blocks `from..=to` and commit them with the cursor; how many
-    /// events were new. A window holding an event that can change a
-    /// protocol value reads every value again at `to`, which takes in all
-    /// of the window's changes, and the contracts the new values name are
-    /// watched from the next window on.
-    async fn commit_fetched(&mut self, from: u64, to: u64) -> anyhow::Result<usize> {
+    /// events were new. An event that can change a protocol value marks the
+    /// values stale, and the window that reaches `target` reads them again
+    /// at its end, which takes in every change before it: a replay reads
+    /// once, at the head, not at blocks an endpoint may no longer hold. The
+    /// contracts the new values name are watched from the next window on.
+    async fn commit_fetched(
+        &mut self,
+        from: u64,
+        to: u64,
+        target: u64,
+    ) -> anyhow::Result<usize> {
         let logs = self.fetch(from, to).await?;
-        let protocol = if self.stale || logs.iter().any(Protocol::changed_by) {
+        if logs.iter().any(Protocol::changed_by) {
+            self.stale = true;
+        }
+        let protocol = if self.stale && to == target {
             self.read_protocol(to).await
         } else {
             None
@@ -336,7 +346,7 @@ impl<'a> Session<'a> {
     }
 
     /// Every protocol value at `block`, or `None` when the read failed: the
-    /// window commits without them and the next one reads again. The
+    /// window commits without them and the next catch-up reads again. The
     /// resolution and escrow answers do not wait on these values, so their
     /// failure never holds the cursor.
     async fn read_protocol(&mut self, block: u64) -> Option<Protocol> {
@@ -346,7 +356,7 @@ impl<'a> Session<'a> {
             Ok(protocol) => Some(protocol),
             Err(error) => {
                 let error = self.indexer.rpc.redact(&error.into());
-                tracing::warn!(%error, block, "protocol values unread; the next window reads them");
+                tracing::warn!(%error, block, "protocol values unread; the next catch-up reads them");
                 self.stale = true;
                 None
             }
