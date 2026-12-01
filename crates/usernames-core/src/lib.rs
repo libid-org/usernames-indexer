@@ -24,6 +24,7 @@ pub mod db;
 pub mod ens;
 pub mod events;
 pub mod indexer;
+pub mod lag;
 pub mod nodes;
 pub mod protocol;
 pub mod referral;

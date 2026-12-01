@@ -33,6 +33,7 @@ use super::model::{
 };
 use crate::{
     db::InvalidCursor,
+    lag::Staleness,
     referral::InvalidCode,
 };
 /// A refusal: its status, and the code and prose of the [`ErrorBody`] it
@@ -102,6 +103,17 @@ impl ApiError {
             code: ErrorCode::StatsBackingOff,
             message: "the stats computation failed moments ago and runs again shortly"
                 .into(),
+            source: None,
+        }
+    }
+
+    /// `chain`'s index may not answer by the ENS gateway's rule: too far
+    /// behind, its indexer's report expired, or unable to say.
+    pub(crate) fn stale(chain: i64, why: &Staleness) -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            code: ErrorCode::Stale,
+            message: format!("chain {chain}: {}", why.message()),
             source: None,
         }
     }

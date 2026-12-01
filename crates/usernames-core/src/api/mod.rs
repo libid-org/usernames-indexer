@@ -84,6 +84,10 @@ use crate::{
         Search,
         Store,
     },
+    lag::{
+        Lag,
+        DEFAULT_MAX_LAG_BLOCKS,
+    },
     nodes,
 };
 
@@ -97,6 +101,7 @@ pub struct AppState {
     prices: Option<Arc<Prices>>,
     fee_receivers: Arc<[ListedAddress]>,
     stats: StatsCache,
+    max_lag_blocks: u64,
 }
 
 impl AppState {
@@ -109,6 +114,7 @@ impl AppState {
             prices: None,
             fee_receivers: Arc::new([]),
             stats: StatsCache::default(),
+            max_lag_blocks: DEFAULT_MAX_LAG_BLOCKS,
         }
     }
 
@@ -138,16 +144,36 @@ impl AppState {
         }
     }
 
+    /// The same state, refusing a chain whose index trails its indexer's
+    /// target by more than `blocks`, as the ENS gateway does.
+    pub fn max_lag_blocks(self, blocks: u64) -> Self {
+        Self {
+            max_lag_blocks: blocks,
+            ..self
+        }
+    }
+
     /// The chains a request reads from — the one `?chain=` names, or all —
-    /// once an indexer has committed a first window there. Asked per
-    /// request: the indexer may wipe and replay a chain at any moment, and a
-    /// cached answer would then be served over an empty read model as
-    /// authoritative-looking 404s.
+    /// once an indexer has committed a first window there. One chain must
+    /// also be current by the gateway's rule ([`Lag`]); a request across
+    /// chains reads every chain however current, and each entry names its
+    /// chain. Asked per request: the indexer may wipe and replay a chain at
+    /// any moment, and a cached answer would then be served over an empty
+    /// read model as authoritative-looking 404s.
     async fn synced(&self, chain: Option<i64>) -> Result<(), ApiError> {
-        if self.store.synced(chain).await? {
-            Ok(())
-        } else {
-            Err(ApiError::not_synced(chain))
+        let Some(chain_id) = chain else {
+            return match self.store.synced(None).await? {
+                true => Ok(()),
+                false => Err(ApiError::not_synced(None)),
+            };
+        };
+        let state = self.store.chain(chain_id).state().await?;
+        if state.cursor.is_none() {
+            return Err(ApiError::not_synced(chain));
+        }
+        match Lag::of(Some(state.position())).staleness(self.max_lag_blocks) {
+            Some(why) => Err(ApiError::stale(chain_id, &why)),
+            None => Ok(()),
         }
     }
 

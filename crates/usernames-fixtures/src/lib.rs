@@ -166,6 +166,7 @@ pub use suite::{
     Suite,
     Writes,
     PATIENCE,
+    REPORT_VALID_FOR,
 };
 
 /// The registry a chain these fixtures write is prepared for.

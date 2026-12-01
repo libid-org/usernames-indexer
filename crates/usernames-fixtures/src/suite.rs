@@ -124,6 +124,9 @@ impl Suite {
     }
 }
 
+/// How long a suite's report of its target stays good.
+pub const REPORT_VALID_FOR: Duration = Duration::from_secs(120);
+
 /// A chain written through its window, the way the indexer writes it.
 pub trait Writes {
     /// Apply one transaction's events at `block`, in log order, and commit
@@ -152,6 +155,9 @@ impl Writes for ChainWriter {
             window.apply(&event, &pos).await.expect("apply");
         }
         window.commit(block).await.expect("commit");
+        // The indexer reports its target every cycle; a read of one chain
+        // refuses an index that cannot say how far behind it is.
+        self.set_chain_target(block, REPORT_VALID_FOR).await;
     }
 
     async fn apply(&self, block: u64, event: NamesEvent) {

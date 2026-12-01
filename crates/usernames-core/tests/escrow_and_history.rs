@@ -59,6 +59,7 @@ use usernames_fixtures::{
     Reads,
     Suite,
     Writes,
+    REPORT_VALID_FOR,
 };
 
 const CHAIN: i64 = 31401;
@@ -1323,6 +1324,7 @@ async fn a_ceremony_and_a_fee_take_only_their_own_transactions_bind() {
     };
     window.apply(&fee, &at(10, 0x0B)).await.expect("the fee");
     window.commit(1).await.expect("commit");
+    suite.writer.set_chain_target(1, REPORT_VALID_FOR).await;
 
     let stray = |event: &&HistoryEvent| {
         matches!(

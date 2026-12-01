@@ -58,6 +58,7 @@ use usernames_core::{
         Domain,
         DEFAULT_DOMAIN,
     },
+    lag::DEFAULT_MAX_LAG_BLOCKS,
     stop::StopSignals,
 };
 
@@ -120,8 +121,10 @@ pub struct Config {
     /// How far behind the chain the index may be and still assert anything.
     /// Past it the gateway refuses UNSIGNED rather than signing a null: a
     /// signed null is an authoritative "nobody holds this", and a stale
-    /// index has not earned the right to say that.
-    #[arg(long, env = "ENS_MAX_LAG_BLOCKS", default_value_t = 32)]
+    /// index has not earned the right to say that. A read route asked for
+    /// one chain (`?chain=` or a chain in its path) answers 503 `stale` past
+    /// the same limit.
+    #[arg(long, env = "ENS_MAX_LAG_BLOCKS", default_value_t = DEFAULT_MAX_LAG_BLOCKS)]
     pub ens_max_lag_blocks: u64,
 
     /// The source `/v1/stats` prices tokens from: `defillama`. A token it
@@ -264,7 +267,8 @@ impl Config {
             api: api::AppState::new(store)
                 .pricing(Arc::new(Prices::new(self.price_source)))
                 .fee_receivers(self.stats_fee_receivers)
-                .stats_timing(self.stats_ttl.into(), self.stats_deadline.into()),
+                .stats_timing(self.stats_ttl.into(), self.stats_deadline.into())
+                .max_lag_blocks(self.ens_max_lag_blocks),
             gateway,
         }
         .router();
