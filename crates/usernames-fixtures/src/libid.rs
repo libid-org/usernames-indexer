@@ -7,6 +7,7 @@
 use std::future::Future;
 
 use alloy::{
+    network::TransactionBuilder,
     node_bindings::{
         Anvil,
         AnvilInstance,
@@ -18,10 +19,12 @@ use alloy::{
         U256,
     },
     providers::{
+        bindings::IMulticall3,
         ext::AnvilApi,
         DynProvider,
         Provider,
         ProviderBuilder,
+        MULTICALL3_ADDRESS,
     },
     rpc::types::{
         TransactionReceipt,
@@ -193,6 +196,7 @@ impl Libid {
     /// Deploy and wire the contracts, owned by `owner`: X and Google, each
     /// verified by a stub.
     pub async fn deploy(provider: &DynProvider, owner: Address) -> Self {
+        provider.install_multicall3().await;
         let registry = IdentityRegistry::new(
             provider.deploy_registry(owner).await,
             provider.clone(),
@@ -392,6 +396,58 @@ impl Libid {
         self.send(request).await
     }
 
+    /// The splitter's owner sets the referrer's share; the block the change
+    /// landed in.
+    pub async fn set_share(&self, share_bps: u16) -> u64 {
+        let request = self.splitter.setShare(share_bps).into_transaction_request();
+        self.send(request).await
+    }
+
+    /// The Proof Verifier's owner points `platform`'s slot at `verifier`;
+    /// the block the change landed in.
+    pub async fn set_verifier(&self, platform: KnownPlatform, verifier: Address) -> u64 {
+        let request =
+            CeremonyProofVerifier::new(self.proof_verifier, self.registry.provider())
+                .setVerifier(platform.id(), VERIFIER_VERSION, verifier)
+                .into_transaction_request();
+        self.send(request).await
+    }
+
+    /// A new Proof Verifier with `platform`'s slot at `verifier`, and the
+    /// registry pointed at it; the block the registry's change landed in.
+    pub async fn replace_proof_verifier(
+        &mut self,
+        platform: KnownPlatform,
+        verifier: Address,
+    ) -> u64 {
+        let provider = self.registry.provider();
+        let owner = self.owner().await;
+        self.proof_verifier = deploy_behind_proxy(
+            provider,
+            &ARTIFACTS,
+            "CeremonyProofVerifier",
+            &CeremonyProofVerifier::initializeCall { owner_: owner },
+            None,
+        )
+        .await
+        .expect("deploy a Proof Verifier");
+        self.set_verifier(platform, verifier).await;
+        let request = self
+            .registry
+            .setProofVerifier(self.proof_verifier)
+            .into_transaction_request();
+        self.send(request).await
+    }
+
+    /// The registry's owner.
+    async fn owner(&self) -> Address {
+        self.registry
+            .owner()
+            .call()
+            .await
+            .expect("the registry's owner")
+    }
+
     /// `holder` becomes a wallet that refuses every payment, as a contract
     /// wallet that reverts on receipt does.
     pub async fn refuse_payments(&self, holder: Address) {
@@ -508,12 +564,7 @@ impl Libid {
 
     /// Send `request`; the block it landed in.
     async fn send(&self, request: TransactionRequest) -> u64 {
-        self.registry
-            .provider()
-            .mined(request)
-            .await
-            .block_number
-            .expect("a mined transaction")
+        self.registry.provider().block_of(request).await
     }
 }
 
@@ -544,6 +595,13 @@ pub trait Transacts {
         registry: Address,
         escrow: Address,
     ) -> impl Future<Output = Address> + Send;
+
+    /// Send a transaction; the block it landed in.
+    fn block_of(&self, request: TransactionRequest) -> impl Future<Output = u64> + Send;
+
+    /// Multicall3 at its address on every chain, which anvil does not
+    /// predeploy: alloy's copy deployed, and its code put there.
+    fn install_multicall3(&self) -> impl Future<Output = ()> + Send;
 }
 
 impl Transacts for DynProvider {
@@ -595,6 +653,27 @@ impl Transacts for DynProvider {
         deploy_with_ctor(self, &bytecode, &arguments, "ReferralSplitter", None)
             .await
             .expect("deploy the splitter")
+    }
+
+    async fn block_of(&self, request: TransactionRequest) -> u64 {
+        self.mined(request)
+            .await
+            .block_number
+            .expect("a mined transaction")
+    }
+
+    async fn install_multicall3(&self) {
+        let deploy =
+            TransactionRequest::default().with_deploy_code(IMulticall3::BYTECODE.clone());
+        let deployed = self
+            .mined(deploy)
+            .await
+            .contract_address
+            .expect("Multicall3 is deployed");
+        let code = self.get_code_at(deployed).await.expect("Multicall3's code");
+        self.anvil_set_code(MULTICALL3_ADDRESS, code)
+            .await
+            .expect("Multicall3 is at its address");
     }
 
     async fn mined(&self, request: TransactionRequest) -> TransactionReceipt {

@@ -49,6 +49,7 @@ use self::{
         HandleResolution,
         IdBinding,
         IdResolution,
+        PlatformStatus,
         SearchHit,
         SearchResults,
         Status,
@@ -313,7 +314,9 @@ impl ChainStatus {
     fn of(row: ChainStatusRow) -> Self {
         let ChainStatusRow { state, names } = row;
         let position = state.position();
-        let bind_fee = state.bind_fee();
+        let protocol = state.protocol();
+        let protocol_block = protocol.as_ref().map(|protocol| protocol.block);
+        let protocol = protocol.unwrap_or_default();
         Self {
             chain_id: state.chain_id,
             names,
@@ -326,8 +329,17 @@ impl ChainStatus {
             indexer_reported_at: position.reported_at,
             report_valid_for: position.valid_for_seconds(),
             last_window_error: state.window_error,
-            proof_verifier: state.proof_verifier,
-            bind_fee,
+            proof_verifier: protocol.proof_verifier,
+            bind_fee: protocol.bind_fee,
+            protocol_block,
+            operation_domain: protocol.operation_domain,
+            node_keyed: protocol.node_keyed,
+            share_bps: protocol.share_bps,
+            platforms: protocol
+                .platforms
+                .into_iter()
+                .map(PlatformStatus::from)
+                .collect(),
         }
     }
 }

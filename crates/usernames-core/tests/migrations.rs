@@ -1,6 +1,7 @@
-//! The schema on databases of their own: migration `001` builds an empty one,
-//! and a database that applied other migrations, or another `001`, is
-//! refused untouched.
+//! The schema on databases of their own: the migrations build an empty one,
+//! a database an earlier release built takes the later ones in place with
+//! its rows, and a database that applied other migrations, or another
+//! `001`, is refused untouched.
 //!
 //! Runs against the Postgres at `DATABASE_URL`, and fails without it; each
 //! test creates and drops its own database there.
@@ -142,8 +143,37 @@ async fn two_first_starts_on_an_empty_database_build_it_once() {
     built_b.expect("the second start");
     MIGRATOR.run(&a).await.expect("a restart");
 
-    assert_eq!(a.applied().await, [1, 3]);
+    assert_eq!(a.applied().await, [1, 2, 3]);
     assert!(a.built().await);
+    db.close().await;
+}
+
+#[tokio::test]
+async fn a_database_001_built_takes_002_in_place_with_its_rows() {
+    let db = Empty::open("usernames_migrations_in_place").await;
+    let pool = db.pool().await;
+    let first = Migrator {
+        migrations: Cow::Borrowed(&MIGRATOR.migrations[..1]),
+        ..Migrator::DEFAULT
+    };
+    first.run(&pool).await.expect("migration 001");
+    let chain = 7_i64;
+    sqlx::query(include_str!("sql/insert_chain_row.sql"))
+        .bind(chain)
+        .execute(&pool)
+        .await
+        .expect("a chain row");
+
+    MIGRATOR.run(&pool).await.expect("migration 002 in place");
+
+    assert_eq!(pool.applied().await, [1, 2, 3]);
+    let kept: (i64, String, bool) =
+        sqlx::query_as(include_str!("sql/chain_row_after_002.sql"))
+            .bind(chain)
+            .fetch_one(&pool)
+            .await
+            .expect("the chain row");
+    assert_eq!(kept, (42, "1000".to_owned(), true));
     db.close().await;
 }
 
@@ -151,13 +181,13 @@ async fn two_first_starts_on_an_empty_database_build_it_once() {
 async fn a_database_with_migrations_this_build_lacks_is_refused() {
     let db = Empty::open("usernames_migrations_earlier").await;
     let pool = db.pool().await;
-    Release::of(&[1, 4, 5, 6, 7]).migrate(&pool).await;
+    Release::of(&[1, 900, 901]).migrate(&pool).await;
 
     assert!(matches!(
         MIGRATOR.run(&pool).await,
-        Err(MigrateError::VersionMissing(4))
+        Err(MigrateError::VersionMissing(900))
     ));
-    assert_eq!(pool.applied().await, [1, 4, 5, 6, 7]);
+    assert_eq!(pool.applied().await, [1, 900, 901]);
     assert!(!pool.built().await);
     db.close().await;
 }

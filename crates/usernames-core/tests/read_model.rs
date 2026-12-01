@@ -1096,15 +1096,16 @@ async fn admin_events_land_in_ops_metadata_and_ceremony_events_bind_nothing() {
         )
         .await;
 
-    // The Proof Verifier is the chain's one verification component; the
-    // status reports it so an operator need not ask the RPC.
+    // The status reports the Proof Verifier as the registry answers it at
+    // the protocol block; the event alone writes no status value.
     let status: Status = chains.pool.get("/v1/status").await.answer();
     let chain = status
         .chains
         .iter()
         .find(|c| c.chain_id == CHAIN)
         .unwrap_or_else(|| panic!("chain {CHAIN} is listed: {status:?}"));
-    assert_eq!(chain.proof_verifier, Some(Address::repeat_byte(0xEE)));
+    assert_eq!(chain.proof_verifier, None);
+    assert_eq!(chain.protocol_block, None);
 
     // The ceremony's own events are journaled with what an operator asks
     // by — read back here through the histories of the addresses they name —

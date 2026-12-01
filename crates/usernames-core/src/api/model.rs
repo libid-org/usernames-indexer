@@ -39,6 +39,7 @@ use crate::{
         NamesEvent,
     },
     nodes::KnownPlatform,
+    protocol::PlatformState,
     referral::Code,
 };
 
@@ -150,15 +151,75 @@ pub struct ChainStatus {
     pub report_valid_for: Option<i64>,
     /// The last window failure, while the most recent window failed.
     pub last_window_error: Option<String>,
-    /// The Proof Verifier the contract is wired to, from its
-    /// `ProofVerifierConfigured`: the one contract that checks every claim
-    /// on this chain. Absent until the indexer has seen one.
+    /// The registry's `proofVerifier()` at `protocol_block`: the one
+    /// contract that checks every claim on this chain. Absent while unset.
     pub proof_verifier: Option<Address>,
-    /// What a bind through `referral_splitter` pays, in wei as a decimal
-    /// string, from its last `FeeSet`: exactly this, with a referral or
-    /// without. Absent until the indexer has seen one.
+    /// The splitter's `fee()` at `protocol_block`, in wei as a decimal
+    /// string: what a bind through `referral_splitter` pays, exactly, with
+    /// a referral or without.
     #[serde_as(as = "Option<DisplayFromStr>")]
     pub bind_fee: Option<U256>,
+    /// The block every protocol value here was read at: the indexer reads
+    /// them again after any event that can change one. Absent, with every
+    /// protocol value, until the first read.
+    pub protocol_block: Option<u64>,
+    /// The registry's `OPERATION_DOMAIN`, which an authorization digest
+    /// binds.
+    pub operation_domain: Option<B256>,
+    /// The registry's `nodeKeyed()`.
+    pub node_keyed: Option<bool>,
+    /// The splitter's `shareBps()`: the referrer's part of `bind_fee`, in
+    /// basis points.
+    pub share_bps: Option<u16>,
+    /// Each platform this build knows, at `protocol_block`.
+    pub platforms: Vec<PlatformStatus>,
+}
+
+/// One platform's protocol values on a chain, as its contracts answered them
+/// at the chain's `protocolBlock`. A value whose view reverts, or whose
+/// contract is not configured, is absent.
+#[serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformStatus {
+    /// The platform.
+    pub platform: KnownPlatform,
+    /// The id the contracts key the platform by.
+    pub platform_id: B256,
+    /// The registry's `acceptsBindings(platformId)`.
+    pub accepts_bindings: Option<bool>,
+    /// The Proof Verifier's `verifierOf(platformId, 1)`.
+    pub verifier: Option<Address>,
+    /// The registry's `quoteBind(platformId, 1)` in wei, as a decimal
+    /// string: what a bind's proof costs on top of `bindFee`.
+    #[serde_as(as = "Option<DisplayFromStr>")]
+    pub quote: Option<U256>,
+    /// The verifier's proof lifetime, in seconds.
+    pub proof_lifetime: Option<u64>,
+    /// The verifier's Notary Service; the signed-token platforms hold none.
+    pub notary_service: Option<Address>,
+    /// That Notary Service's `fee()` per attestation in wei, as a decimal
+    /// string.
+    #[serde_as(as = "Option<DisplayFromStr>")]
+    pub notary_fee: Option<U256>,
+    /// The verifier's JWT root list, on the signed-token platforms.
+    pub jwt_roots: Option<Address>,
+}
+
+impl From<PlatformState> for PlatformStatus {
+    fn from(state: PlatformState) -> Self {
+        Self {
+            platform: state.platform,
+            platform_id: state.platform.id(),
+            accepts_bindings: state.accepts_bindings,
+            verifier: state.verifier,
+            quote: state.quote,
+            proof_lifetime: state.proof_lifetime,
+            notary_service: state.notary_service,
+            notary_fee: state.notary_fee,
+            jwt_roots: state.jwt_roots,
+        }
+    }
 }
 
 /// `GET /v1/status`: every chain the store holds. Empty on a database no

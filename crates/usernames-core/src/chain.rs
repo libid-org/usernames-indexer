@@ -2,9 +2,12 @@
 //! chain: their checks at startup, the registry's deployment block, and
 //! their logs window by window.
 
-use std::collections::{
-    BTreeSet,
-    HashMap,
+use std::{
+    collections::{
+        BTreeSet,
+        HashMap,
+    },
+    ops::RangeInclusive,
 };
 
 use alloy::{
@@ -39,10 +42,13 @@ use libid_contracts::bindings::{
     referral::ReferralSplitter,
 };
 
-use crate::events::{
-    DecodeError,
-    LogPosition,
-    NamesEvent,
+use crate::{
+    events::{
+        DecodeError,
+        LogPosition,
+        NamesEvent,
+    },
+    protocol::Protocol,
 };
 
 /// How many block headers a window asks for at once, when its endpoint
@@ -133,6 +139,13 @@ impl Contracts {
             .chain(self.escrow)
             .chain(self.referral_splitter)
             .collect()
+    }
+
+    /// Whether `emitter` is one of these contracts, whose events the index
+    /// reads; any other watched emitter is a protocol contract, watched only
+    /// for the events that change a [`Protocol`].
+    pub fn emits(&self, emitter: Address) -> bool {
+        self.watched_as(emitter).is_some()
     }
 
     /// Which watched contract `emitter` is.
@@ -229,10 +242,11 @@ impl Contracts {
         Ok(Some(lo))
     }
 
-    /// The watched contracts' logs in one `eth_getLogs` window, inclusive
-    /// on both ends, each with its block's time. The caller sizes windows
-    /// with its `max_block_range`; a failure fails the window so the cursor
-    /// stays put and the same blocks are retried next cycle.
+    /// The logs of the watched contracts, and of the ones `protocol` names,
+    /// in one `eth_getLogs` window over `blocks`, each of the watched
+    /// contracts' with its block's time. The caller sizes windows with its `max_block_range`; a failure
+    /// fails the window so the cursor stays put and the same blocks are
+    /// retried next cycle.
     ///
     /// `blockTimestamp` is not part of `eth_getLogs`'s standard answer, and
     /// an endpoint that omits it is asked for the block's header instead:
@@ -241,17 +255,19 @@ impl Contracts {
     pub async fn logs(
         &self,
         provider: &impl Provider,
-        from: u64,
-        to: u64,
+        protocol: Option<&Protocol>,
+        blocks: RangeInclusive<u64>,
     ) -> Result<Vec<Log>, TransportError> {
+        let mut watched = self.watched();
+        watched.extend(protocol.map(Protocol::watched).unwrap_or_default());
         let filter = Filter::new()
-            .address(self.watched())
-            .from_block(BlockNumberOrTag::Number(from))
-            .to_block(BlockNumberOrTag::Number(to));
+            .address(watched)
+            .from_block(BlockNumberOrTag::Number(*blocks.start()))
+            .to_block(BlockNumberOrTag::Number(*blocks.end()));
         let mut logs = provider.get_logs(&filter).await?;
         let untimed: BTreeSet<B256> = logs
             .iter()
-            .filter(|log| log.block_timestamp.is_none())
+            .filter(|log| log.block_timestamp.is_none() && self.emits(log.address()))
             .filter_map(|log| log.block_hash)
             .collect();
         let times: HashMap<B256, u64> = stream::iter(untimed)
@@ -267,7 +283,7 @@ impl Contracts {
             .try_collect()
             .await?;
         for log in &mut logs {
-            if log.block_timestamp.is_none() {
+            if log.block_timestamp.is_none() && self.emits(log.address()) {
                 log.block_timestamp =
                     log.block_hash.and_then(|hash| times.get(&hash).copied());
             }
@@ -295,10 +311,11 @@ impl Contracts {
         }
     }
 
-    /// Refuse an escrow that does not resolve holders through the registry;
-    /// without an escrow there is nothing to refuse. An escrow keeps its
-    /// registry for life, so an indexer checks once, at startup, before it
-    /// touches a row.
+    /// Refuse an escrow that does not resolve holders through the registry,
+    /// or that names the chain's coin by another address than
+    /// [`NATIVE_COIN`]; without an escrow there is nothing to refuse. An
+    /// escrow keeps both for life, so an indexer checks once, at startup,
+    /// before it touches a row.
     pub async fn check_escrow(
         &self,
         provider: &impl Provider,
@@ -306,20 +323,21 @@ impl Contracts {
         let Some(escrow) = self.escrow else {
             return Ok(());
         };
-        let resolves = HandleEscrow::new(escrow, provider)
-            .registry()
-            .call()
-            .await
+        let instance = HandleEscrow::new(escrow, provider);
+        let (registry, native) = (instance.registry(), instance.NATIVE());
+        let (resolves, native) = tokio::try_join!(registry.call(), native.call())
             .map_err(|source| EscrowRefused::Unread { escrow, source })?;
-        if resolves == self.registry {
-            Ok(())
-        } else {
-            Err(EscrowRefused::OtherRegistry {
+        if resolves != self.registry {
+            return Err(EscrowRefused::OtherRegistry {
                 escrow,
                 registry: resolves,
                 indexed: self.registry,
-            })
+            });
         }
+        if native != NATIVE_COIN {
+            return Err(EscrowRefused::OtherNative { escrow, native });
+        }
+        Ok(())
     }
 
     /// Refuse a splitter that is not wired to the registry and the escrow
@@ -415,8 +433,8 @@ pub enum RegistryRefused {
 /// Why an escrow is refused beside the registry an indexer follows.
 #[derive(Debug, thiserror::Error)]
 pub enum EscrowRefused {
-    /// The escrow's `registry()` could not be read.
-    #[error("escrow {escrow}: registry() could not be read")]
+    /// The escrow's `registry()` or `NATIVE()` could not be read.
+    #[error("escrow {escrow}: registry() or NATIVE() could not be read")]
     Unread {
         /// The escrow asked.
         escrow: Address,
@@ -435,5 +453,14 @@ pub enum EscrowRefused {
         registry: Address,
         /// The registry the indexer follows.
         indexed: Address,
+    },
+    /// The escrow names the chain's coin by another address, so its coin
+    /// rows would be filed under a token nobody asks for.
+    #[error("escrow {escrow} names the chain's coin {native}, not {NATIVE_COIN}")]
+    OtherNative {
+        /// The escrow asked.
+        escrow: Address,
+        /// Its `NATIVE()`.
+        native: Address,
     },
 }
