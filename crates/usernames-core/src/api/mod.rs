@@ -47,7 +47,6 @@ use self::{
         HandleResolution,
         IdBinding,
         IdResolution,
-        IndexedThrough,
         PlatformStatus,
         SearchHit,
         SearchResults,
@@ -82,7 +81,6 @@ use crate::{
         ListedAddress,
         Search,
         Store,
-        Synced,
     },
     nodes,
 };
@@ -143,21 +141,11 @@ impl AppState {
     /// request: the indexer may wipe and replay a chain at any moment, and a
     /// cached answer would then be served over an empty read model as
     /// authoritative-looking 404s.
-    ///
-    /// Answers how far each chain was indexed. Read before the rows, so the
-    /// rows hold at least every event through each block.
-    async fn synced(&self, chain: Option<i64>) -> Result<Vec<IndexedThrough>, ApiError> {
-        let indexed: Vec<IndexedThrough> = self
-            .store
-            .synced(chain)
-            .await?
-            .into_iter()
-            .filter_map(IndexedThrough::of)
-            .collect();
-        if indexed.is_empty() {
-            Err(ApiError::not_synced(chain))
+    async fn synced(&self, chain: Option<i64>) -> Result<(), ApiError> {
+        if self.store.synced(chain).await? {
+            Ok(())
         } else {
-            Ok(indexed)
+            Err(ApiError::not_synced(chain))
         }
     }
 
@@ -211,7 +199,6 @@ impl AppState {
 
     async fn handle_resolution(
         &self,
-        indexed_through: Vec<IndexedThrough>,
         chain: Option<i64>,
         handle_node: B256,
     ) -> Result<Json<HandleResolution>, ApiError> {
@@ -243,7 +230,6 @@ impl AppState {
             ));
         }
         Ok(Json(HandleResolution {
-            indexed_through,
             platform: nodes::Platform::known_of(platform_id),
             platform_id,
             handle_node,
@@ -320,17 +306,6 @@ async fn health() -> &'static str {
     "ok"
 }
 
-impl IndexedThrough {
-    /// A synced chain's position; `None` for a cursor no block number fits,
-    /// which the indexer never writes.
-    fn of(synced: Synced) -> Option<Self> {
-        Some(Self {
-            chain_id: synced.chain_id,
-            block: u64::try_from(synced.cursor).ok()?,
-        })
-    }
-}
-
 impl ChainStatus {
     /// A chain's status from its row and names.
     fn of(row: ChainStatusRow) -> Self {
@@ -392,11 +367,9 @@ async fn resolve_handle(
 ) -> Result<Json<HandleResolution>, ApiError> {
     let platform = platform.parse_known_platform()?;
     let chain = filter.chain_id()?;
-    let indexed_through = state.synced(chain).await?;
+    state.synced(chain).await?;
     let handle_node = platform.handle_node(&handle)?;
-    state
-        .handle_resolution(indexed_through, chain, handle_node)
-        .await
+    state.handle_resolution(chain, handle_node).await
 }
 
 /// `GET /v1/resolve/handle-node/{handleNode}?chain=` — the same, by node.
@@ -407,10 +380,8 @@ async fn resolve_handle_node(
 ) -> Result<Json<HandleResolution>, ApiError> {
     let handle_node = handle_node.parse_node()?;
     let chain = filter.chain_id()?;
-    let indexed_through = state.synced(chain).await?;
-    state
-        .handle_resolution(indexed_through, chain, handle_node)
-        .await
+    state.synced(chain).await?;
+    state.handle_resolution(chain, handle_node).await
 }
 
 /// `GET /v1/resolve/id-node/{idNode}?chain=` — the wallet an id node resolves
@@ -437,7 +408,7 @@ async fn resolve_address(
 ) -> Result<Json<AddressResolution>, ApiError> {
     let address = address.parse_address()?;
     let chain = filter.chain_id()?;
-    let indexed_through = state.synced(chain).await?;
+    state.synced(chain).await?;
 
     let rows = state.store.identities_of(chain, address).await?;
     let identities = rows
@@ -457,7 +428,6 @@ async fn resolve_address(
         .collect();
 
     Ok(Json(AddressResolution {
-        indexed_through,
         address,
         identities,
     }))

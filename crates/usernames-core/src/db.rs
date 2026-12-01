@@ -106,7 +106,6 @@ pub use self::{
         IdentityRow,
         Search,
         SearchRow,
-        Synced,
     },
     referral::{
         CodeOwner,
