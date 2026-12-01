@@ -181,7 +181,12 @@ Resolution 404s distinguish `handle_not_bound` (on a known platform, whether
 or not anything was ever bound on it), `handle_retired`, `id_not_bound` and
 `handle_impossible` (text no circuit hashes); a referral code is `code_not_issued` (404) or
 `code_ambiguous` (409); `not_synced` is the 503 before the first window,
-and `stats_backing_off` the 503 for `STATS_DEADLINE` after a failed
+and `stale` the 503 of a request for one chain (`?chain=`, or the chain in
+its path) whose index the ENS gateway would refuse: its indexer's report
+expired, it trails the target by more than `ENS_MAX_LAG_BLOCKS`, or it cannot
+say. A request across chains answers from every chain however current,
+each entry naming its chain; `/v1/status` gives each chain's lag. `/health`
+and `/v1/status` never answer `stale`. `stats_backing_off` is the 503 for `STATS_DEADLINE` after a failed
 `/v1/stats` computation;
 bad input is `invalid_platform`, `invalid_address`, `invalid_node`,
 `invalid_chain`, `invalid_cursor`, `invalid_argument`, or, for a path or query
@@ -214,7 +219,7 @@ verifies the signature and returns the record. Both on-chain halves are `view`.
 | `ENS_CHAIN_ID` | `1` | The chain whose ENS registry the resolver is set in: `1` for Ethereum, `11155111` for Sepolia. A bare `addr(node)`, which is all a wallet on either network sends, is answered for this chain |
 | `ENS_DOMAIN` | `handles.link` | The domain the gateway's names sit under. A deployment that answers under a subname sets it (`testnet.handles.link`), and its names are then `alice.x.testnet.handles.link`; a name outside the domain is refused with a 400 |
 | `ENS_TTL` | `5m` | How long an answer stays good; the resolver enforces it. At most `55m`: the resolver's `MAX_LIFETIME` less five minutes for the chain to trail |
-| `ENS_MAX_LAG_BLOCKS` | `32` | How far behind the chain the index may be and still assert anything. The target is set at the top of a cycle and the cursor catches up chunk by chunk, so this must exceed the blocks any served chain produces in one of its indexer's poll intervals |
+| `ENS_MAX_LAG_BLOCKS` | `32` | How far behind the chain the index may be and still assert anything, in the gateway and in a read route asked for one chain. The target is set at the top of a cycle and the cursor catches up chunk by chunk, so this must exceed the blocks any served chain produces in one of its indexer's poll intervals |
 
 **Null is an answer; stale is not.** A name nobody holds gets a *signed* null —
 a wallet has to trust "nobody holds this" as much as it trusts an address, or

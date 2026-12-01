@@ -72,6 +72,10 @@ pub enum ErrorCode {
     HandleImpossible,
     /// No indexer has committed a first window for the chains in scope.
     NotSynced,
+    /// The one chain asked for is behind, its indexer's report expired, or
+    /// its position is unknown: the ENS gateway refuses it too. Other chains
+    /// keep answering.
+    Stale,
     /// The stats computation failed moments ago; it runs again once
     /// `STATS_DEADLINE` has passed, so a retry shortly after can succeed.
     StatsBackingOff,

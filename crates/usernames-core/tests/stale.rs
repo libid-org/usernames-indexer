@@ -1,0 +1,167 @@
+//! A read of one chain refuses an index the ENS gateway would refuse: 503
+//! `stale` when its indexer's report expired or it trails its target past
+//! `max_lag_blocks`. A read across chains answers as before.
+//!
+//! Runs against the Postgres at `DATABASE_URL`, and fails without it.
+//! The suite's chain is its own.
+
+use alloy::primitives::{
+    Address,
+    B256,
+};
+use axum::http::StatusCode;
+use sqlx::PgPool;
+use tokio::sync::Mutex;
+use usernames_core::{
+    api::model::{
+        ErrorBody,
+        ErrorCode,
+    },
+    events::NamesEvent,
+    lag::DEFAULT_MAX_LAG_BLOCKS,
+    nodes::KnownPlatform,
+};
+use usernames_fixtures::{
+    Events,
+    Reads,
+    Suite,
+    REPORT_VALID_FOR,
+};
+
+const CHAIN: i64 = 31411;
+
+static SUITE: Mutex<()> = Mutex::const_new(());
+
+const HOLDER: Address = Address::repeat_byte(0xA1);
+
+/// The cursor every test leaves the chain at.
+const CURSOR: u64 = 3;
+
+/// Every route that reads one chain when asked, without its chain.
+fn routes() -> Vec<String> {
+    let node = KnownPlatform::X.handle_node("ann_1").expect("an X handle");
+    let id = B256::repeat_byte(0x1D);
+    vec![
+        "/v1/resolve/handle/x/ann_1".into(),
+        format!("/v1/resolve/handle-node/{node}"),
+        format!("/v1/resolve/id-node/{id}"),
+        format!("/v1/resolve/address/{HOLDER}"),
+        "/v1/search?q=ann".into(),
+        format!("/v1/history/address/{HOLDER}"),
+        "/v1/history/handle/x/ann_1".into(),
+        format!("/v1/history/node/{node}"),
+        format!("/v1/escrow/claimable/{HOLDER}"),
+        format!("/v1/escrow/awaiting/{HOLDER}"),
+        format!("/v1/escrow/refundable/{HOLDER}"),
+        "/v1/escrow/handle/x/ann_1".into(),
+        format!("/v1/escrow/node/{node}"),
+        "/v1/escrow/unclaimed".into(),
+        format!("/v1/referrals/address/{HOLDER}"),
+        "/v1/referrals/handle/x/ann_1".into(),
+        format!("/v1/referrals/node/{node}"),
+    ]
+}
+
+/// `path` scoped to the suite's chain.
+fn on_chain(path: &str) -> String {
+    let join = if path.contains('?') { '&' } else { '?' };
+    format!("{path}{join}chain={CHAIN}")
+}
+
+/// What the suite reads of an answer: its status, and the code of a 503.
+trait Outcome {
+    /// The status, with the error code when the API refused with 503.
+    async fn outcome(&self, path: &str) -> (StatusCode, Option<ErrorCode>);
+}
+
+impl Outcome for PgPool {
+    async fn outcome(&self, path: &str) -> (StatusCode, Option<ErrorCode>) {
+        let (status, bytes) = self.served(path).await;
+        let code = (status == StatusCode::SERVICE_UNAVAILABLE).then(|| {
+            let body: ErrorBody = serde_json::from_slice(&bytes)
+                .unwrap_or_else(|e| panic!("{path}: not the error shape: {e}"));
+            body.error.code
+        });
+        (status, code)
+    }
+}
+
+/// The suite's chain with a bound handle and its cursor at [`CURSOR`].
+async fn indexed() -> Suite {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    suite
+        .apply_tx(
+            CURSOR,
+            NamesEvent::bind(HOLDER, KnownPlatform::X, "1", "ann_1", 1_000, true),
+        )
+        .await;
+    suite
+}
+
+/// Panics unless each route asked for the suite's chain answers 503 `stale`,
+/// and the same route across chains answers.
+async fn refused_on_chain_only(suite: &Suite) {
+    let stale = (StatusCode::SERVICE_UNAVAILABLE, Some(ErrorCode::Stale));
+    for path in routes() {
+        assert_eq!(suite.pool.outcome(&on_chain(&path)).await, stale, "{path}");
+        let across = suite.pool.outcome(&path).await;
+        assert_ne!(
+            across.0,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{path}: {across:?}"
+        );
+    }
+    let chain = format!("/v1/history/chain/{CHAIN}");
+    assert_eq!(suite.pool.outcome(&chain).await, stale, "{chain}");
+}
+
+#[tokio::test]
+async fn a_current_chain_answers_every_route() {
+    let suite = indexed().await;
+    for path in routes()
+        .iter()
+        .map(|path| on_chain(path))
+        .chain([format!("/v1/history/chain/{CHAIN}")])
+    {
+        let (status, code) = suite.pool.outcome(&path).await;
+        assert_ne!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}: {code:?}");
+    }
+    suite.done();
+}
+
+#[tokio::test]
+async fn a_chain_whose_report_expired_is_stale_on_every_route() {
+    let suite = indexed().await;
+    suite.store().set_chain_target_valid_until(1).await;
+    refused_on_chain_only(&suite).await;
+    suite.done();
+}
+
+#[tokio::test]
+async fn a_chain_past_max_lag_blocks_is_stale_on_every_route() {
+    let suite = indexed().await;
+    let target = CURSOR + DEFAULT_MAX_LAG_BLOCKS + 1;
+    assert!(
+        suite
+            .writer
+            .set_chain_target(target, REPORT_VALID_FOR)
+            .await
+    );
+    refused_on_chain_only(&suite).await;
+    suite.done();
+}
+
+#[tokio::test]
+async fn a_chain_at_max_lag_blocks_still_answers() {
+    let suite = indexed().await;
+    let target = CURSOR + DEFAULT_MAX_LAG_BLOCKS;
+    assert!(
+        suite
+            .writer
+            .set_chain_target(target, REPORT_VALID_FOR)
+            .await
+    );
+    let path = on_chain(&format!("/v1/resolve/address/{HOLDER}"));
+    assert_eq!(suite.pool.outcome(&path).await, (StatusCode::OK, None));
+    suite.done();
+}

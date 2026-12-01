@@ -173,6 +173,7 @@ impl AppState {
             prices,
             fee_receivers,
             stats,
+            max_lag_blocks: _,
         } = self;
         let deadline = stats.deadline;
         stats
