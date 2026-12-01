@@ -12,11 +12,13 @@ use std::time::Duration;
 use alloy::{
     primitives::{
         Address,
+        Bytes,
         U256,
     },
     providers::{
         ext::AnvilApi,
         Provider,
+        MULTICALL3_ADDRESS,
     },
 };
 use libid_contracts::bindings::ceremony::PlatformVerifierBase;
@@ -43,6 +45,7 @@ use usernames_fixtures::{
     libid::{
         Libid,
         Node,
+        Transacts,
         BIND_FEE,
         SHARE_BPS,
     },
@@ -51,8 +54,11 @@ use usernames_fixtures::{
     Reads,
 };
 
-/// The indexed chain, apart from every other suite's.
+/// The chain of the test that changes every value, apart from every other
+/// suite's.
 const CHAIN: u64 = 43150;
+/// The chain of the test whose reads fail.
+const UNREAD_CHAIN: u64 = 43165;
 
 /// What X's Notary Service charges per attestation as deployed.
 const NOTARY_FEE: u64 = 7;
@@ -74,6 +80,7 @@ impl Platforms for ChainStatus {
 
 /// The chain, its contracts, and the indexer's loop following it.
 struct Followed {
+    chain: u64,
     pool: PgPool,
     node: Node,
     libid: Libid,
@@ -86,13 +93,13 @@ struct Followed {
 impl Followed {
     /// Anvil with the contracts deployed, and the indexer's loop started on
     /// an emptied chain.
-    async fn start() -> Self {
+    async fn start(chain: u64) -> Self {
         let pool = db::connect_and_migrate(&database_url())
             .await
             .expect("database");
-        let store = ChainStore::new(pool.clone(), CHAIN as i64);
+        let store = ChainStore::new(pool.clone(), chain as i64);
         store.forget().await;
-        let node = Node::spawn(CHAIN);
+        let node = Node::spawn(chain);
         let libid = Libid::deploy(&node.provider, node.accounts()[0]).await;
         let contracts = libid.contracts();
         let mut lease = store.acquire_writer().await.expect("writer lease");
@@ -116,6 +123,7 @@ impl Followed {
             .run(cancel.clone()),
         );
         Self {
+            chain,
             pool,
             node,
             libid,
@@ -138,11 +146,27 @@ impl Followed {
         self.watch
             .until(|state| state.protocol().is_some_and(|p| p.block >= block))
             .await;
+        self.status().await
+    }
+
+    /// The chain's status once its stored protocol values are withdrawn.
+    async fn withdrawn(&mut self) -> ChainStatus {
+        self.node
+            .provider
+            .anvil_mine(Some(1), None)
+            .await
+            .expect("mine");
+        self.watch.until(|state| state.protocol().is_none()).await;
+        self.status().await
+    }
+
+    /// The indexed chain's entry of `/v1/status`.
+    async fn status(&self) -> ChainStatus {
         let status: Status = self.pool.get("/v1/status").await.answer();
         status
             .chains
             .into_iter()
-            .find(|chain| chain.chain_id == CHAIN as i64)
+            .find(|chain| chain.chain_id == self.chain as i64)
             .expect("the indexed chain")
     }
 
@@ -162,7 +186,7 @@ impl Followed {
 /// an upgrade, the splitter's fee and share, and a new Proof Verifier.
 #[tokio::test]
 async fn each_protocol_change_moves_the_status_to_the_contracts_answer() {
-    let mut chain = Followed::start().await;
+    let mut chain = Followed::start(CHAIN).await;
     let (x, google, github) = (
         KnownPlatform::X,
         KnownPlatform::Google,
@@ -268,5 +292,35 @@ async fn each_protocol_change_moves_the_status_to_the_contracts_answer() {
     assert_eq!(status.platform(google).verifier, None);
     assert_eq!(status.platform(google).accepts_bindings, Some(false));
 
+    chain.stop().await;
+}
+
+/// A change the indexer cannot read withdraws the stored values, so no
+/// client prices from a fee the chain has moved past; the next read that
+/// answers serves them again.
+#[tokio::test]
+async fn a_change_no_read_takes_in_withdraws_the_values() {
+    let mut chain = Followed::start(UNREAD_CHAIN).await;
+    let deployed = chain.node.provider.get_block_number().await.expect("block");
+    chain.read_after(deployed).await;
+
+    // Multicall3 gone: every read fails from here.
+    chain
+        .node
+        .provider
+        .anvil_set_code(MULTICALL3_ADDRESS, Bytes::new())
+        .await
+        .expect("Multicall3 removed");
+    let price = U256::from(3 * BIND_FEE);
+    chain.libid.set_bind_fee(price).await;
+    let status = chain.withdrawn().await;
+    assert_eq!(status.protocol_block, None);
+    assert_eq!(status.bind_fee, None);
+    assert!(status.platforms.is_empty(), "{status:?}");
+
+    chain.node.provider.install_multicall3().await;
+    let block = chain.node.provider.get_block_number().await.expect("block");
+    let status = chain.read_after(block).await;
+    assert_eq!(status.bind_fee, Some(price));
     chain.stop().await;
 }

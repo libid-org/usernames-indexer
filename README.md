@@ -133,8 +133,9 @@ whose view reverted, or whose contract is unset, is absent. The indexer
 reads them through Multicall3 at the end of each window that logged a
 change to one (a fee, a share, a verifier slot, trust or JWT roots, a
 Notary Service's fee or keys, the Proof Verifier, an upgrade), and on the
-first window after it starts. A failed read keeps the last values and is
-tried again on the next window.
+first window after it starts. A failed read is tried again on the next
+catch-up; after a change it withdraws the values, so `protocolBlock` and
+every value answer null until a read succeeds.
 
 A history is ordered by block time, then chain, block and log index, so one
 spanning chains interleaves them in time. Each chain's entries are as of its

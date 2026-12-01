@@ -1097,6 +1097,16 @@ impl Window {
         Ok(())
     }
 
+    /// Withdraw the stored protocol values: a change was indexed that no
+    /// read has taken in, so `/v1/status` serves none until one does.
+    pub async fn clear_protocol(&mut self) -> Result<(), ApplyError> {
+        sqlx::query(sql::CLEAR_PROTOCOL)
+            .bind(self.chain_id)
+            .execute(&mut *self.tx)
+            .await?;
+        Ok(())
+    }
+
     /// Apply one decoded event: journal row, projection writes in the order
     /// the contract wrote its own storage, and the rows that put the event in
     /// the histories of the addresses and the handle it involves. `Ok(false)`
