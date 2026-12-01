@@ -1,0 +1,67 @@
+{
+  "chainId": 8453,
+  "names": [
+    "base"
+  ],
+  "contract": "0x1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d",
+  "escrow": "0xe5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+  "referralSplitter": "0x5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b",
+  "lastIndexedBlock": 100,
+  "chainHeadBlock": 102,
+  "lagBlocks": 1,
+  "indexerReportedAt": 1700000000,
+  "reportValidFor": 60,
+  "lastWindowError": null,
+  "proofVerifier": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "bindFee": "1000000000000000000",
+  "protocolBlock": 99,
+  "operationDomain": "0x0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
+  "nodeKeyed": true,
+  "shareBps": 2000,
+  "platforms": [
+    {
+      "platform": "x",
+      "platformId": "0x7521d1cadbcfa91eec65aa16715b94ffc1c9654ba57ea2ef1a2127bca1127a83",
+      "acceptsBindings": true,
+      "verifier": "0x1111111111111111111111111111111111111111",
+      "quote": "14",
+      "proofLifetime": 3600,
+      "notaryService": "0x2222222222222222222222222222222222222222",
+      "notaryFee": "7",
+      "jwtRoots": null
+    },
+    {
+      "platform": "github",
+      "platformId": "0x07a17bd3c7c8d7b88e93a4d9007e3bc230b0a586a434de0bed6500e9f343deb7",
+      "acceptsBindings": true,
+      "verifier": "0x1111111111111111111111111111111111111111",
+      "quote": "14",
+      "proofLifetime": 3600,
+      "notaryService": null,
+      "notaryFee": null,
+      "jwtRoots": null
+    },
+    {
+      "platform": "google",
+      "platformId": "0x8f2f90d8304f6eb382d037c47a041d8c8b4d18bdd8b082fa32828e016a584ca7",
+      "acceptsBindings": true,
+      "verifier": "0x1111111111111111111111111111111111111111",
+      "quote": "14",
+      "proofLifetime": 3600,
+      "notaryService": null,
+      "notaryFee": null,
+      "jwtRoots": "0x3333333333333333333333333333333333333333"
+    },
+    {
+      "platform": "telegram",
+      "platformId": "0xb25165d8d83d96960019512ded4c12a03b27696c5c911eb9ae92049d1c2bc5b8",
+      "acceptsBindings": true,
+      "verifier": "0x1111111111111111111111111111111111111111",
+      "quote": "14",
+      "proofLifetime": 3600,
+      "notaryService": null,
+      "notaryFee": null,
+      "jwtRoots": null
+    }
+  ]
+}
