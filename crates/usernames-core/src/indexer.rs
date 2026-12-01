@@ -88,6 +88,16 @@ impl IndexerConfig {
     }
 }
 
+/// What a window writes of the stored protocol values.
+enum ProtocolWrite<'a> {
+    /// Nothing: the stored values still hold.
+    Keep,
+    /// The values read at the window's end.
+    Read(&'a Protocol),
+    /// None: a change was indexed that no read has taken in.
+    Outdated,
+}
+
 /// One chain's indexer: the chain's writer, the RPC endpoint and the knobs
 /// fused, so the loop's operations take only what actually varies between
 /// calls.
@@ -108,8 +118,8 @@ impl Indexer {
     }
 
     /// Apply `logs` — every watched log past the cursor through block
-    /// `through`, in chain order — and commit them with the cursor, and with
-    /// `protocol` when it was read for this window. An error leaves the
+    /// `through`, in chain order — and commit them with the cursor and with
+    /// what `protocol` says of the stored protocol values. An error leaves the
     /// cursor where it was. Returns how many events were NEW — replayed
     /// journal rows are skipped by the window and not counted, so the
     /// caller's log line stays honest.
@@ -117,7 +127,7 @@ impl Indexer {
         &self,
         logs: &[Log],
         through: u64,
-        protocol: Option<&Protocol>,
+        protocol: ProtocolWrite<'_>,
     ) -> anyhow::Result<usize> {
         let contracts = &self.config.contracts;
         let mut window = self.writer.begin_window().await?;
@@ -154,8 +164,10 @@ impl Indexer {
                 }
             }
         }
-        if let Some(protocol) = protocol {
-            window.set_protocol(protocol).await?;
+        match protocol {
+            ProtocolWrite::Keep => {}
+            ProtocolWrite::Read(protocol) => window.set_protocol(protocol).await?,
+            ProtocolWrite::Outdated => window.clear_protocol().await?,
         }
         window.commit(through).await?;
         Ok(applied)
@@ -230,6 +242,10 @@ struct Session<'a> {
     /// The protocol values as last stored, whose contracts the windows watch
     /// beside the indexer's own.
     protocol: Option<Protocol>,
+    /// Whether an indexed change has not yet been taken in by a read: while
+    /// it holds, every window withdraws the stored values, so no client
+    /// prices from a value the chain has moved past.
+    outdated: bool,
     /// Whether the protocol values are read at the next catch-up's target:
     /// set by an event that can change one, by a failed read, and at every
     /// session's start, so a value that changed while no session ran is
@@ -245,6 +261,7 @@ impl<'a> Session<'a> {
             indexer,
             provider,
             protocol: None,
+            outdated: false,
             stale: true,
         }
     }
@@ -327,20 +344,27 @@ impl<'a> Session<'a> {
         let logs = self.fetch(from, to).await?;
         if logs.iter().any(Protocol::changed_by) {
             self.stale = true;
+            self.outdated = true;
         }
         let protocol = if self.stale && to == target {
             self.read_protocol(to).await
         } else {
             None
         };
+        let write = match &protocol {
+            Some(read) => ProtocolWrite::Read(read),
+            None if self.outdated => ProtocolWrite::Outdated,
+            None => ProtocolWrite::Keep,
+        };
         let applied = self
             .indexer
-            .commit(&logs, to, protocol.as_ref())
+            .commit(&logs, to, write)
             .await
             .with_context(|| format!("blocks {from}..{to}"))?;
         if protocol.is_some() {
             self.protocol = protocol;
             self.stale = false;
+            self.outdated = false;
         }
         Ok(applied)
     }
