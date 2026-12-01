@@ -34,11 +34,14 @@
 //!   suite's own, one chain's entry at a time.
 //! - [`libid`]: the libid contracts deployed on anvil, and the calls a
 //!   holder or a payer makes to them.
+//! - [`protocol`]: the real verifiers behind them, and the calls their
+//!   owner makes to change a price or a trust root.
 
 #![deny(missing_docs)]
 #![deny(dead_code)]
 
 pub mod libid;
+pub mod protocol;
 mod stats;
 mod suite;
 

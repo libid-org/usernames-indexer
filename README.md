@@ -58,8 +58,8 @@ indexer's settings.
 | `DATABASE_URL` | both | — | Postgres 14 or later. A session-level connection: the indexer's writer lease is a session advisory lock, which a transaction- or statement-mode pooler (PgBouncer) does not hold |
 | `RPC_URL` | indexer | — | JSON-RPC endpoint of the chain to follow, `http` or `https`; any other scheme is a usage error. When its `eth_getLogs` leaves out `blockTimestamp` (a field outside the method's standard answer), the indexer reads each such block's header, one call per block with logs. Prefer a single node or a sticky endpoint: a load balancer that mixes lagged replicas can answer `eth_getLogs` for blocks a backend has not seen, and events dropped that way past the confirmation margin are gone until a re-index. |
 | `IDENTITY_REGISTRY_ADDRESS` | indexer | — | The IdentityRegistry **ERC1967 proxy** (the implementation changes on upgrade; the proxy is the one that emits). The indexer records it per chain, and `/v1/status` reports it from there |
-| `HANDLE_ESCROW_ADDRESS` | indexer | unset | The HandleEscrow **ERC1967 proxy**, when the chain has one. The indexer refuses to start unless its `registry()` is `IDENTITY_REGISTRY_ADDRESS`. Its events share the registry's windows and cursor; setting, changing or unsetting it replays the chain. `/v1/status` reports it as `escrow` |
-| `REFERRAL_SPLITTER_ADDRESS` | indexer | unset | The ReferralSplitter that binds pay their fee to when they name a referrer. Requires `HANDLE_ESCROW_ADDRESS`; the indexer refuses to start unless its `REGISTRY()` and `ESCROW()` are the two addresses above. Its `Referred` events feed `/v1/referrals` and its `FeeSet` the price `/v1/status` shows as `bindFee`; setting, changing or unsetting it replays the chain. `/v1/status` reports it as `referralSplitter` |
+| `HANDLE_ESCROW_ADDRESS` | indexer | unset | The HandleEscrow **ERC1967 proxy**, when the chain has one. The indexer refuses to start unless its `registry()` is `IDENTITY_REGISTRY_ADDRESS` and its `NATIVE()` is `0xEeee…EEeE` (EIP-7528). Its events share the registry's windows and cursor; setting, changing or unsetting it replays the chain. `/v1/status` reports it as `escrow` |
+| `REFERRAL_SPLITTER_ADDRESS` | indexer | unset | The ReferralSplitter that binds pay their fee to when they name a referrer. Requires `HANDLE_ESCROW_ADDRESS`; the indexer refuses to start unless its `REGISTRY()` and `ESCROW()` are the two addresses above. Its `Referred` events feed `/v1/referrals`, and its `fee()` and `shareBps()` are the `bindFee` and `shareBps` `/v1/status` shows; setting, changing or unsetting it replays the chain. `/v1/status` reports it as `referralSplitter` |
 | `CHAIN_ID` | indexer | unset | Refuse to start unless the RPC reports this chain id. The API takes none: it serves every chain the store holds, and a request narrows with `?chain=` |
 | `CHAIN_NAMES` | indexer | — | Required. The names this chain goes by in an ENS name, comma-separated: the `base` in `alice.x.base.handles.link`. Labels only, never a platform key. Written to the store at every start for the gateway to read; a name belongs to one chain across the store, and declaring one another chain holds refuses to start |
 | `CONFIRMATIONS` | indexer | `5` | Blocks behind the head to stay (shallow-reorg protection) |
@@ -114,12 +114,28 @@ set `STALE_AFTER` past the chain's longest gap between blocks.
 | `GET /v1/referrals/address/{address}?before=&limit=` | Every bind on any chain that named a handle the address holds as its referrer, newest first: the bind's `txHash`, the `referrer` handle on the platform its node is bound on, with the text any chain disclosed, read from the lowest chain id, the `binder` and its published `binderHandle` on that chain, the `fee` and the referrer's `share` (decimal strings), the `outcome` (`paid`, `self_referral`, `refused`), and for a paid share its `delivery`: `forwarded` to the holder, or `held` in the escrow for the handle's claim, then `claimed` by its holder |
 | `GET /v1/referrals/handle/{platform}/{handle}?before=&limit=` | Every bind on any chain that named the handle as its referrer, whoever holds it now and whether or not anybody does, newest first: the `handle` as the store knows it, and each referral as in the address list, with the `handle` as its `referrer`. A handle nobody referred answers an empty list |
 | `GET /v1/referrals/node/{node}?before=&limit=` | The same, by handle node: for a handle whose text no event carried, such as one whose shares are held while nobody has bound it |
-| `GET /v1/status` | Every chain the store holds: chain id, contract, escrow, referral splitter, last indexed block, chain head, lag, when the indexer last reported and how long that report is still good, last window error, the Proof Verifier the contract is wired to, and `bindFee`: what a bind through the referral splitter pays, exactly, from its last `FeeSet` (a decimal string); and the read-model version |
+| `GET /v1/status` | Every chain the store holds: chain id, contract, escrow, referral splitter, last indexed block, chain head, lag, when the indexer last reported and how long that report is still good, last window error, its protocol values (below), and the read-model version |
 | `GET /health` | Liveness |
 
 Every read spans every chain the store holds, and every result carries its
 `chainId`; `?chain=8453` narrows a read to one chain. Nothing about chains
 or contracts is configured on the API: the indexers wrote it.
+
+**Protocol values.** Each chain in `/v1/status` carries what its contracts
+answer about binding there, all read at one block, `protocolBlock`: the
+registry's `operationDomain`, `nodeKeyed` and `proofVerifier`, the
+splitter's `bindFee` and `shareBps`, and per platform (`platform`,
+`platformId`) `acceptsBindings`, the `verifier` in the Proof Verifier's
+slot 1, `quote` (the registry's `quoteBind`: the Notary Fees a bind
+forwards), `proofLifetime` in seconds, and the `notaryService` and its
+`notaryFee`, or the `jwtRoots` list of a signed-token platform. A value
+whose view reverted, or whose contract is unset, is absent. The indexer
+reads them through Multicall3 at the end of each window that logged a
+change to one (a fee, a share, a verifier slot, trust or JWT roots, a
+Notary Service's fee or keys, the Proof Verifier, an upgrade), and on the
+first window after it starts. A failed read is tried again on the next
+catch-up; after a change it withdraws the values, so `protocolBlock` and
+every value answer null until a read succeeds.
 
 A history is ordered by block time, then chain, block and log index, so one
 spanning chains interleaves them in time. Each chain's entries are as of its
@@ -385,8 +401,8 @@ chain; a second deployment can share the database):
 
 `chains` holds one row per chain: the version and contracts its rows were
 written from, the registry's deployment block, the cursor, head and target,
-the last report and window error, and the Proof Verifier, which
-`/v1/status` reports.
+the last report and window error, and the protocol values `/v1/status`
+reports, with the block they were read at.
 
 Each window commits in one transaction — journal, projections, the rows it
 journaled folded into the stats rollups, and cursor together — and the

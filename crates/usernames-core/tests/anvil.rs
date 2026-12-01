@@ -10,7 +10,11 @@
 use std::time::Duration;
 
 use alloy::{
-    primitives::U256,
+    primitives::{
+        Address,
+        Bytes,
+        U256,
+    },
     providers::{
         ext::AnvilApi,
         Provider,
@@ -486,6 +490,45 @@ async fn an_escrow_of_another_registry_is_refused() {
             refused,
             Err(chain::EscrowRefused::OtherRegistry { registry, indexed: asked, .. })
                 if registry == other && asked == indexed
+        ),
+        "{refused:?}"
+    );
+}
+
+/// An escrow whose `NATIVE()` is not the EIP-7528 coin would file every coin
+/// deposit under a token nobody asks for. No release of the escrow differs
+/// there, so the escrow here is code that answers the indexed registry to
+/// every call: `registry()` matches and `NATIVE()` does not.
+#[tokio::test]
+async fn an_escrow_naming_another_coin_is_refused() {
+    let node = Node::spawn(CHAIN);
+    let (provider, owner) = (&node.provider, node.accounts()[0]);
+    let indexed = provider.deploy_registry(owner).await;
+    let escrow = Address::repeat_byte(0xE5);
+    // PUSH20 <indexed> PUSH1 0 MSTORE PUSH1 32 PUSH1 0 RETURN
+    let code: Vec<u8> = [
+        &[0x73][..],
+        indexed.as_slice(),
+        &[0x60, 0x00, 0x52, 0x60, 0x20, 0x60, 0x00, 0xf3],
+    ]
+    .concat();
+    provider
+        .anvil_set_code(escrow, Bytes::from(code))
+        .await
+        .expect("the escrow's code");
+
+    let refused = Contracts {
+        registry: indexed,
+        escrow: Some(escrow),
+        referral_splitter: None,
+    }
+    .check_escrow(provider)
+    .await;
+    assert!(
+        matches!(
+            refused,
+            Err(chain::EscrowRefused::OtherNative { escrow: asked, native })
+                if asked == escrow && native == indexed
         ),
         "{refused:?}"
     );

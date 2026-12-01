@@ -1,0 +1,22 @@
+[
+  {
+    "platform": "x",
+    "acceptsBindings": true,
+    "verifier": "0x1111111111111111111111111111111111111111",
+    "quote": "0xe",
+    "proofLifetime": 3600,
+    "notaryService": "0x2222222222222222222222222222222222222222",
+    "notaryFee": "0x7",
+    "jwtRoots": null
+  },
+  {
+    "platform": "unknown",
+    "acceptsBindings": true,
+    "verifier": "0x3333333333333333333333333333333333333333",
+    "quote": "0x0",
+    "proofLifetime": 60,
+    "notaryService": null,
+    "notaryFee": null,
+    "jwtRoots": null
+  }
+]

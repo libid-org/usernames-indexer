@@ -27,6 +27,7 @@ use sqlx::{
         MigrateError,
         Migrator,
     },
+    types::Json,
     Connection,
     PgPool,
     Postgres,
@@ -42,6 +43,10 @@ use crate::{
         NamesEvent,
     },
     nodes::KnownPlatform,
+    protocol::{
+        Protocol,
+        StoredPlatforms,
+    },
 };
 
 pub mod awaiting;
@@ -175,11 +180,21 @@ pub struct ChainState {
     pub valid_for: Option<i64>,
     /// The last window failure, while the most recent window failed.
     pub window_error: Option<String>,
-    /// The Proof Verifier the registry was last pointed at.
+    /// The registry's Proof Verifier, at `protocol_block`.
     pub proof_verifier: Option<Address>,
-    /// What a bind through the referral splitter pays, as its last `FeeSet`
-    /// set it, in decimal.
+    /// What a bind through the referral splitter pays, at `protocol_block`,
+    /// in decimal.
     pub bind_fee: Option<String>,
+    /// The block the protocol values were read at, once they were.
+    pub protocol_block: Option<i64>,
+    /// The registry's operation domain, at `protocol_block`.
+    pub operation_domain: Option<B256>,
+    /// The registry's `nodeKeyed()`, at `protocol_block`.
+    pub node_keyed: Option<bool>,
+    /// The splitter's share in basis points, at `protocol_block`.
+    pub share_bps: Option<i32>,
+    /// Each platform's values, at `protocol_block`.
+    pub platforms: Option<Json<StoredPlatforms>>,
 }
 
 impl ChainState {
@@ -195,10 +210,21 @@ impl ChainState {
             .filter(|_| self.contract == Some(contract))
     }
 
-    /// What a bind through the referral splitter pays, once a `FeeSet` was
-    /// indexed.
-    pub fn bind_fee(&self) -> Option<U256> {
-        self.bind_fee.as_deref().and_then(|fee| fee.parse().ok())
+    /// The protocol values as last read, once they were.
+    pub fn protocol(&self) -> Option<Protocol> {
+        Some(Protocol {
+            block: block(self.protocol_block)?,
+            operation_domain: self.operation_domain,
+            node_keyed: self.node_keyed,
+            proof_verifier: self.proof_verifier,
+            bind_fee: self.bind_fee.as_deref().and_then(|fee| fee.parse().ok()),
+            share_bps: self.share_bps.and_then(|bps| u16::try_from(bps).ok()),
+            platforms: self
+                .platforms
+                .as_ref()
+                .map(|platforms| platforms.0 .0.clone())
+                .unwrap_or_default(),
+        })
     }
 
     /// Where the index stands.
@@ -1054,6 +1080,33 @@ impl Window {
         Ok(self.tx.commit().await?)
     }
 
+    /// Store the protocol values read for this window, in place of the
+    /// last ones.
+    pub async fn set_protocol(&mut self, protocol: &Protocol) -> Result<(), ApplyError> {
+        sqlx::query(sql::SET_PROTOCOL)
+            .bind(self.chain_id)
+            .bind(as_i64(protocol.block, "protocol block")?)
+            .bind(protocol.operation_domain)
+            .bind(protocol.node_keyed)
+            .bind(protocol.proof_verifier)
+            .bind(protocol.bind_fee.map(|fee| fee.to_string()))
+            .bind(protocol.share_bps.map(i32::from))
+            .bind(Json(&protocol.platforms))
+            .execute(&mut *self.tx)
+            .await?;
+        Ok(())
+    }
+
+    /// Withdraw the stored protocol values: a change was indexed that no
+    /// read has taken in, so `/v1/status` serves none until one does.
+    pub async fn clear_protocol(&mut self) -> Result<(), ApplyError> {
+        sqlx::query(sql::CLEAR_PROTOCOL)
+            .bind(self.chain_id)
+            .execute(&mut *self.tx)
+            .await?;
+        Ok(())
+    }
+
     /// Apply one decoded event: journal row, projection writes in the order
     /// the contract wrote its own storage, and the rows that put the event in
     /// the histories of the addresses and the handle it involves. `Ok(false)`
@@ -1158,25 +1211,15 @@ impl Window {
                     .await?;
             }
 
-            NamesEvent::ProofVerifierConfigured { verifier } => {
-                sqlx::query(sql::SET_PROOF_VERIFIER)
-                    .bind(chain_id)
-                    .bind(verifier)
-                    .execute(&mut *self.tx)
-                    .await?;
-            }
-
-            NamesEvent::BindFeeSet { fee } => {
-                sqlx::query(sql::SET_BIND_FEE)
-                    .bind(chain_id)
-                    .bind(fee.to_string())
-                    .execute(&mut *self.tx)
-                    .await?;
-            }
-
             // No projection of their own: nothing resolves by a ceremony's
-            // client or a bind's fee, and the journal and histories hold both.
-            NamesEvent::CeremonyBound { .. } | NamesEvent::BindFeePaid { .. } => {}
+            // client or a bind's fee, and the journal and histories hold
+            // them. The Proof Verifier and the splitter's fee are protocol
+            // values, which the window reads from the contracts after their
+            // events ([`Window::set_protocol`]).
+            NamesEvent::CeremonyBound { .. }
+            | NamesEvent::BindFeePaid { .. }
+            | NamesEvent::ProofVerifierConfigured { .. }
+            | NamesEvent::BindFeeSet { .. } => {}
 
             NamesEvent::Escrow(escrow) => {
                 self.book_escrow(escrow, &at).await?;
