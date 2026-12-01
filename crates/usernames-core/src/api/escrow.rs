@@ -121,12 +121,13 @@ pub(crate) async fn refundable(
 ) -> Result<Json<AddressContributions>, ApiError> {
     let address = address.parse_address()?;
     let page = params.page()?;
-    state.synced(page.chain).await?;
+    let indexed_through = state.synced(page.chain).await?;
 
     let (rows, quotes) =
         tokio::join!(state.store.refundable(address, page), state.quotes());
     let (amounts, next) = rows?.served(|row| Contribution::of(row, &quotes))?;
     Ok(Json(AddressContributions {
+        indexed_through,
         address,
         priced_at: quotes.taken_at(),
         amounts,
@@ -164,7 +165,7 @@ impl AppState {
     ) -> Result<Json<HandleAmounts>, ApiError> {
         let page = params.page()?;
         let chain = page.chain;
-        self.synced(chain).await?;
+        let indexed_through = self.synced(chain).await?;
 
         let (read, quotes) = tokio::join!(
             async {
@@ -178,6 +179,7 @@ impl AppState {
         let (slots, known) = read?;
         let (amounts, next) = slots.served(|row| EscrowAmount::of(row, &quotes))?;
         Ok(Json(HandleAmounts {
+            indexed_through,
             handle: HandleRef::asked(&key, known),
             priced_at: quotes.taken_at(),
             amounts,

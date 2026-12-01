@@ -143,6 +143,15 @@ pub struct SearchRow {
     pub published: bool,
 }
 
+/// A chain an indexer has committed a first window on.
+#[derive(Debug, Clone, Copy, sqlx::FromRow)]
+pub struct Synced {
+    /// The chain.
+    pub chain_id: i64,
+    /// The last block whose events are all in the chain's rows.
+    pub cursor: i64,
+}
+
 impl Store {
     /// The chain a name belongs to, if any chain's indexer declared it.
     pub async fn chain_named(&self, name: &str) -> Result<Option<i64>, sqlx::Error> {
@@ -152,18 +161,15 @@ impl Store {
             .await
     }
 
-    /// Whether an indexer has committed a first window — on the chain named,
-    /// or on any chain when none is. Before that there is nothing to answer
-    /// from, and a 404 would claim more than the store knows.
-    pub async fn synced(&self, chain: Option<i64>) -> Result<bool, sqlx::Error> {
+    /// Each chain an indexer has committed a first window on — the one
+    /// named, or every chain when none is — with its cursor, by chain id.
+    /// Before a first window there is nothing to answer from, and a 404
+    /// would claim more than the store knows.
+    pub async fn synced(&self, chain: Option<i64>) -> Result<Vec<Synced>, sqlx::Error> {
         let mut statement = QueryBuilder::new(sql::SYNCED);
         statement.scoped("chain_id", chain);
-        statement.push(" LIMIT 1");
-        let found: Option<bool> = statement
-            .build_query_scalar()
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(found.is_some())
+        statement.push(" ORDER BY chain_id");
+        statement.build_query_as().fetch_all(&self.pool).await
     }
 
     /// The rows `resolveHandle` answers from, one per chain the handle node

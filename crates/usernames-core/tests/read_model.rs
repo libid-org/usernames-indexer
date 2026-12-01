@@ -30,12 +30,15 @@ use tokio::sync::{
 };
 use usernames_core::{
     api::model::{
+        AddressContributions,
         AddressHistory,
         AddressResolution,
         ErrorCode,
+        HandleAmounts,
         HandleResolution,
         HistoryEvent,
         IdResolution,
+        IndexedThrough,
         SearchResults,
         Status,
     },
@@ -1096,15 +1099,16 @@ async fn admin_events_land_in_ops_metadata_and_ceremony_events_bind_nothing() {
         )
         .await;
 
-    // The Proof Verifier is the chain's one verification component; the
-    // status reports it so an operator need not ask the RPC.
+    // The status reports the Proof Verifier as the registry answers it at
+    // the protocol block; the event alone writes no status value.
     let status: Status = chains.pool.get("/v1/status").await.answer();
     let chain = status
         .chains
         .iter()
         .find(|c| c.chain_id == CHAIN)
         .unwrap_or_else(|| panic!("chain {CHAIN} is listed: {status:?}"));
-    assert_eq!(chain.proof_verifier, Some(Address::repeat_byte(0xEE)));
+    assert_eq!(chain.proof_verifier, None);
+    assert_eq!(chain.protocol_block, None);
 
     // The ceremony's own events are journaled with what an operator asks
     // by — read back here through the histories of the addresses they name —
@@ -1216,6 +1220,80 @@ async fn unbound_handle_and_impossible_text_name_their_codes() {
         refusal,
         (StatusCode::NOT_FOUND, ErrorCode::HandleImpossible)
     );
+    chains.done();
+}
+
+/// Each per-user answer says how far each chain it spans was indexed when it
+/// was read, an empty one too, so a caller can tell a change past that block
+/// from one that is not there.
+#[tokio::test]
+async fn per_user_answers_name_each_chain_s_last_indexed_block() {
+    let chains = Chains::open(1).await;
+    let writer = chains.store.writer().await;
+    let other = ChainStore::new(chains.pool.clone(), OTHER_CHAIN)
+        .writer()
+        .await;
+    let x = KnownPlatform::X;
+    let alice = Address::repeat_byte(0xA1);
+    writer
+        .apply_tx(5, NamesEvent::bind(alice, x, "111", "alice_1", 1000, true))
+        .await;
+    other.apply_tx(9, Vec::new()).await;
+    let node = x.handle_node("alice_1").expect("a handle");
+    let nobody = Address::repeat_byte(0x0B);
+    let both = [
+        IndexedThrough {
+            chain_id: CHAIN,
+            block: 5,
+        },
+        IndexedThrough {
+            chain_id: OTHER_CHAIN,
+            block: 9,
+        },
+    ];
+    // Other suites share the store, so only this suite's chains are read.
+    let ours = |indexed: Vec<IndexedThrough>| -> Vec<IndexedThrough> {
+        indexed
+            .into_iter()
+            .filter(|i| [CHAIN, OTHER_CHAIN].contains(&i.chain_id))
+            .collect()
+    };
+
+    let handle: HandleResolution = chains
+        .pool
+        .get(&format!("/v1/resolve/handle-node/{node}"))
+        .await
+        .answer();
+    assert_eq!(ours(handle.indexed_through), both);
+    let address: AddressResolution = chains
+        .pool
+        .get(&format!("/v1/resolve/address/{alice}"))
+        .await
+        .answer();
+    assert_eq!(ours(address.indexed_through), both);
+    let held: HandleAmounts = chains
+        .pool
+        .get(&format!("/v1/escrow/node/{node}"))
+        .await
+        .answer();
+    assert!(held.amounts.is_empty(), "{held:?}");
+    assert_eq!(ours(held.indexed_through), both);
+    let sent: AddressContributions = chains
+        .pool
+        .get(&format!("/v1/escrow/refundable/{nobody}"))
+        .await
+        .answer();
+    assert!(sent.amounts.is_empty(), "{sent:?}");
+    assert_eq!(ours(sent.indexed_through), both);
+
+    // `?chain=` names that chain alone.
+    let address: AddressResolution = chains
+        .pool
+        .get(&format!("/v1/resolve/address/{alice}?chain={OTHER_CHAIN}"))
+        .await
+        .answer();
+    assert!(address.identities.is_empty(), "{address:?}");
+    assert_eq!(address.indexed_through, both[1..]);
     chains.done();
 }
 
