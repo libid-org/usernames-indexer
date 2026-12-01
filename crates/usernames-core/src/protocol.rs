@@ -45,6 +45,10 @@ use serde::{
     Deserialize,
     Serialize,
 };
+use serde_with::{
+    serde_as,
+    VecSkipError,
+};
 
 use crate::{
     chain::Contracts,
@@ -118,6 +122,14 @@ pub struct PlatformState {
     /// The verifier's `jwtRoots()`, on the signed-token platforms.
     pub jwt_roots: Option<Address>,
 }
+
+/// The platforms as a chain's row stores them. An entry this build cannot
+/// read, such as one a later release wrote for a platform this build does
+/// not know, is skipped, so the row still reads.
+#[serde_as]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct StoredPlatforms(#[serde_as(as = "VecSkipError<_>")] pub Vec<PlatformState>);
 
 impl Protocol {
     /// Whether `log` may change a value a snapshot holds. Matched by topic

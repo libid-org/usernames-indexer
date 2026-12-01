@@ -44,8 +44,8 @@ use crate::{
     },
     nodes::KnownPlatform,
     protocol::{
-        PlatformState,
         Protocol,
+        StoredPlatforms,
     },
 };
 
@@ -137,9 +137,8 @@ pub use self::{
     totals::TotalsRow,
 };
 
-/// Bump when what the indexer writes changes and a replay must rewrite the
-/// rows already written; a new nullable column, which the next window fills,
-/// needs no bump.
+/// Bump when what the indexer writes changes but the tables do not; a change
+/// to the tables is a change to migration 001, which starts a new database.
 pub const SHAPE_VERSION: &str = "2";
 
 /// The version a chain's rows are stamped with: the written shape, and every
@@ -195,7 +194,7 @@ pub struct ChainState {
     /// The splitter's share in basis points, at `protocol_block`.
     pub share_bps: Option<i32>,
     /// Each platform's values, at `protocol_block`.
-    pub platforms: Option<Json<Vec<PlatformState>>>,
+    pub platforms: Option<Json<StoredPlatforms>>,
 }
 
 impl ChainState {
@@ -223,7 +222,7 @@ impl ChainState {
             platforms: self
                 .platforms
                 .as_ref()
-                .map(|platforms| platforms.0.clone())
+                .map(|platforms| platforms.0 .0.clone())
                 .unwrap_or_default(),
         })
     }
@@ -331,10 +330,10 @@ impl Store {
     }
 }
 
-/// The migrations this crate owns, embedded at compile time: the schema in
-/// `001`, and each later change as an additive file a running database takes
-/// in place. A database that applied a migration this build lacks, or
-/// another version of one it has, is refused.
+/// The migrations this crate owns, embedded at compile time: the whole schema
+/// in `001`. A database that applied other migrations, or another `001`, is
+/// refused, so a schema change starts a new database where every chain
+/// replays.
 ///
 /// Exposed because `sqlx::migrate!` resolves its path against the crate that
 /// invokes it, so anything outside this crate — a test in either binary —

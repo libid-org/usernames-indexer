@@ -40,7 +40,17 @@ CREATE TABLE names.chains (
     stats_block       BIGINT  NOT NULL DEFAULT -1,
     stats_log_index   BIGINT  NOT NULL DEFAULT -1,
     referral_splitter BYTEA,
-    bind_fee          NUMERIC(78,0)
+    bind_fee          NUMERIC(78,0),
+    -- What the contracts answer about binding, all read at `protocol_block`:
+    -- the registry's operation domain and node keying, the splitter's share
+    -- (beside `bind_fee`, its fee), and per platform its verifier, quote,
+    -- proof lifetime, Notary Service and fee, and JWT root list.
+    -- `proof_verifier` and `bind_fee` are read with them.
+    protocol_block    BIGINT CHECK (protocol_block >= 0),
+    operation_domain  BYTEA,
+    node_keyed        BOOLEAN,
+    share_bps         INTEGER CHECK (share_bps BETWEEN 0 AND 65535),
+    platforms         JSONB
 );
 -- Writer generations, unique across every chain and every replay.
 CREATE SEQUENCE names.chain_writers;
