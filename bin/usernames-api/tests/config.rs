@@ -4,6 +4,8 @@ use clap::Parser;
 
 use sqlx::postgres::PgPoolOptions;
 use usernames_api::*;
+use usernames_core::db::DEFAULT_API_CONNECTIONS;
+use usernames_fixtures::database_url;
 
 /// A pool that never dials. Every case below is refused before any query
 /// runs, which is the point: these are startup checks, so they must not
@@ -98,4 +100,43 @@ async fn the_ttl_ceiling_leaves_the_chain_room_to_trail() {
     let ceiling = humantime::format_duration(RESOLVER_MAX_LIFETIME).to_string();
     let message = refusal(&["--ens-ttl", &ceiling]).await;
     assert!(message.contains("trail"), "{message}");
+}
+
+/// The read pool opens `DATABASE_MAX_CONNECTIONS` at most, and the default
+/// unless it is set.
+#[tokio::test]
+async fn the_read_pool_opens_at_most_database_max_connections() {
+    let url = database_url();
+    for (extra, max) in [
+        (&[][..], DEFAULT_API_CONNECTIONS),
+        (&["--database-max-connections", "4"][..], 4),
+    ] {
+        let mut argv = vec!["usernames-api", "--database-url", url.as_str()];
+        argv.extend_from_slice(extra);
+        let pool = Config::try_parse_from(argv)
+            .expect("parse")
+            .connect()
+            .await
+            .expect("DATABASE_URL is set but connecting failed");
+        assert_eq!(pool.options().get_max_connections(), max, "{extra:?}");
+        pool.close().await;
+    }
+}
+
+/// A pool of no connections could serve nothing.
+#[test]
+fn no_connections_is_refused() {
+    let Err(refused) = Config::try_parse_from([
+        "usernames-api",
+        "--database-url",
+        "postgres://u:p@127.0.0.1:5432/db",
+        "--database-max-connections",
+        "0",
+    ]) else {
+        panic!("0 must be refused");
+    };
+    assert!(
+        refused.to_string().contains("--database-max-connections"),
+        "{refused}"
+    );
 }

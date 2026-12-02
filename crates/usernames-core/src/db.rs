@@ -27,6 +27,7 @@ use sqlx::{
         MigrateError,
         Migrator,
     },
+    postgres::PgPoolOptions,
     types::Json,
     Connection,
     PgPool,
@@ -353,20 +354,38 @@ pub enum ConnectError {
     Migrate(#[from] MigrateError),
 }
 
+/// The most connections an indexer's pool opens. Its loop queries the pool
+/// two at once, where `catch_up` writes the head and the target together,
+/// and never waits for a second connection while it holds one, so the loop
+/// cannot stall on its own pool. The writer lease's session is outside it.
+pub const INDEXER_CONNECTIONS: u32 = 2;
+
+/// The most connections the read API's pool opens unless configured.
+pub const DEFAULT_API_CONNECTIONS: u32 = 10;
+
 /// Connect and build the schema on an empty database, or check the one there.
 pub async fn connect_and_migrate(database_url: &str) -> Result<PgPool, ConnectError> {
-    let pool = PgPool::connect(database_url).await?;
+    let pool = PgPoolOptions::new()
+        .max_connections(INDEXER_CONNECTIONS)
+        .connect(database_url)
+        .await?;
     MIGRATOR.run(&pool).await?;
     Ok(pool)
 }
 
-/// Connect without touching the schema.
+/// Connect without touching the schema, opening at most `max_connections`.
 ///
 /// For the read API: the indexer owns the schema and migrates it, so the API's
 /// role needs no right to change it. On a reader started before the schema
 /// exists, queries fail until the indexer has migrated it.
-pub async fn connect(database_url: &str) -> Result<PgPool, sqlx::Error> {
-    PgPool::connect(database_url).await
+pub async fn connect(
+    database_url: &str,
+    max_connections: u32,
+) -> Result<PgPool, sqlx::Error> {
+    PgPoolOptions::new()
+        .max_connections(max_connections)
+        .connect(database_url)
+        .await
 }
 
 /// Why applying an event failed. Distinct from [`sqlx::Error`] because not
