@@ -24,10 +24,11 @@ WITH e AS MATERIALIZED (
     SELECT referral_splitter AS wallet
     FROM names.chains
     WHERE referral_splitter IS NOT NULL
-), moves AS (
-    SELECT e.entry, x.chain_id, x.token, k.minimum,
-           CASE WHEN x.kind = 'forwarded' THEN x.amount ELSE c.net END AS amount,
-           CASE WHEN x.kind = 'forwarded' THEN x.holder ELSE x.claimer END AS counterparty
+), sends AS MATERIALIZED (
+    -- Materialized: joined to k inside, the planner drives from every event
+    -- of a listed token on the chain instead of the wallet's history.
+    SELECT e.entry, e.wallet, x.chain_id, x.block_time, x.kind, x.handle_node,
+           x.token, x.round, x.amount, x.holder, x.claimer
     FROM e
     CROSS JOIN LATERAL (
         SELECT a.chain_id, a.block_number, a.log_index
@@ -39,6 +40,13 @@ WITH e AS MATERIALIZED (
       ON x.chain_id = a.chain_id AND x.block_number = a.block_number
      AND x.log_index = a.log_index
      AND x.kind IN ('forwarded', 'claimed')
+    WHERE e.wallet NOT IN (SELECT wallet FROM splitters)
+), moves AS (
+    SELECT s.entry, s.chain_id, s.token, k.minimum,
+           CASE WHEN s.kind = 'forwarded' THEN s.amount ELSE c.net END AS amount,
+           CASE WHEN s.kind = 'forwarded' THEN s.holder ELSE s.claimer END AS counterparty
+    FROM sends s
+    JOIN k ON k.chain_id = s.chain_id AND k.token = s.token
     -- The wallet's booking in the claimed round: its deposits, less what
     -- its refunds took back since the round's first deposit.
     LEFT JOIN LATERAL (
@@ -50,27 +58,30 @@ WITH e AS MATERIALIZED (
             -- deposit list, for each wallet.
             SELECT b.chain_id, b.block_number, b.log_index
             FROM names.address_events b
-            WHERE b.address = e.wallet
+            WHERE b.address = s.wallet
               AND b.block_time >= (
                   SELECT f.block_time
                   FROM names.events f
-                  WHERE f.handle_node = x.handle_node AND f.chain_id = x.chain_id
-                    AND f.token = x.token AND f.round = x.round
+                  WHERE f.handle_node = s.handle_node AND f.chain_id = s.chain_id
+                    AND f.token = s.token AND f.round = s.round
                     AND f.kind = 'deposited'
                   ORDER BY f.block_number, f.log_index
                   LIMIT 1)
-              AND b.block_time <= x.block_time
+              AND b.block_time <= s.block_time
               AND 'sender' = ANY (b.roles)
             OFFSET 0) b
-        JOIN names.events r
-          ON r.chain_id = b.chain_id AND r.block_number = b.block_number
-         AND r.log_index = b.log_index
-        WHERE r.kind IN ('deposited', 'refunded') AND r.sender = e.wallet
-          AND r.handle_node = x.handle_node AND r.chain_id = x.chain_id
-          AND r.token = x.token AND r.round = x.round
-          AND x.kind = 'claimed') c ON true
-    JOIN k ON k.chain_id = x.chain_id AND k.token = x.token
-    WHERE e.wallet NOT IN (SELECT wallet FROM splitters)
+        CROSS JOIN LATERAL (
+            -- Each row by its key alone, fenced likewise.
+            SELECT r.kind, r.amount, r.released, r.sender, r.handle_node,
+                   r.chain_id, r.token, r.round
+            FROM names.events r
+            WHERE r.chain_id = b.chain_id AND r.block_number = b.block_number
+              AND r.log_index = b.log_index
+            OFFSET 0) r
+        WHERE r.kind IN ('deposited', 'refunded') AND r.sender = s.wallet
+          AND r.handle_node = s.handle_node AND r.chain_id = s.chain_id
+          AND r.token = s.token AND r.round = s.round
+          AND s.kind = 'claimed') c ON true
 )
 SELECT m.entry, m.chain_id, m.token,
        count(*) FILTER (WHERE m.amount >= m.minimum) AS count,
