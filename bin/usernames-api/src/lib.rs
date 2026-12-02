@@ -53,6 +53,7 @@ use usernames_core::{
         self,
         ListedAddress,
         Store,
+        DEFAULT_API_CONNECTIONS,
     },
     ens::{
         Domain,
@@ -74,6 +75,17 @@ pub struct Config {
     /// Postgres connection string.
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
     pub database_url: String,
+
+    /// The most connections the API holds to the database. A request runs
+    /// up to two queries at once, and `/v1/stats` one more while it
+    /// computes; past this many, requests wait for a free connection.
+    #[arg(
+        long,
+        env = "DATABASE_MAX_CONNECTIONS",
+        default_value_t = DEFAULT_API_CONNECTIONS,
+        value_parser = clap::value_parser!(u32).range(1..),
+    )]
+    pub database_max_connections: u32,
 
     /// Address the read API listens on.
     #[arg(long, env = "LISTEN_ADDR", default_value = "127.0.0.1:8080")]
@@ -242,8 +254,7 @@ impl Config {
     /// The socket and the routes this configuration serves: the store
     /// connected, the gateway configured, the port bound.
     async fn start(self) -> anyhow::Result<(TcpListener, Router)> {
-        // `connect`, not `connect_and_migrate`: the schema belongs to the writer.
-        let pool = db::connect(&self.database_url).await?;
+        let pool = self.connect().await?;
         let store = Store::new(pool.clone());
 
         // Configured BEFORE the port opens: it can refuse to start, and binding
@@ -295,6 +306,12 @@ impl Config {
         let source = SignerSource::from_spec(spec)
             .map_err(|e| anyhow::anyhow!("ENS_SIGNER_KEY: {e}"))?;
         Ok(Some((source, resolver)))
+    }
+
+    /// The read pool, connected: `connect`, not `connect_and_migrate`, since
+    /// the schema belongs to the writer.
+    pub async fn connect(&self) -> Result<sqlx::PgPool, sqlx::Error> {
+        db::connect(&self.database_url, self.database_max_connections).await
     }
 
     /// The gateway this configuration describes, or `None` when this
