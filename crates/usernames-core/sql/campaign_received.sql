@@ -22,7 +22,9 @@ WITH e AS MATERIALIZED (
     SELECT referral_splitter AS wallet
     FROM names.chains
     WHERE referral_splitter IS NOT NULL
-), paid AS (
+), paid AS MATERIALIZED (
+    -- Materialized: joined to k inside, the planner drives from every
+    -- event of the coin on the chain instead of the wallet's history.
     SELECT e.entry, e.wallet, x.*
     FROM e
     CROSS JOIN LATERAL (
@@ -34,16 +36,19 @@ WITH e AS MATERIALIZED (
     JOIN names.events x
       ON x.chain_id = a.chain_id AND x.block_number = a.block_number
      AND x.log_index = a.log_index
-    WHERE (x.chain_id, x.token) IN (SELECT chain_id, token FROM k)
-      AND ((x.kind = 'forwarded' AND x.holder = e.wallet)
-           OR (x.kind = 'claimed' AND x.claimer = e.wallet))
+    WHERE (x.kind = 'forwarded' AND x.holder = e.wallet)
+       OR (x.kind = 'claimed' AND x.claimer = e.wallet)
+), listed AS (
+    SELECT p.*
+    FROM paid p
+    WHERE (p.chain_id, p.token) IN (SELECT chain_id, token FROM k)
 ), moves AS (
     SELECT p.entry, p.chain_id, p.token, p.amount, p.sender AS counterparty
-    FROM paid p
+    FROM listed p
     WHERE p.kind = 'forwarded'
     UNION ALL
     SELECT p.entry, p.chain_id, p.token, n.net, n.sender
-    FROM paid p
+    FROM listed p
     CROSS JOIN LATERAL (
         SELECT f.block_time
         FROM names.events f
@@ -60,10 +65,16 @@ WITH e AS MATERIALIZED (
               AND d.token = p.token AND d.round = p.round AND d.kind = 'deposited'
             UNION ALL
             SELECT r.sender, -r.released
-            FROM names.events r
-            WHERE r.handle_node = p.handle_node
-              AND r.block_time >= f.block_time AND r.block_time <= p.block_time
-              AND r.chain_id = p.chain_id AND r.kind = 'refunded'
+            FROM (
+                -- The node's history in the round, fenced by OFFSET 0: given
+                -- the chain, token and kind, the planner reads every refund
+                -- of the coin on the chain in the round's time instead.
+                SELECT r.*
+                FROM names.events r
+                WHERE r.handle_node = p.handle_node
+                  AND r.block_time >= f.block_time AND r.block_time <= p.block_time
+                OFFSET 0) r
+            WHERE r.chain_id = p.chain_id AND r.kind = 'refunded'
               AND r.token = p.token AND r.round = p.round
         ) s
         GROUP BY s.sender) n
