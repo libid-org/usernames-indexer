@@ -345,7 +345,10 @@ quote the body: `unauthorized` (401) for a missing or unknown key;
 `Retry-After` in seconds; `body_too_large` (413) past 128 KiB, unread;
 `too_many_identifiers` (400) past 1,000 identifiers across rows, counted
 while reading; `invalid_body` (400) for a body that is not one list and a
-period; `invalid_period` (400) when `from` is not before `to`.
+period; `invalid_period` (400) when `from` is not before `to`; `busy` (503)
+when a replica's two batch slots stay taken for a second. Send batches one or
+two at a time: the slots keep the connections `/v1` and the ENS gateway read
+through.
 
 **Data.** Every chain the store holds, each from its registry's deployment
 block to `last_indexed_block`. A wallet is reached through the identities it

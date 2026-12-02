@@ -127,6 +127,15 @@ impl ApiError {
         )
     }
 
+    /// Every campaign batch slot stayed taken for the route's wait.
+    pub(crate) fn campaign_busy() -> Self {
+        Self::refusal(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::Busy,
+            "the route is answering other batches; send one or two at a time and retry",
+        )
+    }
+
     /// A period that holds no time.
     pub(crate) fn empty_period() -> Self {
         Self::bad_request(ErrorCode::InvalidPeriod, "`from` must be before `to`")

@@ -378,6 +378,7 @@ impl Config {
             (Some(secret), 0) => Ok(Some(campaign::Config {
                 access: Access::new(self.campaign_key_sha256.clone(), secret.clone())?,
                 tokens: self.campaign_tokens.clone(),
+                batches: campaign::BATCHES,
             })),
             _ => anyhow::bail!(
                 "the campaign route needs all three of its settings; {} is not set",

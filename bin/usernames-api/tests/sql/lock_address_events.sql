@@ -1,0 +1,1 @@
+LOCK TABLE names.address_events IN ACCESS EXCLUSIVE MODE
