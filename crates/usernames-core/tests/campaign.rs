@@ -191,11 +191,16 @@ async fn the_worked_example_counts_each_act_once() {
         .expect("reach");
     assert_eq!(reached, vec![vec![w], vec![w]]);
 
-    let [alone, second, both] = campaign
-        .so_far(&[vec![w], vec![w2], vec![w, w2]])
+    let splitter = chain
+        .libid
+        .contracts()
+        .referral_splitter
+        .expect("the fixture deploys a splitter");
+    let [alone, second, both, binder, splitting] = campaign
+        .so_far(&[vec![w], vec![w2], vec![w, w2], vec![v], vec![splitter]])
         .await
         .try_into()
-        .expect("three entries");
+        .expect("five entries");
     let referral = Tally {
         count: 1,
         amount: share().to_string(),
@@ -234,6 +239,22 @@ async fn the_worked_example_counts_each_act_once() {
             ..ChainActivity::default()
         }
     );
+    assert_eq!(
+        binder,
+        ChainActivity {
+            chain_id: campaign.chain_id(),
+            links: 1,
+            bind_fees: Tally {
+                count: 1,
+                amount: BIND_FEE.to_string(),
+            },
+            ..ChainActivity::default()
+        }
+    );
+    // The splitter's forward is the referral, never a send, and the fees
+    // it received are no fees it paid.
+    assert_eq!(splitting.sent, Payments::default());
+    assert_eq!(splitting.bind_fees, Tally::default());
 }
 
 /// A wallet paying a handle it binds later, then claiming it, sends and
@@ -270,11 +291,12 @@ async fn a_self_payment_counts_nowhere() {
 async fn a_claim_delivers_what_the_sender_still_had_booked() {
     let (mut campaign, pool) = Campaign::open(REFUNDED).await;
     let chain = &mut campaign.chain;
-    let &[_, w, p, ..] = chain.node.accounts() else {
-        panic!("anvil has fewer than three accounts");
+    let &[_, w, p, p2, ..] = chain.node.accounts() else {
+        panic!("anvil has fewer than four accounts");
     };
     let hn = Handle(KnownPlatform::X, "refunded_w");
     chain.libid.deposit(p, hn, 10).await;
+    chain.libid.deposit(p2, hn, 5).await;
     chain.libid.pass_refund_grace().await;
     chain.libid.refund(p, hn).await;
     chain.libid.deposit(p, hn, 7).await;
@@ -301,7 +323,7 @@ async fn a_claim_delivers_what_the_sender_still_had_booked() {
             amount: "10".to_string(),
         }]
     );
-    assert_eq!(holder.received, coin(1, 7, 1));
+    assert_eq!(holder.received, coin(2, 12, 2));
 
     // Before the claim, nothing was delivered.
     let [payer] = campaign
@@ -376,6 +398,20 @@ async fn a_referral_stays_with_the_holder_at_the_bind() {
             U256::from(BIND_FEE),
         )
         .await;
+    // W referring itself pays the treasury, and is no referral.
+    chain
+        .libid
+        .bind_referred(
+            w,
+            proof(
+                Handle(KnownPlatform::Google, "moves.w@gmail.com"),
+                "100000000000000000741",
+                1000,
+            ),
+            hr,
+            U256::from(BIND_FEE),
+        )
+        .await;
     let to = chain.now().await + 1;
     chain.wait(100).await;
     chain
@@ -398,6 +434,13 @@ async fn a_referral_stays_with_the_holder_at_the_bind() {
         assert_eq!(referrer.referrals, referral);
         assert_eq!(later.referrals, Tally::default());
     }
+    // A period that starts after the referral holds none.
+    let [referrer] = campaign
+        .activity(&[vec![w]], to, end)
+        .await
+        .try_into()
+        .expect("one entry");
+    assert_eq!(referrer.referrals, Tally::default());
 }
 
 /// One wallet reached by its X id, its email and itself is one wallet, and
@@ -427,11 +470,24 @@ async fn one_wallet_reached_three_ways_counts_once() {
         )
         .await;
     chain.libid.deposit(p, hg, 50).await;
+    // The X account renames: the same id binds a new username, and the old
+    // node is retired.
+    chain
+        .libid
+        .bind(
+            w,
+            proof(Handle(KnownPlatform::X, "three_w2"), "7501", 2000),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
     chain.index(&pool).await;
 
+    let retired = chain.libid.node(hx).await;
     let reached = campaign
         .store
         .reach(&[
+            Identifier::HandleNode(retired),
             Identifier::Wallet(w),
             Identifier::IdNode(KnownPlatform::X.id_node("7501")),
             Identifier::HandleNode(chain.libid.node(hg).await),
@@ -440,7 +496,10 @@ async fn one_wallet_reached_three_ways_counts_once() {
         ])
         .await
         .expect("reach");
-    assert_eq!(reached, vec![vec![w], vec![w], vec![w], vec![], vec![]]);
+    assert_eq!(
+        reached,
+        vec![vec![], vec![w], vec![w], vec![w], vec![], vec![]]
+    );
 
     let [once, twice] = campaign
         .so_far(&[vec![w], vec![w, w]])
@@ -448,6 +507,7 @@ async fn one_wallet_reached_three_ways_counts_once() {
         .try_into()
         .expect("two entries");
     assert_eq!(once.received, coin(1, 50, 1));
+    // Two identities, one of them bound twice.
     assert_eq!(once.links, 2);
     assert_eq!(twice, once);
 }
