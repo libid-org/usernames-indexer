@@ -62,6 +62,24 @@ fn routes() -> Vec<String> {
     ]
 }
 
+/// Every route that names its chain in the path.
+fn chain_routes() -> Vec<String> {
+    let tx = B256::repeat_byte(0x7A);
+    vec![
+        format!("/v1/history/chain/{CHAIN}"),
+        format!("/v1/tx/{CHAIN}/{tx}"),
+    ]
+}
+
+/// Every route asked for the suite's chain alone.
+fn on_chain_routes() -> Vec<String> {
+    routes()
+        .iter()
+        .map(|path| on_chain(path))
+        .chain(chain_routes())
+        .collect()
+}
+
 /// `path` scoped to the suite's chain.
 fn on_chain(path: &str) -> String {
     let join = if path.contains('?') { '&' } else { '?' };
@@ -111,21 +129,23 @@ async fn refused_on_chain_only(suite: &Suite) {
             "{path}: {across:?}"
         );
     }
-    let chain = format!("/v1/history/chain/{CHAIN}");
-    assert_eq!(suite.pool.outcome(&chain).await, stale, "{chain}");
+    for path in chain_routes() {
+        assert_eq!(suite.pool.outcome(&path).await, stale, "{path}");
+    }
+}
+
+/// Panics unless each route asked for the suite's chain answers.
+async fn answered_on_chain(suite: &Suite) {
+    for path in on_chain_routes() {
+        let (status, code) = suite.pool.outcome(&path).await;
+        assert_ne!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}: {code:?}");
+    }
 }
 
 #[tokio::test]
 async fn a_current_chain_answers_every_route() {
     let suite = indexed().await;
-    for path in routes()
-        .iter()
-        .map(|path| on_chain(path))
-        .chain([format!("/v1/history/chain/{CHAIN}")])
-    {
-        let (status, code) = suite.pool.outcome(&path).await;
-        assert_ne!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}: {code:?}");
-    }
+    answered_on_chain(&suite).await;
     suite.done();
 }
 
@@ -161,7 +181,6 @@ async fn a_chain_at_max_lag_blocks_still_answers() {
             .set_chain_target(target, REPORT_VALID_FOR)
             .await
     );
-    let path = on_chain(&format!("/v1/resolve/address/{HOLDER}"));
-    assert_eq!(suite.pool.outcome(&path).await, (StatusCode::OK, None));
+    answered_on_chain(&suite).await;
     suite.done();
 }
