@@ -247,7 +247,7 @@ row per identifier. Rows are answered in the order sent.
 
 | Identifier | Well formed when | Reaches |
 |---|---|---|
-| `wallet` | `0x` and 40 hex digits, any case | The wallet itself, once any indexed event named it |
+| `wallet` | `0x` and 40 hex digits, any case | The wallet itself, once it acted as a holder, sender or claimer: a wallet only paid fees or named as a recipient answers `null` |
 | `x_id` | 1 to 20 digits: the X account's numeric id | The wallet holding that X account on each chain |
 | `x_username` | An X username without `@`, any case | The wallet holding that username on each chain |
 | `email` | One `@`, and printable ASCII without `"` or `\` | The wallet holding the Google account of that address on each chain. The address is matched as typed, folding only `A`–`Z`: `a.b@gmail.com` and `ab@gmail.com` are two addresses |
@@ -310,17 +310,18 @@ by a wallet nobody used:
 **Activity.** Each act counts once for the set of wallets, credited to the
 wallet its event names at its block, and in the period by its block's time.
 Amounts are decimal strings in the token's smallest unit, per chain and
-token only; `totals` adds counts across chains and tokens.
+token only. `totals` adds counts across chains and tokens, except `links`
+and `published`, which count each identity and name once across chains.
 
 | Field | Counts |
 |---|---|
 | `sent` | Payments the wallets made through the escrow: a forward to a handle's holder, at its block, and a deposit a claim delivered, at the claim, for what was still booked (deposits less refunds). Per token, with `counterparties`, the distinct wallets paid |
 | `received` | Payments the wallets took: a forward that paid them as holder, and what their claims delivered from each sender. Per token, with `counterparties`, the distinct wallets paying |
-| `links` | Identities linked: one per wallet and identity, however often it re-binds |
-| `referrals` | Referral shares the escrow forwarded to the wallet at another's bind, with the sum in the chain's coin. A share held for a referrer nobody holds counts for nobody |
+| `links` | Identities linked, however often re-bound: per chain, one per wallet and identity; in `totals`, once across chains |
+| `referrals` | Referral shares paid to the wallet for another's bind, with the sum in the chain's coin: a share the escrow forwarded, at the bind; a share it held, at the claim that releases it, for the wallet that claims it |
 | `refunds` | Deposits the wallets took back, per token, with the amount released |
 | `bind_fees` | Bind fees the wallets paid, with the sum in the chain's coin |
-| `published` | Names the wallets published |
+| `published` | Names the wallets published: per chain, once per wallet and name; in `totals`, once across chains |
 
 A payment between two wallets of one row is the person paying itself and
 does not count; neither do a referral splitter's deposits and forwards, which
