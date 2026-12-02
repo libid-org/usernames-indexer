@@ -12,7 +12,11 @@ use alloy::primitives::{
     Address,
     B256,
 };
-use sqlx::PgConnection;
+use sqlx::{
+    postgres::PgRow,
+    FromRow,
+    PgConnection,
+};
 
 use super::{
     sql,
@@ -160,7 +164,7 @@ pub struct Activity {
 }
 
 /// A wallet an identifier reaches.
-#[derive(sqlx::FromRow)]
+#[derive(FromRow)]
 struct ReachRow {
     identifier: i32,
     wallet: Address,
@@ -168,7 +172,7 @@ struct ReachRow {
 
 /// One entry's payments on a chain in a token, or with no token, the
 /// distinct wallets on the other side.
-#[derive(sqlx::FromRow)]
+#[derive(FromRow)]
 struct PaymentRow {
     entry: i32,
     chain_id: i64,
@@ -179,7 +183,7 @@ struct PaymentRow {
 }
 
 /// One entry's paid referrals on a chain.
-#[derive(sqlx::FromRow)]
+#[derive(FromRow)]
 struct ReferralRow {
     entry: i32,
     chain_id: i64,
@@ -188,7 +192,7 @@ struct ReferralRow {
 }
 
 /// One entry's acts of one kind on a chain, in a token where it moved one.
-#[derive(sqlx::FromRow)]
+#[derive(FromRow)]
 struct ActRow {
     entry: i32,
     chain_id: i64,
@@ -236,7 +240,7 @@ impl Batch {
         statement: &str,
     ) -> Result<Vec<T>, sqlx::Error>
     where
-        T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send + Unpin,
+        T: for<'r> FromRow<'r, PgRow> + Send + Unpin,
     {
         sqlx::query_as(statement)
             .bind(&self.entries)

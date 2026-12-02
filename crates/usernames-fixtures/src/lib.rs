@@ -32,6 +32,8 @@
 //!   changes.
 //! - [`StatsRoute`] and [`ChainEntry`]: `/v1/stats` from a router of the
 //!   suite's own, one chain's entry at a time.
+//! - [`IndexedChain`]: anvil running those contracts, indexed by the
+//!   indexer's own loop.
 //! - [`libid`]: the libid contracts deployed on anvil, and the calls a
 //!   holder or a payer makes to them.
 //! - [`protocol`]: the real verifiers behind them, and the calls their
@@ -40,6 +42,7 @@
 #![deny(missing_docs)]
 #![deny(dead_code)]
 
+mod indexed;
 pub mod libid;
 pub mod protocol;
 mod stats;
@@ -152,6 +155,7 @@ pub fn resolve_call(name: &[u8], inner: &[u8]) -> Vec<u8> {
     .abi_encode()
 }
 
+pub use indexed::IndexedChain;
 pub use stats::{
     ChainEntry,
     StatsRoute,

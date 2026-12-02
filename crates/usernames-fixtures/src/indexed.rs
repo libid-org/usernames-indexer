@@ -1,0 +1,112 @@
+//! An anvil chain running the contracts a deployment runs, indexed into the
+//! store by the indexer's own loop.
+
+use std::time::Duration;
+
+use alloy::{
+    eips::BlockNumberOrTag,
+    providers::{
+        ext::AnvilApi,
+        Provider,
+    },
+};
+use sqlx::PgPool;
+use tokio_util::sync::CancellationToken;
+use usernames_core::{
+    db::ChainStore,
+    indexer,
+};
+
+use crate::{
+    libid::{
+        Libid,
+        Node,
+    },
+    ChainWatch,
+};
+
+/// Anvil on one chain id with the contracts deployed by its first account,
+/// and the store's rows for that chain.
+pub struct IndexedChain {
+    /// The anvil node.
+    pub node: Node,
+    /// The contracts on it.
+    pub libid: Libid,
+    /// The store's rows for the chain.
+    pub store: ChainStore,
+}
+
+impl IndexedChain {
+    /// Anvil on `id` with the contracts deployed by its first account, and
+    /// the store's rows for `id` emptied.
+    pub async fn start(pool: &PgPool, id: u64) -> Self {
+        let store = ChainStore::new(pool.clone(), id as i64);
+        store.forget().await;
+        let node = Node::spawn(id);
+        let libid = Libid::deploy(&node.provider, node.accounts()[0]).await;
+        Self { node, libid, store }
+    }
+
+    /// Runs the indexer's own loop until it committed every block mined so
+    /// far, then stops it. Three blocks a window, so a run spans several.
+    pub async fn index(&self, pool: &PgPool) {
+        let provider = &self.node.provider;
+        let latest = provider.get_block_number().await.expect("latest");
+        provider.anvil_mine(Some(1), None).await.expect("mine");
+        let contracts = self.libid.contracts();
+        let mut lease = self.store.acquire_writer().await.expect("writer lease");
+        let writer = self
+            .store
+            .prepare(&mut lease, contracts)
+            .await
+            .expect("prepare");
+        let cancel = CancellationToken::new();
+        let config = indexer::IndexerConfig {
+            contracts,
+            confirmations: 1,
+            poll_interval: Duration::from_millis(20),
+            max_block_range: 3,
+            start_block: None,
+            stale_after: Duration::from_secs(120),
+        };
+        let task = tokio::spawn(
+            indexer::Indexer::new(
+                writer,
+                self.node.rpc().try_into().expect("anvil serves http"),
+                config,
+            )
+            .run(cancel.clone()),
+        );
+        ChainWatch::new(pool, &self.store)
+            .await
+            .cursor_at(latest)
+            .await;
+        cancel.cancel();
+        task.await
+            .expect("the loop ends")
+            .expect("the loop ends cleanly");
+        lease.release().await.expect("the lease releases");
+    }
+
+    /// The time of the chain's latest block, in unix seconds.
+    pub async fn now(&self) -> u64 {
+        self.node
+            .provider
+            .get_block_by_number(BlockNumberOrTag::Latest)
+            .await
+            .expect("the latest block")
+            .expect("a latest block")
+            .header
+            .timestamp
+    }
+
+    /// Moves the chain's clock `seconds` on, mining a block at the new time.
+    pub async fn wait(&self, seconds: u64) {
+        let provider = &self.node.provider;
+        provider
+            .anvil_increase_time(seconds)
+            .await
+            .expect("the clock moves");
+        provider.anvil_mine(Some(1), None).await.expect("mine");
+    }
+}
