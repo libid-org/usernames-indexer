@@ -8,8 +8,9 @@
 -- pairwise, the chain's coin among them); a payment under its token's
 -- minimum ($7) adds to the amount but not to the count or the
 -- counterparties. A sender counts as a counterparty only once it held an
--- identity (a `holder` row) by the payment's block time: throwaway wallets
--- can pass one minimum round through deposit and claim for gas alone. A row
+-- identity (a `holder` row) in a second before the payment's block:
+-- throwaway wallets can pass one minimum round through deposit and claim for
+-- gas alone, and a bind later in the payment's second came after it. A row
 -- with no token counts the distinct wallets paying on that chain.
 --
 -- Each wallet seeks its own history in the period; a claim reads its round's
@@ -89,7 +90,7 @@ WITH e AS MATERIALIZED (
     SELECT s.sender, (
         SELECT h.block_time
         FROM names.address_events h
-        WHERE h.address = s.sender AND h.block_time <= s.last
+        WHERE h.address = s.sender AND h.block_time < s.last
           AND 'holder' = ANY (h.roles)
         ORDER BY h.block_time
         LIMIT 1) AS held_from
@@ -102,7 +103,7 @@ SELECT m.entry, m.chain_id, m.token,
        count(*) FILTER (WHERE m.amount >= m.minimum) AS count,
        sum(m.amount)::text AS amount,
        count(DISTINCT m.counterparty)
-           FILTER (WHERE m.amount >= m.minimum AND m.block_time >= h.held_from)
+           FILTER (WHERE m.amount >= m.minimum AND m.block_time > h.held_from)
            AS counterparties
 FROM moves m
 JOIN senders h ON h.sender = m.counterparty

@@ -6,6 +6,8 @@
 //! Runs against the Postgres at `DATABASE_URL` and `anvil` on PATH, and
 //! fails without either.
 
+use std::time::Duration;
+
 use alloy::primitives::{
     Address,
     U256,
@@ -16,6 +18,7 @@ use usernames_core::{
     db::{
         self,
         campaign::{
+            ActivityError,
             ChainActivity,
             Identifier,
             ListedToken,
@@ -24,6 +27,7 @@ use usernames_core::{
             Tally,
             TokenAmount,
         },
+        stats::Deadline,
         ListedAddress,
         Store,
     },
@@ -54,6 +58,7 @@ const HELD_SHARE: u64 = 43207;
 const ACROSS_A: u64 = 43208;
 const ACROSS_B: u64 = 43209;
 const DUST: u64 = 43210;
+const EDGES: u64 = 43211;
 
 /// The X accounts [`Campaign::identify`] gives payers, one per payer.
 const PAYERS: [(&str, &str); 3] = [
@@ -84,6 +89,17 @@ fn coin_of(chain_id: i64, minimum: U256) -> ListedToken {
             address: NATIVE_COIN,
         },
         minimum,
+    }
+}
+
+/// A token on `chain_id` that no test pays in.
+fn other_token(chain_id: i64) -> ListedToken {
+    ListedToken {
+        token: ListedAddress {
+            chain_id,
+            address: Address::repeat_byte(0xE5),
+        },
+        minimum: U256::from(1),
     }
 }
 
@@ -134,6 +150,8 @@ impl Campaign {
                 )
                 .await;
         }
+        // Each payer holds its identity a second before what follows.
+        self.chain.wait(1).await;
     }
 
     fn chain_id(&self) -> i64 {
@@ -160,9 +178,21 @@ impl Campaign {
         to: u64,
         minimum: U256,
     ) -> Vec<ChainActivity> {
+        self.listing(entries, from, to, &[coin_of(self.chain_id(), minimum)])
+            .await
+    }
+
+    /// What each entry did in `[from, to)` on this chain in `tokens`.
+    async fn listing(
+        &self,
+        entries: &[Vec<Address>],
+        from: u64,
+        to: u64,
+        tokens: &[ListedToken],
+    ) -> Vec<ChainActivity> {
         let period = Period::new(from, to).expect("a period");
         self.store
-            .activity(entries, period, &[coin_of(self.chain_id(), minimum)])
+            .activity(entries, period, tokens)
             .await
             .expect("the activity")
             .into_iter()
@@ -215,6 +245,7 @@ async fn the_worked_example_counts_each_act_once() {
             )
             .await;
     }
+    chain.wait(1).await;
     // Q pays W's Google handle before W binds it; it waits for the claim.
     chain.libid.deposit(q, hg, 20).await;
     chain
@@ -404,6 +435,18 @@ async fn a_claim_delivers_what_the_sender_still_had_booked() {
         }]
     );
     assert_eq!(holder.received, coin(2, 12, 2));
+    // A list without the coin takes no refund of it.
+    let [payer] = campaign
+        .listing(
+            &[vec![p]],
+            0,
+            campaign.chain.now().await + 3600,
+            &[other_token(campaign.chain_id())],
+        )
+        .await
+        .try_into()
+        .expect("one entry");
+    assert_eq!(payer.refunds, Vec::new());
 
     // Before the claim, nothing was delivered.
     let [payer] = campaign
@@ -630,8 +673,8 @@ async fn one_identity_on_two_chains_is_one_link() {
 async fn dust_moves_amounts_and_counts_nothing() {
     let (mut campaign, pool) = Campaign::open(DUST).await;
     let chain = &mut campaign.chain;
-    let &[_, w, v, p, u1, u2, ..] = chain.node.accounts() else {
-        panic!("anvil has fewer than six accounts");
+    let &[_, w, v, p, u1, u2, u3, ..] = chain.node.accounts() else {
+        panic!("anvil has fewer than seven accounts");
     };
     let (hw, hv, hu) = (
         Handle(KnownPlatform::X, "dust_w"),
@@ -647,6 +690,7 @@ async fn dust_moves_amounts_and_counts_nothing() {
             U256::ZERO,
         )
         .await;
+    chain.wait(1).await;
     chain
         .libid
         .bind(w, proof(hw, "7801", 1000), Disclose::Name, U256::ZERO)
@@ -672,6 +716,20 @@ async fn dust_moves_amounts_and_counts_nothing() {
         .await;
     chain.libid.claim_to(v, hu, u2).await;
     chain.libid.deposit(u2, hu, 10).await;
+    // U3 pays W, then binds in the same second: it held no identity before
+    // the payment.
+    chain.stop_clock().await;
+    chain.libid.deposit(u3, hw, 10).await;
+    chain
+        .libid
+        .bind(
+            u3,
+            proof(Handle(KnownPlatform::X, "dust_u3"), "7804", 1000),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    chain.start_clock().await;
     chain.index(&pool).await;
 
     let to = chain.now().await + 3600;
@@ -681,18 +739,12 @@ async fn dust_moves_amounts_and_counts_nothing() {
         .try_into()
         .expect("three entries");
     assert_eq!(payer.sent, coin(1, 12, 1));
-    assert_eq!(paid.received, coin(1, 11, 1));
+    assert_eq!(paid.received, coin(2, 21, 1));
     // The loop's two payments count; neither sender is a counterparty.
     assert_eq!(dusted.received, coin(2, 21, 0));
 
     // A list without the coin counts none of it.
-    let other = ListedToken {
-        token: ListedAddress {
-            chain_id: campaign.chain_id(),
-            address: Address::repeat_byte(0xE5),
-        },
-        minimum: U256::from(1),
-    };
+    let other = other_token(campaign.chain_id());
     let [payer, paid] = campaign
         .store
         .activity(
@@ -712,6 +764,27 @@ async fn dust_moves_amounts_and_counts_nothing() {
         .chains
         .iter()
         .all(|chain| chain.received == Payments::default()));
+}
+
+/// A statement the batch's deadline cancelled is the deadline, and any
+/// other failure is the database's.
+#[tokio::test]
+async fn a_cancelled_statement_is_the_deadline() {
+    let pool = PgPool::connect(&database_url()).await.expect("connect");
+    let mut tx = pool.begin().await.expect("transaction");
+    let deadline = Deadline::after(Duration::from_millis(100));
+    let cancelled = sqlx::query("SELECT pg_sleep(1)")
+        .execute(deadline.bound(&mut tx).await.expect("bounded"))
+        .await
+        .expect_err("the statement outlasts the deadline");
+    assert!(
+        matches!(ActivityError::from(cancelled), ActivityError::Deadline),
+        "a cancelled statement"
+    );
+    assert!(matches!(
+        ActivityError::from(sqlx::Error::RowNotFound),
+        ActivityError::Database(_)
+    ));
 }
 
 /// A listed token reads from its `<chain id>:<address>:<minimum>` text and
@@ -741,6 +814,116 @@ fn a_listed_token_parses_from_its_text() {
     }
 }
 
+/// Each act counts in `[T, T + 1)` at its block time `T`, and in neither
+/// second beside it: consecutive periods count it once.
+#[tokio::test]
+async fn each_act_counts_in_the_second_of_its_block() {
+    let (mut campaign, pool) = Campaign::open(EDGES).await;
+    let &[_, w, p, v, b, ..] = campaign.chain.node.accounts() else {
+        panic!("anvil has fewer than five accounts");
+    };
+    campaign.identify(&[p]).await;
+    let chain = &mut campaign.chain;
+    let (hw, hn, hr, hq) = (
+        Handle(KnownPlatform::X, "edges_w"),
+        Handle(KnownPlatform::X, "edges_n"),
+        Handle(KnownPlatform::X, "edges_r"),
+        Handle(KnownPlatform::X, "edges_q"),
+    );
+    chain
+        .libid
+        .bind(w, proof(hw, "7101", 1000), Disclose::Name, U256::ZERO)
+        .await;
+    // B's referral of a node nobody holds is held for it.
+    chain
+        .libid
+        .bind_referred(
+            b,
+            proof(Handle(KnownPlatform::X, "edges_b"), "7102", 1000),
+            hr,
+            U256::from(BIND_FEE),
+        )
+        .await;
+    chain
+        .libid
+        .bind(w, proof(hr, "7103", 1000), Disclose::Text, U256::ZERO)
+        .await;
+    chain.libid.deposit(p, hq, 9).await;
+
+    chain.wait(10).await;
+    chain.libid.deposit(p, hw, 50).await;
+    let forward = chain.now().await;
+    chain.wait(10).await;
+    chain
+        .libid
+        .bind(w, proof(hn, "7104", 2000), Disclose::Name, U256::ZERO)
+        .await;
+    let bound = chain.now().await;
+    chain.wait(10).await;
+    chain
+        .libid
+        .bind_referred(
+            v,
+            proof(Handle(KnownPlatform::X, "edges_v"), "7105", 2000),
+            hw,
+            U256::from(BIND_FEE),
+        )
+        .await;
+    let referred = chain.now().await;
+    chain.wait(10).await;
+    chain.libid.claim(w, hr).await;
+    let claimed = chain.now().await;
+    chain.libid.pass_refund_grace().await;
+    chain.wait(10).await;
+    chain.libid.refund(p, hq).await;
+    let refunded = chain.now().await;
+    chain.wait(10).await;
+    chain.index(&pool).await;
+
+    let window = async |from: u64| -> [ChainActivity; 2] {
+        campaign
+            .activity(&[vec![w], vec![p]], from, from + 1)
+            .await
+            .try_into()
+            .expect("two entries")
+    };
+    let nothing = ChainActivity {
+        chain_id: campaign.chain_id(),
+        ..ChainActivity::default()
+    };
+    let referral = Tally {
+        count: 1,
+        amount: share().to_string(),
+    };
+    for at in [forward, bound, referred, claimed, refunded] {
+        for beside in [at - 1, at + 1] {
+            assert_eq!(
+                window(beside).await,
+                [nothing.clone(), nothing.clone()],
+                "{beside}"
+            );
+        }
+    }
+    let [holder, payer] = window(forward).await;
+    assert_eq!(holder.received, coin(1, 50, 1));
+    assert_eq!(payer.sent, coin(1, 50, 1));
+    let [holder, _] = window(bound).await;
+    assert_eq!((holder.links, holder.published), (1, 1));
+    let [holder, _] = window(referred).await;
+    assert_eq!(holder.referrals, referral);
+    let [holder, _] = window(claimed).await;
+    assert_eq!(holder.referrals, referral);
+    let [_, payer] = window(refunded).await;
+    assert_eq!(
+        payer.refunds,
+        vec![TokenAmount {
+            token: NATIVE_COIN,
+            count: 1,
+            amount: "9".to_string(),
+        }]
+    );
+}
+
 /// One wallet reached by its X id, its email and itself is one wallet, and
 /// a wallet named twice in an entry counts its acts once.
 #[tokio::test]
@@ -767,7 +950,6 @@ async fn one_wallet_reached_three_ways_counts_once() {
             U256::ZERO,
         )
         .await;
-    chain.libid.deposit(p, hg, 50).await;
     // P pays a bind fee: the receiver is named by the bind, not by its own act.
     chain
         .libid
@@ -778,6 +960,8 @@ async fn one_wallet_reached_three_ways_counts_once() {
             U256::from(BIND_FEE),
         )
         .await;
+    chain.wait(1).await;
+    chain.libid.deposit(p, hg, 50).await;
     // The X account renames: the same id binds a new username, and the old
     // node is retired.
     chain
