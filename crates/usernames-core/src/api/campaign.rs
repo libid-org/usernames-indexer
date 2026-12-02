@@ -18,13 +18,15 @@ use alloy::primitives::Address;
 use axum::{
     body::Bytes,
     extract::{
+        self,
         rejection::BytesRejection,
         DefaultBodyLimit,
         State,
     },
-    http::{
-        header::RETRY_AFTER,
-        HeaderMap,
+    http::header::RETRY_AFTER,
+    middleware::{
+        self,
+        Next,
     },
     response::{
         IntoResponse,
@@ -88,31 +90,35 @@ impl AppState {
     /// The campaign route alone, for `access`: not merged into `/v1`, so
     /// the binary mounts it outside the layers every `/v1` route gets.
     pub fn campaign_router(self, access: Access) -> Router {
+        let access = Arc::new(access);
         Router::new()
             .route(ROUTE, post(activity))
             .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
-            .with_state(CampaignState {
-                api: self,
-                access: Arc::new(access),
-            })
+            .route_layer(middleware::from_fn_with_state(access.clone(), admit))
+            .with_state(CampaignState { api: self, access })
     }
 }
 
-/// `POST /campaign/v1/activity`: the key first, then its budget, then the
-/// body. Every refusal is fixed text: a parser's message could quote what
-/// it read.
+/// The key, then its budget, checked from the headers before any extractor
+/// reads the body: a caller without a key costs no body read.
+async fn admit(
+    State(access): State<Arc<Access>>,
+    request: extract::Request,
+    next: Next,
+) -> Response {
+    match access.admit(request.headers()) {
+        Ok(()) => next.run(request).await,
+        Err(refusal) => refusal.into_response(),
+    }
+}
+
+/// `POST /campaign/v1/activity`, for an admitted key. Every refusal is
+/// fixed text: a parser's message could quote what it read.
 async fn activity(
     State(state): State<CampaignState>,
-    headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
-) -> Result<Json<ActivityAnswer>, Response> {
-    if let Err(refusal) = state.access.admit(&headers) {
-        return Err(refusal.into_response());
-    }
-    state
-        .answer(body)
-        .await
-        .map_err(IntoResponse::into_response)
+) -> Result<Json<ActivityAnswer>, ApiError> {
+    state.answer(body).await
 }
 
 /// A refused key: 401, or 429 with the whole seconds until it may call.
