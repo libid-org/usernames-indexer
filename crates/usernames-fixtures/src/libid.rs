@@ -141,8 +141,21 @@ pub struct Node {
 impl Node {
     /// Anvil on `chain`; the test fails when anvil does not start.
     pub fn spawn(chain: u64) -> Self {
-        let instance = Anvil::new()
-            .chain_id(chain)
+        Self::of(Anvil::new().chain_id(chain))
+    }
+
+    /// Anvil on `chain` with dev accounts derived from `seed`: the same on
+    /// every chain spawned with that seed, and no other suite's.
+    pub fn spawn_seeded(chain: u64, seed: u64) -> Self {
+        Self::of(
+            Anvil::new()
+                .chain_id(chain)
+                .args(["--mnemonic-seed-unsafe".to_string(), seed.to_string()]),
+        )
+    }
+
+    fn of(anvil: Anvil) -> Self {
+        let instance = anvil
             .try_spawn()
             .expect("anvil not on PATH: the chain suites run against anvil");
         let provider = ProviderBuilder::new()

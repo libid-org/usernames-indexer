@@ -40,9 +40,18 @@ impl IndexedChain {
     /// Anvil on `id` with the contracts deployed by its first account, and
     /// the store's rows for `id` emptied.
     pub async fn start(pool: &PgPool, id: u64) -> Self {
+        Self::on(pool, id, Node::spawn(id)).await
+    }
+
+    /// As [`IndexedChain::start`], with dev accounts derived from `seed`:
+    /// chains started with one seed share their accounts with no other suite.
+    pub async fn start_seeded(pool: &PgPool, id: u64, seed: u64) -> Self {
+        Self::on(pool, id, Node::spawn_seeded(id, seed)).await
+    }
+
+    async fn on(pool: &PgPool, id: u64, node: Node) -> Self {
         let store = ChainStore::new(pool.clone(), id as i64);
         store.forget().await;
-        let node = Node::spawn(id);
         let libid = Libid::deploy(&node.provider, node.accounts()[0]).await;
         Self { node, libid, store }
     }
