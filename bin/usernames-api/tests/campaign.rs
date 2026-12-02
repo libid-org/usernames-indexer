@@ -15,7 +15,10 @@ use alloy::primitives::{
     U256,
 };
 use axum::{
-    body::Body,
+    body::{
+        Body,
+        Bytes,
+    },
     http::{
         header::{
             ACCESS_CONTROL_ALLOW_ORIGIN,
@@ -33,13 +36,17 @@ use axum::{
     Router,
 };
 use clap::Parser;
+use futures_util::stream;
 use http_body_util::BodyExt;
 use serde::Serialize;
 use sqlx::{
     postgres::PgPoolOptions,
     PgPool,
 };
-use std::time::Duration;
+use std::{
+    io,
+    time::Duration,
+};
 
 use tokio::{
     sync::Mutex,
@@ -518,6 +525,26 @@ async fn a_preflight_gets_no_cross_origin_grant() {
     assert_eq!(served.headers.get(ACCESS_CONTROL_ALLOW_ORIGIN), None);
     // The same preflight on a read route is granted: the layer is there.
     assert!(read_api.headers.contains_key(ACCESS_CONTROL_ALLOW_ORIGIN));
+}
+
+/// A caller without a key cannot make the route read a body: one that
+/// never ends is refused at once.
+#[tokio::test]
+async fn a_missing_key_is_refused_before_the_body_is_read() {
+    let campaign = Campaign::offline();
+    let endless = stream::pending::<Result<Bytes, io::Error>>();
+    let request = Request::post(ROUTE)
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from_stream(endless))
+        .expect("a request");
+
+    let served = time::timeout(Duration::from_secs(5), campaign.send(request))
+        .await
+        .expect("refused without waiting for the body");
+
+    let (status, refused) = served.refusal();
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(refused.error.code, ErrorCode::Unauthorized);
 }
 
 #[tokio::test]
