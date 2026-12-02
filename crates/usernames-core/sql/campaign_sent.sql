@@ -11,8 +11,8 @@
 -- distinct wallets paid on that chain.
 --
 -- Each wallet seeks its own history in the period; a claim seeks the
--- wallet's deposits in the claimed round, then its refunds between the
--- round's first deposit and the claim in its own history.
+-- round's first deposit, then the wallet's deposits and refunds in that
+-- round from its own history between that deposit and the claim.
 WITH e AS MATERIALIZED (
     SELECT DISTINCT entry, wallet
     FROM unnest($1::int[], $2::bytea[]) AS e (entry, wallet)
@@ -42,19 +42,14 @@ WITH e AS MATERIALIZED (
     -- The wallet's booking in the claimed round: its deposits, less what
     -- its refunds took back since the round's first deposit.
     LEFT JOIN LATERAL (
-        SELECT sum(s.net) AS net
+        SELECT sum(CASE WHEN r.kind = 'deposited' THEN r.amount ELSE -r.released END) AS net
         FROM (
-            SELECT d.amount AS net
-            FROM names.events d
-            WHERE d.handle_node = x.handle_node AND d.chain_id = x.chain_id
-              AND d.token = x.token AND d.round = x.round
-              AND d.kind = 'deposited' AND d.sender = e.wallet
-            UNION ALL
-            SELECT -r.released
+            -- The wallet's own history from the round's first deposit to
+            -- the claim, fenced by OFFSET 0: otherwise the planner reads
+            -- every refund of the token on the chain, or the round's whole
+            -- deposit list, for each wallet.
+            SELECT b.chain_id, b.block_number, b.log_index
             FROM names.address_events b
-            JOIN names.events r
-              ON r.chain_id = b.chain_id AND r.block_number = b.block_number
-             AND r.log_index = b.log_index
             WHERE b.address = e.wallet
               AND b.block_time >= (
                   SELECT f.block_time
@@ -66,10 +61,14 @@ WITH e AS MATERIALIZED (
                   LIMIT 1)
               AND b.block_time <= x.block_time
               AND 'sender' = ANY (b.roles)
-              AND r.kind = 'refunded' AND r.handle_node = x.handle_node
-              AND r.chain_id = x.chain_id AND r.token = x.token AND r.round = x.round
-        ) s
-        WHERE x.kind = 'claimed') c ON true
+            OFFSET 0) b
+        JOIN names.events r
+          ON r.chain_id = b.chain_id AND r.block_number = b.block_number
+         AND r.log_index = b.log_index
+        WHERE r.kind IN ('deposited', 'refunded') AND r.sender = e.wallet
+          AND r.handle_node = x.handle_node AND r.chain_id = x.chain_id
+          AND r.token = x.token AND r.round = x.round
+          AND x.kind = 'claimed') c ON true
     JOIN k ON k.chain_id = x.chain_id AND k.token = x.token
     WHERE e.wallet NOT IN (SELECT wallet FROM splitters)
 )
