@@ -1,6 +1,6 @@
 //! The campaign answer as it goes on the wire: one row per row asked, the
-//! read's activity per chain with counts summed over chains, and how far
-//! each chain is indexed.
+//! read's activity per chain with totals over chains, and how far each
+//! chain is indexed.
 
 use alloy::primitives::{
     Address,
