@@ -247,7 +247,7 @@ row per identifier. Rows are answered in the order sent.
 
 | Identifier | Well formed when | Reaches |
 |---|---|---|
-| `wallet` | `0x` and 40 hex digits, any case | The wallet itself, once it acted as a holder, sender or claimer: a wallet only paid fees or named as a recipient answers `null` |
+| `wallet` | `0x` and 40 hex digits, any case | The wallet itself, once it acted as a holder, sender or claimer: a wallet named only as a fee receiver or a recipient answers `null` |
 | `x_id` | 1 to 20 digits: the X account's numeric id | The wallet holding that X account on each chain |
 | `x_username` | An X username without `@`, any case | The wallet holding that username on each chain |
 | `email` | One `@`, and printable ASCII without `"` or `\` | The wallet holding the Google account of that address on each chain. The address is matched as typed, folding only `A`–`Z`: `a.b@gmail.com` and `ab@gmail.com` are two addresses |
@@ -261,11 +261,18 @@ its identifiers is well formed and reaches a wallet.
 each wallet the row reaches; `activity`, what those wallets did together in
 the period, or `null`. Two rows sharing a person key reach the same wallet.
 `chains` gives every indexed chain's `last_indexed_block`, events after which
-are not in the answer yet, and `lag_blocks`, how far that trails the chain's
-confirmed head: an answer covers a period on a chain once
-`indexer_reported_at` is after `to` and `lag_blocks` is small. Two rows of the fixture in
-`bin/usernames-api/tests/campaign.rs`, one asked by an email and an X id, one
-by a wallet nobody used:
+are not in the answer yet, `lag_blocks`, how far that trails the chain's
+confirmed head, and `indexer_reported_at`.
+
+**Final figures.** A period's answer is final once every chain answers
+`lag_blocks` of at most 32 and an `indexer_reported_at` at least 600 seconds
+after `to`. At a report, a chain's index stops at most `CONFIRMATIONS` +
+`lag_blocks` blocks short of the head its cycle read: on the slowest served
+chain, Ethereum at 12 seconds a block, (5 + 32) × 12 s = 444 s, under the
+600 s; every other served chain's tail is shorter.
+
+Two rows of the fixture in `bin/usernames-api/tests/campaign.rs`, one asked
+by an email and an X id, one by a wallet nobody used:
 
 ```json
 {
