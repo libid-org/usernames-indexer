@@ -7,6 +7,7 @@
 //! referrals and tx modules only translate HTTP to store calls and rows to
 //! those shapes.
 
+pub mod campaign;
 pub mod error;
 mod escrow;
 mod history;

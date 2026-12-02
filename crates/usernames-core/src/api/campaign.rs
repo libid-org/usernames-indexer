@@ -1,0 +1,195 @@
+//! `POST /campaign/v1/activity`: each identifier's handles.link activity in
+//! a period, for a campaign partner holding a key. A row reaches the wallets
+//! its well-formed identifiers resolve to now, and carries their raw activity
+//! and an opaque key per wallet, so the partner can tell two rows of one
+//! person apart without learning the wallet.
+//!
+//! Served on its own router, which the binary mounts outside the CORS layer:
+//! the caller is a server, never a browser. Nothing here logs the body, an
+//! identifier, a node, a wallet or a secret.
+
+mod access;
+mod answer;
+mod request;
+
+use std::sync::Arc;
+
+use alloy::primitives::Address;
+use axum::{
+    body::Bytes,
+    extract::{
+        rejection::BytesRejection,
+        DefaultBodyLimit,
+        State,
+    },
+    http::{
+        header::RETRY_AFTER,
+        HeaderMap,
+    },
+    response::{
+        IntoResponse,
+        Response,
+    },
+    routing::post,
+    Json,
+    Router,
+};
+
+use self::{
+    access::Refusal,
+    request::{
+        Refused,
+        Request,
+    },
+};
+pub use self::{
+    access::{
+        Access,
+        AccessError,
+        KeyHash,
+        PersonSecret,
+    },
+    answer::{
+        ActivityAnswer,
+        ChainFigures,
+        CountAmount,
+        Indexed,
+        PaymentFigures,
+        Row,
+        RowActivity,
+        TokenFigures,
+        Totals,
+    },
+    request::{
+        Entry,
+        MAX_BODY_BYTES,
+    },
+};
+use super::{
+    ApiError,
+    AppState,
+};
+use crate::db::{
+    campaign::Identifier,
+    NamedTokens,
+};
+
+/// The route's path; its version moves when a definition does.
+pub const ROUTE: &str = "/campaign/v1/activity";
+
+/// The read API's state and who may call.
+#[derive(Clone)]
+struct CampaignState {
+    api: AppState,
+    access: Arc<Access>,
+}
+
+impl AppState {
+    /// The campaign route alone, for `access`: not merged into `/v1`, so
+    /// the binary mounts it outside the layers every `/v1` route gets.
+    pub fn campaign_router(self, access: Access) -> Router {
+        Router::new()
+            .route(ROUTE, post(activity))
+            .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+            .with_state(CampaignState {
+                api: self,
+                access: Arc::new(access),
+            })
+    }
+}
+
+/// `POST /campaign/v1/activity`: the key first, then its budget, then the
+/// body. Every refusal is fixed text: a parser's message could quote what
+/// it read.
+async fn activity(
+    State(state): State<CampaignState>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<ActivityAnswer>, Response> {
+    if let Err(refusal) = state.access.admit(&headers) {
+        return Err(refusal.into_response());
+    }
+    state
+        .answer(body)
+        .await
+        .map_err(IntoResponse::into_response)
+}
+
+/// A refused key: 401, or 429 with the whole seconds until it may call.
+impl IntoResponse for Refusal {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Unauthorized => ApiError::unauthorized().into_response(),
+            Self::Limited(after) => {
+                let seconds = after.as_secs() + u64::from(after.subsec_nanos() > 0);
+                (
+                    [(RETRY_AFTER, seconds.to_string())],
+                    ApiError::rate_limited(),
+                )
+                    .into_response()
+            }
+        }
+    }
+}
+
+impl CampaignState {
+    /// The answer to an admitted request.
+    async fn answer(
+        &self,
+        body: Result<Bytes, BytesRejection>,
+    ) -> Result<Json<ActivityAnswer>, ApiError> {
+        let body = body.map_err(ApiError::body_unreadable)?;
+        let request: Request =
+            serde_json::from_slice(&body).map_err(|_| ApiError::campaign_body())?;
+        let (entries, period) = request.rows().map_err(|refused| match refused {
+            Refused::NotOneList => ApiError::campaign_body(),
+            Refused::TooMany => ApiError::too_many_identifiers(),
+            Refused::EmptyPeriod => ApiError::empty_period(),
+        })?;
+        self.api.synced(None).await?;
+
+        let asked: Vec<Vec<Identifier>> =
+            entries.iter().map(Entry::identifiers).collect();
+        let wallets = self.reach(&asked).await?;
+        let quotes = self.api.quotes().await;
+        let activity = self
+            .api
+            .store
+            .activity(&wallets, period, &quotes.named())
+            .await?;
+        // Read after the activity, so no chain's answer holds an event past
+        // the block it reports.
+        let chains = self.api.store.chain_statuses().await?;
+        let rows = entries
+            .into_iter()
+            .zip(wallets)
+            .zip(activity)
+            .map(|((asked, wallets), activity)| Row {
+                person_keys: self.access.person_keys(&wallets),
+                activity: (!wallets.is_empty()).then(|| activity.into()),
+                asked,
+            })
+            .collect();
+        let chains = chains.into_iter().map(Indexed::from).collect();
+        Ok(Json(ActivityAnswer { rows, chains }))
+    }
+
+    /// The distinct wallets each entry's identifiers reach, in one read.
+    async fn reach(
+        &self,
+        asked: &[Vec<Identifier>],
+    ) -> Result<Vec<Vec<Address>>, ApiError> {
+        let flat: Vec<Identifier> = asked.iter().flatten().copied().collect();
+        let mut reached = self.api.store.reach(&flat).await?.into_iter();
+        Ok(asked
+            .iter()
+            .map(|identifiers| {
+                let mut wallets: Vec<Address> =
+                    reached.by_ref().take(identifiers.len()).flatten().collect();
+                wallets.sort_unstable();
+                wallets.dedup();
+                wallets
+            })
+            .collect())
+    }
+}
