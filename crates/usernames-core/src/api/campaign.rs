@@ -71,23 +71,22 @@ use super::{
     ApiError,
     AppState,
 };
-use crate::db::{
-    campaign::Identifier,
-    ListedAddress,
+use crate::db::campaign::{
+    Identifier,
+    ListedToken,
 };
 
 /// The route's path; its version moves when a definition does.
 pub const ROUTE: &str = "/campaign/v1/activity";
 
-/// A deployment's campaign: who may call, and the tokens whose payments
-/// count beside each chain's coin.
+/// A deployment's campaign: who may call, and the coins and tokens counted.
 #[derive(Debug)]
 pub struct Config {
     /// The keys, their budgets and the person secret.
     pub access: Access,
-    /// The tokens counted, fixed for a campaign so a closed period always
-    /// answers the same figures.
-    pub tokens: Vec<ListedAddress>,
+    /// The coins and tokens counted, each with its minimum, fixed for a
+    /// campaign so a closed period always answers the same figures.
+    pub tokens: Vec<ListedToken>,
 }
 
 /// The read API's state, who may call, and the tokens counted.
@@ -95,7 +94,7 @@ pub struct Config {
 struct CampaignState {
     api: AppState,
     access: Arc<Access>,
-    tokens: Arc<[ListedAddress]>,
+    tokens: Arc<[ListedToken]>,
 }
 
 impl AppState {

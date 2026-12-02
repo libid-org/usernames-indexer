@@ -55,7 +55,7 @@ pub struct Row {
 /// figures, which amounts never leave.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RowActivity {
-    /// Counts summed over every chain.
+    /// Counts over every chain.
     pub totals: Totals,
     /// Each chain where the wallets did anything.
     pub chains: Vec<ChainFigures>,
@@ -69,11 +69,11 @@ pub struct Totals {
     pub sent: i64,
     /// Payments received.
     pub received: i64,
-    /// Identities linked.
+    /// Identities linked, once per wallet and identity across chains.
     pub links: i64,
     /// Paid referral shares.
     pub referrals: i64,
-    /// Names published.
+    /// Names published, once per wallet and name across chains.
     pub published: i64,
 }
 
@@ -161,15 +161,21 @@ impl From<Activity> for RowActivity {
     fn from(activity: Activity) -> Self {
         let chains: Vec<ChainFigures> =
             activity.chains.into_iter().map(Into::into).collect();
-        let totals = chains
-            .iter()
-            .fold(Totals::default(), |totals, chain| Totals {
+        // Links and published names are distinct across chains: a wallet
+        // binding one id on two chains is one link, not two.
+        let totals = chains.iter().fold(
+            Totals {
+                links: activity.links,
+                published: activity.published,
+                ..Totals::default()
+            },
+            |totals, chain| Totals {
                 sent: totals.sent + chain.sent.count(),
                 received: totals.received + chain.received.count(),
-                links: totals.links + chain.links,
                 referrals: totals.referrals + chain.referrals.count,
-                published: totals.published + chain.published,
-            });
+                ..totals
+            },
+        );
         Self { totals, chains }
     }
 }

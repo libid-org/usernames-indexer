@@ -149,7 +149,7 @@ async fn the_campaign_log_holds_no_identifier_node_wallet_or_secret() {
         .finish();
     let logging = tracing::subscriber::set_default(subscriber);
 
-    let tokens = format!("{CHAIN}:{NATIVE_COIN}");
+    let tokens = format!("{CHAIN}:{NATIVE_COIN}:1");
     let config = Config::try_parse_from([
         "usernames-api",
         "--database-url",
@@ -162,7 +162,10 @@ async fn the_campaign_log_holds_no_identifier_node_wallet_or_secret() {
         tokens.as_str(),
     ])
     .expect("parse");
-    let campaign = config.campaign().expect("all three set").expect("the route on");
+    let campaign = config
+        .campaign()
+        .expect("all three set")
+        .expect("the route on");
     tracing::info!(?config, ?campaign, "the settings as a log would show them");
     let partner = Partner(
         Service {
