@@ -1,5 +1,6 @@
 -- The wallets each identifier reaches now, as (identifier, wallet) rows: a
--- wallet itself once any event named it; an id node's holder on each chain;
+-- wallet itself once it acted as holder, sender or claimer (a fee receiver
+-- or a recipient is named by whoever sends); an id node's holder on each chain;
 -- a handle node's holder on each chain, none once retired. $1 numbers the
 -- identifiers, $2 says what each key is, $3 holds the keys.
 SELECT i.n AS identifier, w.wallet
@@ -10,7 +11,8 @@ CROSS JOIN LATERAL (
       AND EXISTS (
           SELECT 1
           FROM names.address_events a
-          WHERE a.address = i.key)
+          WHERE a.address = i.key
+            AND a.roles && ARRAY['holder', 'sender', 'claimer'])
     UNION
     SELECT o.owner
     FROM names.ids o
