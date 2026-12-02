@@ -516,10 +516,15 @@ impl Libid {
 
     /// `holder` takes what waits for its handle.
     pub async fn claim(&self, holder: Address, handle: Handle) {
+        self.claim_to(holder, handle, holder).await
+    }
+
+    /// `holder` claims what waits for its handle, paid to `recipient`.
+    pub async fn claim_to(&self, holder: Address, handle: Handle, recipient: Address) {
         let node = self.node(handle).await;
         let request = self
             .escrow
-            .claim(node, vec![self.native], holder)
+            .claim(node, vec![self.native], recipient)
             .into_transaction_request();
         self.send(request.from(holder)).await;
     }

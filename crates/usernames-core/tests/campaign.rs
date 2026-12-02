@@ -55,6 +55,13 @@ const ACROSS_A: u64 = 43208;
 const ACROSS_B: u64 = 43209;
 const DUST: u64 = 43210;
 
+/// The X accounts [`Campaign::identify`] gives payers, one per payer.
+const PAYERS: [(&str, &str); 3] = [
+    ("payer_a", "7901"),
+    ("payer_b", "7902"),
+    ("payer_c", "7903"),
+];
+
 /// The splitter's share of [`BIND_FEE`].
 fn share() -> u64 {
     BIND_FEE * u64::from(SHARE_BPS) / 10_000
@@ -106,9 +113,27 @@ impl Campaign {
         let pool = db::connect_and_migrate(&database_url())
             .await
             .expect("database");
-        let chain = IndexedChain::start(&pool, id).await;
+        // Accounts of this chain alone: whether a sender held an identity
+        // reads its history on every chain.
+        let chain = IndexedChain::start_seeded(&pool, id, id).await;
         let store = Store::new(pool.clone());
         (Self { store, chain }, pool)
+    }
+
+    /// Binds an X account to each payer, so its payments count: a payment
+    /// from a wallet that held no identity adds to amounts alone.
+    async fn identify(&mut self, payers: &[Address]) {
+        for (&payer, (handle, id)) in payers.iter().zip(PAYERS) {
+            self.chain
+                .libid
+                .bind(
+                    payer,
+                    proof(Handle(KnownPlatform::X, handle), id, 1000),
+                    Disclose::Name,
+                    U256::ZERO,
+                )
+                .await;
+        }
     }
 
     fn chain_id(&self) -> i64 {
@@ -177,6 +202,19 @@ async fn the_worked_example_counts_each_act_once() {
         Handle(KnownPlatform::X, "worked_z"),
     );
 
+    // P and W2 hold identities; Q never binds, so its payment counts, but Q
+    // is no counterparty.
+    for (payer, handle, id) in [(p, "worked_p", "7004"), (w2, "worked_w2", "7005")] {
+        chain
+            .libid
+            .bind(
+                payer,
+                proof(Handle(KnownPlatform::X, handle), id, 1000),
+                Disclose::Name,
+                U256::ZERO,
+            )
+            .await;
+    }
     // Q pays W's Google handle before W binds it; it waits for the claim.
     chain.libid.deposit(q, hg, 20).await;
     chain
@@ -242,7 +280,14 @@ async fn the_worked_example_counts_each_act_once() {
             sent: coin(1, 30, 1),
             // P's forward, Q's claimed deposit and W2's forward; the
             // splitter's forward of the share is the referral below.
-            received: coin(3, 125, 3),
+            received: Payments {
+                tokens: vec![TokenAmount {
+                    token: NATIVE_COIN,
+                    count: 3,
+                    amount: "125".to_string(),
+                }],
+                counterparties: 2,
+            },
             links: 2,
             referrals: referral.clone(),
             published: 1,
@@ -254,6 +299,8 @@ async fn the_worked_example_counts_each_act_once() {
         ChainActivity {
             chain_id: campaign.chain_id(),
             sent: coin(1, 5, 1),
+            links: 1,
+            published: 1,
             ..ChainActivity::default()
         }
     );
@@ -262,10 +309,11 @@ async fn the_worked_example_counts_each_act_once() {
         ChainActivity {
             chain_id: campaign.chain_id(),
             sent: coin(1, 30, 1),
-            received: coin(2, 120, 2),
-            links: 2,
+            // P's forward and Q's claimed deposit; Q is no counterparty.
+            received: coin(2, 120, 1),
+            links: 3,
             referrals: referral,
-            published: 1,
+            published: 2,
             ..ChainActivity::default()
         }
     );
@@ -292,10 +340,11 @@ async fn the_worked_example_counts_each_act_once() {
 #[tokio::test]
 async fn a_self_payment_counts_nowhere() {
     let (mut campaign, pool) = Campaign::open(SELF_PAY).await;
-    let chain = &mut campaign.chain;
-    let &[_, w, p, ..] = chain.node.accounts() else {
+    let &[_, w, p, ..] = campaign.chain.node.accounts() else {
         panic!("anvil has fewer than three accounts");
     };
+    campaign.identify(&[p]).await;
+    let chain = &mut campaign.chain;
     let hx = Handle(KnownPlatform::X, "self_w");
     chain.libid.deposit(w, hx, 40).await;
     chain.libid.deposit(p, hx, 9).await;
@@ -320,10 +369,11 @@ async fn a_self_payment_counts_nowhere() {
 #[tokio::test]
 async fn a_claim_delivers_what_the_sender_still_had_booked() {
     let (mut campaign, pool) = Campaign::open(REFUNDED).await;
-    let chain = &mut campaign.chain;
-    let &[_, w, p, p2, ..] = chain.node.accounts() else {
+    let &[_, w, p, p2, ..] = campaign.chain.node.accounts() else {
         panic!("anvil has fewer than four accounts");
     };
+    campaign.identify(&[p, p2]).await;
+    let chain = &mut campaign.chain;
     let hn = Handle(KnownPlatform::X, "refunded_w");
     chain.libid.deposit(p, hn, 10).await;
     chain.libid.deposit(p2, hn, 5).await;
@@ -369,10 +419,11 @@ async fn a_claim_delivers_what_the_sender_still_had_booked() {
 #[tokio::test]
 async fn a_rebound_username_keeps_its_receipts_with_the_old_holder() {
     let (mut campaign, pool) = Campaign::open(REBOUND).await;
-    let chain = &mut campaign.chain;
-    let &[_, w, p, v, ..] = chain.node.accounts() else {
+    let &[_, w, p, v, ..] = campaign.chain.node.accounts() else {
         panic!("anvil has fewer than four accounts");
     };
+    campaign.identify(&[p]).await;
+    let chain = &mut campaign.chain;
     let hx = Handle(KnownPlatform::X, "rebound_x");
     chain
         .libid
@@ -573,18 +624,29 @@ async fn one_identity_on_two_chains_is_one_link() {
 }
 
 /// Payments under the token's minimum add to the amount, and to no count
-/// or counterparty.
+/// or counterparty; a sender that never held an identity is no
+/// counterparty.
 #[tokio::test]
 async fn dust_moves_amounts_and_counts_nothing() {
     let (mut campaign, pool) = Campaign::open(DUST).await;
     let chain = &mut campaign.chain;
-    let &[_, w, v, p, ..] = chain.node.accounts() else {
-        panic!("anvil has fewer than four accounts");
+    let &[_, w, v, p, u1, u2, ..] = chain.node.accounts() else {
+        panic!("anvil has fewer than six accounts");
     };
-    let (hw, hv) = (
+    let (hw, hv, hu) = (
         Handle(KnownPlatform::X, "dust_w"),
         Handle(KnownPlatform::X, "dust_v"),
+        Handle(KnownPlatform::Google, "dust.v@gmail.com"),
     );
+    chain
+        .libid
+        .bind(
+            p,
+            proof(Handle(KnownPlatform::X, "dust_p"), "7803", 1000),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
     chain
         .libid
         .bind(w, proof(hw, "7801", 1000), Disclose::Name, U256::ZERO)
@@ -596,6 +658,20 @@ async fn dust_moves_amounts_and_counts_nothing() {
     chain.libid.deposit(p, hw, 1).await;
     chain.libid.deposit(p, hv, 1).await;
     chain.libid.deposit(p, hw, 10).await;
+    // One minimum loops through wallets that never bound: U1 pays V's
+    // unbound handle, V binds it and claims to U2, U2 pays it again.
+    chain.libid.deposit(u1, hu, 10).await;
+    chain
+        .libid
+        .bind(
+            v,
+            proof(hu, "100000000000000000780", 1000),
+            Disclose::Text,
+            U256::ZERO,
+        )
+        .await;
+    chain.libid.claim_to(v, hu, u2).await;
+    chain.libid.deposit(u2, hu, 10).await;
     chain.index(&pool).await;
 
     let to = chain.now().await + 3600;
@@ -606,7 +682,8 @@ async fn dust_moves_amounts_and_counts_nothing() {
         .expect("three entries");
     assert_eq!(payer.sent, coin(1, 12, 1));
     assert_eq!(paid.received, coin(1, 11, 1));
-    assert_eq!(dusted.received, coin(0, 1, 0));
+    // The loop's two payments count; neither sender is a counterparty.
+    assert_eq!(dusted.received, coin(2, 21, 0));
 
     // A list without the coin counts none of it.
     let other = ListedToken {
