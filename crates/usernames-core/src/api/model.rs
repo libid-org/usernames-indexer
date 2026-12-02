@@ -82,6 +82,8 @@ pub enum ErrorCode {
     InvalidAddress,
     /// Not a 0x-hex 32-byte handle node.
     InvalidNode,
+    /// Not a 0x-hex 32-byte transaction hash.
+    InvalidTxHash,
     /// Not a referral code: the base58 of 8 to 32 bytes.
     InvalidCode,
     /// Not a chain id.
@@ -755,6 +757,24 @@ pub struct HandleHistory {
     /// The handle, as far as the store knows it: always its node.
     pub handle: HandleRef,
     /// Newest first: by block time, then chain, block and log index.
+    pub entries: Vec<HistoryEntry>,
+    /// Pass as `before` for the next page; absent on the last one.
+    pub next: Option<String>,
+}
+
+/// `GET /v1/tx/{chain}/{hash}`: the escrow payments one transaction logged,
+/// as the journal holds them at `block`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TxEscrow {
+    /// The chain the transaction is on.
+    pub chain_id: i64,
+    /// The transaction.
+    pub tx_hash: B256,
+    /// The chain's last indexed block: the answer is exact at it.
+    pub block: i64,
+    /// Its `deposited` and `forwarded` entries, newest first; none when the
+    /// journal holds no payment of it up to `block`.
     pub entries: Vec<HistoryEntry>,
     /// Pass as `before` for the next page; absent on the last one.
     pub next: Option<String>,

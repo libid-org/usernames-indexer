@@ -101,6 +101,7 @@ set `STALE_AFTER` past the chain's longest gap between blocks.
 | `GET /v1/history/handle/{platform}/{handle}?before=&limit=` | Every event on the handle: deposits while nobody held it, the binds that gave it a holder, and every claim, refund and payment after, each with its `referral` as in the address history |
 | `GET /v1/history/node/{node}?before=&limit=` | The same, by handle node: for a handle nobody has bound, whose text no event carried |
 | `GET /v1/history/chain/{chain}?day=&kind=&token=&before=&limit=` | What happened on one chain, newest first, as `entries` like the other histories: one UTC day (`day` = its first second) or the whole journal, of one `kind` (`deposited`, `claimed`, …) and in one `token` when asked. Each page is one index seek and at most `limit` entries (default 20, at most 100), however busy the day; `computedAt` says when it was read |
+| `GET /v1/tx/{chain}/{hash}?before=&limit=` | The escrow payments one transaction logged, its `deposited` and `forwarded` entries, newest first, shaped as in the histories, with `block`: the chain's last indexed block, at which the answer is exact. Empty `entries` means none up to that block: a transaction in a later block is not indexed yet, and one at or below it failed or paid no escrow. Each page is one index seek and at most `limit` entries (default 20, at most 100), however many deposits the transaction made |
 | `GET /v1/escrow/claimable/{address}?before=&limit=` | What `claim` would pay the address: everything held for the handles it holds now. Each amount's `handle` carries the text any chain disclosed, read from the lowest chain id |
 | `GET /v1/escrow/awaiting/{address}?before=&limit=` | What is held for the handles the address holds, on each chain where nobody holds that handle: binding it there makes the amount claimable. By node, chain and token, descending; each `handle` carries the text any chain disclosed, read from the lowest chain id |
 | `GET /v1/escrow/refundable/{address}?before=&limit=` | What the address sent that nobody has claimed yet, each contribution with its `refundableAt`: when `refund` opens for it |
@@ -200,7 +201,7 @@ or not anything was ever bound on it), `handle_retired`, `id_not_bound` and
 and `stats_backing_off` the 503 for `STATS_DEADLINE` after a failed
 `/v1/stats` computation;
 bad input is `invalid_platform`, `invalid_address`, `invalid_node`,
-`invalid_chain`, `invalid_cursor`, `invalid_argument`, or, for a path or query
+`invalid_tx_hash`, `invalid_chain`, `invalid_cursor`, `invalid_argument`, or, for a path or query
 string that does not parse at all, `invalid_path` and `invalid_query`;
 `internal` is a 500.
 

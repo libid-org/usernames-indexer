@@ -161,7 +161,7 @@ pub(crate) async fn node(
 impl AppState {
     /// A history page's entries, each with the referral it links to, and
     /// the cursor of the next page.
-    async fn entries<C: Display>(
+    pub(crate) async fn entries<C: Display>(
         &self,
         rows: Rows<HistoryRow, C>,
     ) -> Result<(Vec<HistoryEntry>, Option<String>), ApiError> {
