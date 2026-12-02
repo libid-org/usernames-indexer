@@ -211,6 +211,132 @@ bad input is `invalid_platform`, `invalid_address`, `invalid_node`,
 string that does not parse at all, `invalid_path` and `invalid_query`;
 `internal` is a 500.
 
+## Campaign route
+
+`POST /campaign/v1/activity` answers, for a batch of up to 1,000 identifiers,
+what the wallets they reach did on handles.link in a period, and an opaque
+key per wallet, so a campaign partner can count one person once across rows
+without learning the wallet. It is mounted only when both settings below are
+set; unset, the route is absent. It sits outside the CORS layer: its caller
+is a server holding a key, never a browser.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CAMPAIGN_KEY_SHA256` | unset | The SHA-256 of each API key the route answers, 64 hex digits; one, or two comma-separated while a key is replaced. The key itself never reaches the service |
+| `CAMPAIGN_PERSON_SECRET` | unset | The HMAC-SHA256 secret person keys are made with, at least 32 bytes. A new secret gives every wallet a new person key, so a new campaign with a new secret is unlinkable to the last |
+
+**Request.** `Authorization: Bearer <key>` and a JSON body with exactly one
+identifier list and the period `[from, to)` in RFC 3339:
+
+```json
+{
+  "entries": [
+    { "email": "alice@example.com", "x_id": "123" },
+    { "wallet": "0xA…" }
+  ],
+  "from": "2026-11-10T00:00:00Z",
+  "to": "2026-12-10T00:00:00Z"
+}
+```
+
+`entries` holds rows of any of `wallet`, `x_id`, `x_username` and `email`;
+`wallets`, `x_ids`, `x_usernames` or `emails`, a list of one type, make one
+row per identifier. Rows are answered in the order sent.
+
+| Identifier | Well formed when | Reaches |
+|---|---|---|
+| `wallet` | `0x` and 40 hex digits, any case | The wallet itself, once any indexed event named it |
+| `x_id` | 1 to 20 digits: the X account's numeric id | The wallet holding that X account on each chain |
+| `x_username` | An X username without `@`, any case | The wallet holding that username on each chain |
+| `email` | One `@`, and printable ASCII without `"` or `\` | The wallet holding the Google account of that address on each chain. The address is matched as typed, folding only `A`–`Z`: `a.b@gmail.com` and `ab@gmail.com` are two addresses |
+
+A malformed identifier costs only itself: its row answers from the
+row's other identifiers and still echoes it. A row is `null` when none of
+its identifiers is well formed and reaches a wallet.
+
+**Answer.** One row per row asked: `asked`, the identifiers as sent;
+`person_keys`, the sorted `HMAC-SHA256(CAMPAIGN_PERSON_SECRET, wallet)` of
+each wallet the row reaches; `activity`, what those wallets did together in
+the period, or `null`. Two rows sharing a person key reach the same wallet.
+`chains` gives every indexed chain's `last_indexed_block`: events after it
+are not in the answer yet. Two rows of the fixture in
+`bin/usernames-api/tests/campaign.rs`, one asked by an email and an X id, one
+by a wallet nobody used:
+
+```json
+{
+  "rows": [
+    {
+      "asked": { "x_id": "7700000001", "email": "campaign.alice@example.com" },
+      "person_keys": ["0xb5add11dc30081e7095c8478e49708183d52378d08bc9c9111e188848eb01266"],
+      "activity": {
+        "totals": { "sent": 0, "received": 1, "links": 2, "referrals": 0, "published": 1 },
+        "chains": [
+          {
+            "chain_id": 31701,
+            "sent": { "tokens": [], "counterparties": 0 },
+            "received": {
+              "tokens": [
+                { "token": "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "count": 1, "amount": "5" }
+              ],
+              "counterparties": 1
+            },
+            "links": 2,
+            "referrals": { "count": 0, "amount": "0" },
+            "refunds": [],
+            "bind_fees": { "count": 0, "amount": "0" },
+            "published": 1
+          }
+        ]
+      }
+    },
+    {
+      "asked": { "wallet": "0x3C3C3C3C3c3C3c3C3C3C3C3C3c3c3c3c3c3c3c3C" },
+      "person_keys": [],
+      "activity": null
+    }
+  ],
+  "chains": [
+    { "chain_id": 31701, "last_indexed_block": 200000, "indexer_reported_at": 1796249779 }
+  ]
+}
+```
+
+**Activity.** Each act counts once for the set of wallets, credited to the
+wallet its event names at its block, and in the period by its block's time.
+Amounts are decimal strings in the token's smallest unit, per chain and
+token only; `totals` adds counts across chains and tokens.
+
+| Field | Counts |
+|---|---|
+| `sent` | Payments the wallets made through the escrow: a forward to a handle's holder, at its block, and a deposit a claim delivered, at the claim, for what was still booked (deposits less refunds). Per token, with `counterparties`, the distinct wallets paid |
+| `received` | Payments the wallets took: a forward that paid them as holder, and what their claims delivered from each sender. Per token, with `counterparties`, the distinct wallets paying |
+| `links` | Identities linked: one per wallet and identity, however often it re-binds |
+| `referrals` | Referral shares the escrow forwarded to the wallet at another's bind, with the sum in the chain's coin. A share held for a referrer nobody holds counts for nobody |
+| `refunds` | Deposits the wallets took back, per token, with the amount released |
+| `bind_fees` | Bind fees the wallets paid, with the sum in the chain's coin |
+| `published` | Names the wallets published |
+
+A payment between two wallets of one row is the person paying itself and
+does not count; neither do a referral splitter's deposits and forwards, which
+are `referrals`. Only each chain's own coin and the tokens `/v1/stats` prices
+count, since anybody can send a token they wrote; while the price source is
+unreachable that is the coin alone.
+
+**Refusals**, in the API's error envelope, each in fixed words that never
+quote the body: `unauthorized` (401) for a missing or unknown key;
+`rate_limited` (429) past 120 requests a minute per key on one replica, with
+`Retry-After` in seconds; `body_too_large` (413) past 128 KiB, unread;
+`too_many_identifiers` (400) past 1,000 identifiers across rows, counted
+while reading; `invalid_body` (400) for a body that is not one list and a
+period; `invalid_period` (400) when `from` is not before `to`.
+
+**Data.** Every chain the store holds, each from its registry's deployment
+block to `last_indexed_block`. A wallet is reached through the identities it
+holds now: an identity re-bound to another wallet reaches only the new one,
+for every period. The service hashes identifiers into nodes itself and logs
+no body, identifier, node, wallet or key.
+
 ## ENS gateway
 
 `usernames-api` also serves the ERC-3668 endpoint behind

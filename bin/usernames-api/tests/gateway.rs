@@ -1138,6 +1138,7 @@ async fn the_merged_router_keeps_both_halves_intact() {
     let app = usernames_api::Service {
         api: AppState::new(Store::new(gateway.pool.clone())),
         gateway: Some(gateway.config.clone()),
+        campaign: None,
     }
     .router();
 

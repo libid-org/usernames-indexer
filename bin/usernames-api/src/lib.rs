@@ -44,6 +44,12 @@ use tower_http::cors::{
 use usernames_core::{
     api::{
         self,
+        campaign::{
+            self,
+            Access,
+            KeyHash,
+            PersonSecret,
+        },
         PriceSource,
         Prices,
         STATS_DEADLINE,
@@ -163,6 +169,19 @@ pub struct Config {
     /// answer.
     #[arg(long, env = "STATS_FEE_RECEIVERS", value_delimiter = ',')]
     pub stats_fee_receivers: Vec<ListedAddress>,
+
+    /// The SHA-256 of each API key the campaign route answers, as 64 hex
+    /// digits, comma-separated: the key in use and, while rotating, the
+    /// next. With `CAMPAIGN_PERSON_SECRET` it turns the route on; unset,
+    /// the route is not mounted.
+    #[arg(long, env = "CAMPAIGN_KEY_SHA256", value_delimiter = ',')]
+    pub campaign_key_sha256: Vec<KeyHash>,
+
+    /// The secret each answer's person keys are an HMAC under, at least 32
+    /// bytes. A new campaign takes a new secret, so its person keys match
+    /// no earlier campaign's.
+    #[arg(long, env = "CAMPAIGN_PERSON_SECRET", hide_env_values = true)]
+    pub campaign_person_secret: Option<PersonSecret>,
 }
 
 /// The API serving as a task, and the token that stops it.
@@ -208,6 +227,8 @@ pub struct Service {
     pub api: api::AppState,
     /// The gateway's configuration, when this deployment runs one.
     pub gateway: Option<ens::Config>,
+    /// Who may call the campaign route, when this deployment serves it.
+    pub campaign: Option<Access>,
 }
 
 impl Service {
@@ -215,6 +236,9 @@ impl Service {
     /// exercises to see what is actually served, the merge and the layering
     /// included.
     pub fn router(self) -> Router {
+        let campaign = self
+            .campaign
+            .map(|access| self.api.clone().campaign_router(access));
         let mut app = self.api.router();
         if let Some(gateway) = self.gateway {
             app = app.nest(ens::ROUTE_PREFIX, ens::GatewayState::new(gateway).router());
@@ -222,11 +246,17 @@ impl Service {
         // One layer over the whole router, after every route is on it: a
         // `layer` wraps only what is already mounted. Any origin may GET, so a
         // browser UI or ERC-3668 client calls the API cross-origin.
-        app.layer(
+        let app = app.layer(
             CorsLayer::new()
                 .allow_origin(Any)
                 .allow_methods([Method::GET]),
-        )
+        );
+        // Merged after the layer, so no browser may call it cross-origin: its
+        // caller is a server holding a key.
+        match campaign {
+            Some(campaign) => app.merge(campaign),
+            None => app,
+        }
     }
 }
 
@@ -274,7 +304,15 @@ impl Config {
                 )
             }
         }
+        let campaign = self.campaign()?;
+        match &campaign {
+            Some(access) => {
+                tracing::info!(?access, route = campaign::ROUTE, "campaign route on")
+            }
+            None => tracing::info!("campaign not configured; its route is absent"),
+        }
         let app = Service {
+            campaign,
             api: api::AppState::new(store)
                 .pricing(Arc::new(Prices::new(self.price_source)))
                 .fee_receivers(self.stats_fee_receivers)
@@ -306,6 +344,32 @@ impl Config {
         let source = SignerSource::from_spec(spec)
             .map_err(|e| anyhow::anyhow!("ENS_SIGNER_KEY: {e}"))?;
         Ok(Some((source, resolver)))
+    }
+
+    /// Who may call the campaign route, or `None` when this deployment
+    /// serves none. Half a configuration is refused, so a deployment that
+    /// meant to turn the route on does not start without it.
+    pub fn campaign(&self) -> anyhow::Result<Option<Access>> {
+        match (
+            &self.campaign_person_secret,
+            self.campaign_key_sha256.is_empty(),
+        ) {
+            (None, true) => Ok(None),
+            (Some(secret), false) => Ok(Some(Access::new(
+                self.campaign_key_sha256.clone(),
+                secret.clone(),
+            )?)),
+            (None, false) => {
+                anyhow::bail!(
+                    "CAMPAIGN_KEY_SHA256 is set but CAMPAIGN_PERSON_SECRET is not"
+                )
+            }
+            (Some(_), true) => {
+                anyhow::bail!(
+                    "CAMPAIGN_PERSON_SECRET is set but CAMPAIGN_KEY_SHA256 is not"
+                )
+            }
+        }
     }
 
     /// The read pool, connected: `connect`, not `connect_and_migrate`, since
