@@ -7,22 +7,13 @@
 //! Runs against the Postgres at `DATABASE_URL` and `anvil` on PATH, and
 //! fails without either.
 
-use std::time::Duration;
-
-use alloy::{
-    primitives::{
-        Address,
-        B256,
-        U256,
-        U512,
-    },
-    providers::{
-        ext::AnvilApi,
-        Provider,
-    },
+use alloy::primitives::{
+    Address,
+    B256,
+    U256,
+    U512,
 };
 use sqlx::PgPool;
-use tokio_util::sync::CancellationToken;
 use usernames_core::{
     api::model::{
         AddressAmounts,
@@ -48,7 +39,6 @@ use usernames_core::{
         self,
         ChainStore,
     },
-    indexer,
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
@@ -64,7 +54,7 @@ use usernames_fixtures::{
         SHARE_BPS,
         TREASURY,
     },
-    ChainWatch,
+    IndexedChain,
     Reads,
     Seed,
 };
@@ -190,67 +180,6 @@ impl Slots for AddressAmounts {
     }
 }
 
-/// An anvil chain running the contracts a deployment runs, and the store's
-/// rows for it.
-struct Chain {
-    node: Node,
-    libid: Libid,
-    store: ChainStore,
-}
-
-impl Chain {
-    /// Anvil on `id` with the contracts deployed by its first account, and
-    /// the store's rows for `id` emptied.
-    async fn start(pool: &PgPool, id: u64) -> Self {
-        let store = ChainStore::new(pool.clone(), id as i64);
-        store.forget().await;
-        let node = Node::spawn(id);
-        let libid = Libid::deploy(&node.provider, node.accounts()[0]).await;
-        Self { node, libid, store }
-    }
-
-    /// Runs the indexer's own loop until it committed every block mined so
-    /// far, then stops it. Three blocks a window, so a run spans several.
-    async fn index(&self, pool: &PgPool) {
-        let provider = &self.node.provider;
-        let latest = provider.get_block_number().await.expect("latest");
-        provider.anvil_mine(Some(1), None).await.expect("mine");
-        let contracts = self.libid.contracts();
-        let mut lease = self.store.acquire_writer().await.expect("writer lease");
-        let writer = self
-            .store
-            .prepare(&mut lease, contracts)
-            .await
-            .expect("prepare");
-        let cancel = CancellationToken::new();
-        let config = indexer::IndexerConfig {
-            contracts,
-            confirmations: 1,
-            poll_interval: Duration::from_millis(20),
-            max_block_range: 3,
-            start_block: None,
-            stale_after: Duration::from_secs(120),
-        };
-        let task = tokio::spawn(
-            indexer::Indexer::new(
-                writer,
-                self.node.rpc().try_into().expect("anvil serves http"),
-                config,
-            )
-            .run(cancel.clone()),
-        );
-        ChainWatch::new(pool, &self.store)
-            .await
-            .cursor_at(latest)
-            .await;
-        cancel.cancel();
-        task.await
-            .expect("the loop ends")
-            .expect("the loop ends cleanly");
-        lease.release().await.expect("the lease releases");
-    }
-}
-
 /// The pages a referrer reads, read across every chain the store holds a
 /// full page at a time and kept to the journey's chains: other suites'
 /// anvils run the same accounts on chains of their own.
@@ -343,7 +272,7 @@ async fn indexes_the_splitters_referrals_and_reconciles_them() {
     let seeded = ChainStore::new(pool.clone(), SEEDED_CHAIN);
     seeded.forget().await;
 
-    let mut chain = Chain::start(&pool, chain_id).await;
+    let mut chain = IndexedChain::start(&pool, chain_id).await;
     let &[_, alice, bob, carol, dave, erin, frank, ..] = chain.node.accounts() else {
         panic!("anvil has fewer than seven accounts");
     };
@@ -558,8 +487,8 @@ async fn a_referral_across_two_chains_reads_on_both_pages() {
     let pool = db::connect_and_migrate(&database_url())
         .await
         .expect("database");
-    let mut a = Chain::start(&pool, CHAIN_A).await;
-    let mut b = Chain::start(&pool, CHAIN_B).await;
+    let mut a = IndexedChain::start(&pool, CHAIN_A).await;
+    let mut b = IndexedChain::start(&pool, CHAIN_B).await;
     // Accounts no other test here binds with, so their pages hold the
     // journey's rows and the leftovers of other binaries' chains alone.
     let &[r, b1, b2] = &a.node.accounts()[7..] else {
