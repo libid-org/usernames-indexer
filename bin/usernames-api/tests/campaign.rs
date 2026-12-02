@@ -60,6 +60,7 @@ use usernames_api::{
 use usernames_core::{
     api::{
         campaign::{
+            self,
             Access,
             ActivityAnswer,
             ChainFigures,
@@ -79,7 +80,10 @@ use usernames_core::{
         },
         AppState,
     },
-    db::Store,
+    db::{
+        ListedAddress,
+        Store,
+    },
     events::{
         EscrowEvent,
         NamesEvent,
@@ -105,6 +109,10 @@ const X: KnownPlatform = KnownPlatform::X;
 const GOOGLE: KnownPlatform = KnownPlatform::Google;
 /// The chain's own coin, as the escrow names it (EIP-7528).
 const NATIVE: Address = address!("EeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE");
+/// A token `CAMPAIGN_TOKENS` lists on the suite's chain, and one it does
+/// not: a payment in it counts nowhere.
+const LISTED: Address = Address::repeat_byte(0x3E);
+const UNLISTED: Address = Address::repeat_byte(0x3F);
 
 /// Wallets on no other suite's chains: the route reads every chain.
 const ALICE: Address = Address::repeat_byte(0x3A);
@@ -230,10 +238,14 @@ impl Campaign {
             SECRET.parse().expect("a person secret"),
         )
         .expect("one key");
+        let tokens = vec![ListedAddress {
+            chain_id: CHAIN,
+            address: LISTED,
+        }];
         let router = Service {
             api: AppState::new(Store::new(pool)),
             gateway: None,
-            campaign: Some(access),
+            campaign: Some(campaign::Config { access, tokens }),
         }
         .router();
         Self { router }
@@ -288,7 +300,8 @@ impl Campaign {
 
 /// The suite's chain with the journey written: alice links an X account
 /// and publishes its handle, links a Google account, and is paid by the
-/// sender inside the period and again after it.
+/// sender inside the period in the coin, a listed and an unlisted token,
+/// and again after it.
 async fn journey() -> Suite {
     let suite = Suite::open(&SUITE, CHAIN).await;
     let mut tx = NamesEvent::bind(ALICE, X, ALICE_X_ID, ALICE_HANDLE, 1, true);
@@ -301,16 +314,18 @@ async fn journey() -> Suite {
         false,
     ));
     suite.apply_tx(IN, tx).await;
-    suite.apply(IN + 1, forward(5)).await;
-    suite.apply(AFTER, forward(7)).await;
+    suite.apply(IN + 1, forward(NATIVE, 5)).await;
+    suite.apply(IN + 2, forward(LISTED, 9)).await;
+    suite.apply(IN + 3, forward(UNLISTED, 11)).await;
+    suite.apply(AFTER, forward(NATIVE, 7)).await;
     suite
 }
 
-/// The sender pays alice's handle, forwarded to her at once.
-fn forward(amount: u64) -> NamesEvent {
+/// The sender pays alice's handle in `token`, forwarded to her at once.
+fn forward(token: Address, amount: u64) -> NamesEvent {
     NamesEvent::Escrow(EscrowEvent::Forwarded {
         handle_node: X.handle_node(ALICE_HANDLE).expect("an X handle"),
-        token: NATIVE,
+        token,
         sender: SENDER,
         holder: ALICE,
         amount: U256::from(amount),
@@ -318,14 +333,22 @@ fn forward(amount: u64) -> NamesEvent {
     })
 }
 
-/// One payment of 5 in the chain's coin, to or from one wallet.
-fn one_payment() -> PaymentFigures {
+/// The period's payments between alice and the sender, one way: 9 of the
+/// listed token and 5 of the chain's coin.
+fn paid() -> PaymentFigures {
     PaymentFigures {
-        tokens: vec![TokenFigures {
-            token: NATIVE,
-            count: 1,
-            amount: "5".into(),
-        }],
+        tokens: vec![
+            TokenFigures {
+                token: LISTED,
+                count: 1,
+                amount: "9".into(),
+            },
+            TokenFigures {
+                token: NATIVE,
+                count: 1,
+                amount: "5".into(),
+            },
+        ],
         counterparties: 1,
     }
 }
@@ -344,12 +367,12 @@ fn nothing() -> CountAmount {
     }
 }
 
-/// Alice's row on the suite's chain: two links, her name, one payment in.
+/// Alice's row on the suite's chain: two links, her name, two payments in.
 fn alice_activity() -> RowActivity {
     RowActivity {
         totals: Totals {
             sent: 0,
-            received: 1,
+            received: 2,
             links: 2,
             referrals: 0,
             published: 1,
@@ -357,7 +380,7 @@ fn alice_activity() -> RowActivity {
         chains: vec![ChainFigures {
             chain_id: CHAIN,
             sent: no_payments(),
-            received: one_payment(),
+            received: paid(),
             links: 2,
             referrals: nothing(),
             refunds: vec![],
@@ -370,12 +393,12 @@ fn alice_activity() -> RowActivity {
 fn sender_activity() -> RowActivity {
     RowActivity {
         totals: Totals {
-            sent: 1,
+            sent: 2,
             ..Totals::default()
         },
         chains: vec![ChainFigures {
             chain_id: CHAIN,
-            sent: one_payment(),
+            sent: paid(),
             received: no_payments(),
             links: 0,
             referrals: nothing(),
@@ -457,6 +480,7 @@ async fn each_row_answers_from_its_well_formed_identifiers() {
         .find(|chain| chain.chain_id == CHAIN)
         .expect("the suite's chain");
     assert_eq!(indexed.last_indexed_block, Some(AFTER));
+    assert_eq!(indexed.lag_blocks, Some(0));
     suite.done();
 }
 
@@ -680,31 +704,68 @@ fn config(extra: &[&str]) -> Config {
     Config::try_parse_from(argv).expect("parse")
 }
 
+/// The suite's `CAMPAIGN_TOKENS` value.
+fn tokens() -> String {
+    format!("{CHAIN}:{LISTED}")
+}
+
 #[test]
-fn without_either_setting_the_route_is_absent() {
+fn without_any_setting_the_route_is_absent() {
     let access = config(&[]).campaign().expect("nothing set is not an error");
     assert!(access.is_none());
 }
 
 #[test]
-fn half_a_campaign_configuration_is_refused() {
-    for extra in [
-        ["--campaign-key-sha256", KEY_SHA256],
-        ["--campaign-person-secret", SECRET],
-    ] {
-        let refused = config(&extra).campaign().expect_err("half a configuration");
-        assert!(refused.to_string().contains("is not"), "{refused}");
+fn all_three_settings_turn_the_route_on() {
+    let tokens = tokens();
+    let campaign = config(&[
+        "--campaign-key-sha256",
+        KEY_SHA256,
+        "--campaign-person-secret",
+        SECRET,
+        "--campaign-tokens",
+        &tokens,
+    ])
+    .campaign()
+    .expect("a whole configuration");
+    assert!(campaign.is_some());
+}
+
+/// One or two of the three settings, in each combination, is refused by a
+/// message naming each one missing.
+#[test]
+fn part_of_a_campaign_configuration_is_refused() {
+    let tokens = tokens();
+    let settings = [
+        ("CAMPAIGN_KEY_SHA256", ["--campaign-key-sha256", KEY_SHA256]),
+        ("CAMPAIGN_PERSON_SECRET", ["--campaign-person-secret", SECRET]),
+        ("CAMPAIGN_TOKENS", ["--campaign-tokens", tokens.as_str()]),
+    ];
+    for set in 1..(1 << settings.len()) - 1 {
+        let chosen = |i: usize| set & (1 << i) != 0;
+        let extra: Vec<&str> = (0..settings.len())
+            .filter(|&i| chosen(i))
+            .flat_map(|i| settings[i].1)
+            .collect();
+        let refused = config(&extra).campaign().expect_err("part of a configuration");
+        let message = refused.to_string();
+        for (i, (name, _)) in settings.iter().enumerate() {
+            assert_eq!(message.contains(name), !chosen(i), "{set:03b}: {message}");
+        }
     }
 }
 
 #[test]
 fn a_third_key_hash_is_refused() {
     let keys = [KEY_SHA256; 3].join(",");
+    let tokens = tokens();
     let refused = config(&[
         "--campaign-key-sha256",
         &keys,
         "--campaign-person-secret",
         SECRET,
+        "--campaign-tokens",
+        &tokens,
     ])
     .campaign()
     .expect_err("three keys");
@@ -712,18 +773,37 @@ fn a_third_key_hash_is_refused() {
 }
 
 #[test]
-fn a_short_secret_or_a_mangled_hash_does_not_parse() {
-    let short = &SECRET[..31];
+fn a_mangled_hash_does_not_parse() {
     let mangled = &KEY_SHA256[..63];
-    for extra in [
-        ["--campaign-person-secret", short],
-        ["--campaign-key-sha256", mangled],
-    ] {
-        let argv = ["usernames-api", "--database-url", "postgres://u:p@h/db"]
-            .into_iter()
-            .chain(extra);
-        assert!(Config::try_parse_from(argv).is_err(), "{extra:?}");
-    }
+    let argv = [
+        "usernames-api",
+        "--database-url",
+        "postgres://u:p@h/db",
+        "--campaign-key-sha256",
+        mangled,
+    ];
+    assert!(Config::try_parse_from(argv).is_err());
+}
+
+/// A short secret parses, and is refused by a message that does not quote
+/// it: a parser's error would print it to the log.
+#[test]
+fn a_short_secret_is_refused_without_its_value() {
+    let short = &SECRET[..31];
+    let tokens = tokens();
+    let refused = config(&[
+        "--campaign-key-sha256",
+        KEY_SHA256,
+        "--campaign-person-secret",
+        short,
+        "--campaign-tokens",
+        &tokens,
+    ])
+    .campaign()
+    .expect_err("a 31-byte secret");
+    let message = format!("{refused:#}");
+    assert!(message.contains("at least 32 bytes"), "{message}");
+    assert!(!message.contains(short), "{message}");
 }
 
 #[tokio::test]
