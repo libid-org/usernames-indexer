@@ -8,7 +8,6 @@
 //! `DATABASE_URL`.
 
 use alloy::primitives::{
-    address,
     b256,
     Address,
     B256,
@@ -80,8 +79,9 @@ use usernames_core::{
         },
         AppState,
     },
+    chain::NATIVE_COIN,
     db::{
-        ListedAddress,
+        campaign::ListedToken,
         Store,
     },
     events::{
@@ -96,8 +96,11 @@ use usernames_fixtures::{
 };
 
 const CHAIN: i64 = 31701;
+/// A second chain, for what counts once across chains.
+const OTHER_CHAIN: i64 = 31703;
 
 static SUITE: Mutex<()> = Mutex::const_new(());
+static OTHER_SUITE: Mutex<()> = Mutex::const_new(());
 
 /// The key the suite calls with, and its SHA-256 as configured.
 const KEY: &str = "campaign-suite-key";
@@ -107,8 +110,6 @@ const SECRET: &str = "campaign-suite-person-secret-0123456789";
 
 const X: KnownPlatform = KnownPlatform::X;
 const GOOGLE: KnownPlatform = KnownPlatform::Google;
-/// The chain's own coin, as the escrow names it (EIP-7528).
-const NATIVE: Address = address!("EeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE");
 /// A token `CAMPAIGN_TOKENS` lists on the suite's chain, and one it does
 /// not: a payment in it counts nowhere.
 const LISTED: Address = Address::repeat_byte(0x3E);
@@ -122,6 +123,9 @@ const ALICE_X_ID: &str = "7700000001";
 const ALICE_HANDLE: &str = "campaign_alice";
 const ALICE_SUB: &str = "7700000002";
 const ALICE_EMAIL: &str = "campaign.alice@example.com";
+/// The X account one wallet binds on both chains.
+const ACROSS_X_ID: &str = "7700000021";
+const ACROSS_HANDLE: &str = "campaign_across";
 
 /// `HMAC-SHA256(SECRET, wallet)`, pinned.
 const ALICE_KEY: B256 =
@@ -231,17 +235,22 @@ impl Campaign {
         Self::over(pool)
     }
 
-    /// Over `pool`.
+    /// Over `pool`, counting the coin and the listed token from one unit.
     fn over(pool: PgPool) -> Self {
+        Self::listing(pool, &tokens(1))
+    }
+
+    /// Over `pool`, counting what `listed` names, as `CAMPAIGN_TOKENS` would.
+    fn listing(pool: PgPool, listed: &str) -> Self {
         let access = Access::new(
             vec![KEY_SHA256.parse().expect("a key hash")],
             SECRET.parse().expect("a person secret"),
         )
         .expect("one key");
-        let tokens = vec![ListedAddress {
-            chain_id: CHAIN,
-            address: LISTED,
-        }];
+        let tokens = listed
+            .split(',')
+            .map(|token| token.parse::<ListedToken>().expect("a listed token"))
+            .collect();
         let router = Service {
             api: AppState::new(Store::new(pool)),
             gateway: None,
@@ -314,10 +323,10 @@ async fn journey() -> Suite {
         false,
     ));
     suite.apply_tx(IN, tx).await;
-    suite.apply(IN + 1, forward(NATIVE, 5)).await;
+    suite.apply(IN + 1, forward(NATIVE_COIN, 5)).await;
     suite.apply(IN + 2, forward(LISTED, 9)).await;
     suite.apply(IN + 3, forward(UNLISTED, 11)).await;
-    suite.apply(AFTER, forward(NATIVE, 7)).await;
+    suite.apply(AFTER, forward(NATIVE_COIN, 7)).await;
     suite
 }
 
@@ -344,7 +353,7 @@ fn paid() -> PaymentFigures {
                 amount: "9".into(),
             },
             TokenFigures {
-                token: NATIVE,
+                token: NATIVE_COIN,
                 count: 1,
                 amount: "5".into(),
             },
@@ -514,6 +523,83 @@ async fn a_list_of_one_type_answers_a_row_per_identifier() {
             },
         ]
     );
+    suite.done();
+}
+
+/// The listed token's minimum, from the setting, reaches the read: the 9
+/// paid in it, under a minimum of 10, adds to its amount and to no count.
+#[tokio::test]
+async fn a_payment_under_its_listed_minimum_moves_the_amount_only() {
+    let suite = journey().await;
+    let campaign = Campaign::listing(suite.pool.clone(), &tokens(10));
+    let ask = Ask {
+        wallets: Some(vec![ALICE.to_string()]),
+        ..Ask::period()
+    };
+
+    let answer = campaign.ask(&ask).await.answer();
+
+    let [row] = answer.rows.try_into().expect("one row");
+    let activity = row.activity.expect("alice's activity");
+    let [chain] = activity.chains.try_into().expect("the suite's chain");
+    assert_eq!(
+        chain.received,
+        PaymentFigures {
+            tokens: vec![
+                TokenFigures {
+                    token: LISTED,
+                    count: 0,
+                    amount: "9".into(),
+                },
+                TokenFigures {
+                    token: NATIVE_COIN,
+                    count: 1,
+                    amount: "5".into(),
+                },
+            ],
+            counterparties: 1,
+        }
+    );
+    assert_eq!(activity.totals.received, 1);
+    suite.done();
+}
+
+/// One X account bound and published by one wallet on two chains is one
+/// link and one published name in the totals, and one on each chain.
+#[tokio::test]
+async fn one_identity_on_two_chains_totals_one_link() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let other = Suite::open(&OTHER_SUITE, OTHER_CHAIN).await;
+    let wallet = Address::left_padding_from(&[0x3A, 0x0C]);
+    for chain in [&suite, &other] {
+        let bind = NamesEvent::bind(wallet, X, ACROSS_X_ID, ACROSS_HANDLE, 1, true);
+        chain.apply_tx(IN, bind).await;
+    }
+    let campaign = Campaign::over(suite.pool.clone());
+    let ask = Ask {
+        wallets: Some(vec![wallet.to_string()]),
+        ..Ask::period()
+    };
+
+    let answer = campaign.ask(&ask).await.answer();
+
+    let [row] = answer.rows.try_into().expect("one row");
+    let activity = row.activity.expect("the wallet's activity");
+    let per_chain: Vec<(i64, i64, i64)> = activity
+        .chains
+        .iter()
+        .map(|chain| (chain.chain_id, chain.links, chain.published))
+        .collect();
+    assert_eq!(per_chain, [(CHAIN, 1, 1), (OTHER_CHAIN, 1, 1)]);
+    assert_eq!(
+        activity.totals,
+        Totals {
+            links: 1,
+            published: 1,
+            ..Totals::default()
+        }
+    );
+    other.done();
     suite.done();
 }
 
@@ -704,9 +790,10 @@ fn config(extra: &[&str]) -> Config {
     Config::try_parse_from(argv).expect("parse")
 }
 
-/// The suite's `CAMPAIGN_TOKENS` value.
-fn tokens() -> String {
-    format!("{CHAIN}:{LISTED}")
+/// The suite's `CAMPAIGN_TOKENS`: the chain's coin from one unit, and the
+/// listed token from `listed_minimum`.
+fn tokens(listed_minimum: u64) -> String {
+    format!("{CHAIN}:{NATIVE_COIN}:1,{CHAIN}:{LISTED}:{listed_minimum}")
 }
 
 #[test]
@@ -717,7 +804,7 @@ fn without_any_setting_the_route_is_absent() {
 
 #[test]
 fn all_three_settings_turn_the_route_on() {
-    let tokens = tokens();
+    let tokens = tokens(1);
     let campaign = config(&[
         "--campaign-key-sha256",
         KEY_SHA256,
@@ -735,10 +822,13 @@ fn all_three_settings_turn_the_route_on() {
 /// message naming each one missing.
 #[test]
 fn part_of_a_campaign_configuration_is_refused() {
-    let tokens = tokens();
+    let tokens = tokens(1);
     let settings = [
         ("CAMPAIGN_KEY_SHA256", ["--campaign-key-sha256", KEY_SHA256]),
-        ("CAMPAIGN_PERSON_SECRET", ["--campaign-person-secret", SECRET]),
+        (
+            "CAMPAIGN_PERSON_SECRET",
+            ["--campaign-person-secret", SECRET],
+        ),
         ("CAMPAIGN_TOKENS", ["--campaign-tokens", tokens.as_str()]),
     ];
     for set in 1..(1 << settings.len()) - 1 {
@@ -747,7 +837,9 @@ fn part_of_a_campaign_configuration_is_refused() {
             .filter(|&i| chosen(i))
             .flat_map(|i| settings[i].1)
             .collect();
-        let refused = config(&extra).campaign().expect_err("part of a configuration");
+        let refused = config(&extra)
+            .campaign()
+            .expect_err("part of a configuration");
         let message = refused.to_string();
         for (i, (name, _)) in settings.iter().enumerate() {
             assert_eq!(message.contains(name), !chosen(i), "{set:03b}: {message}");
@@ -758,7 +850,7 @@ fn part_of_a_campaign_configuration_is_refused() {
 #[test]
 fn a_third_key_hash_is_refused() {
     let keys = [KEY_SHA256; 3].join(",");
-    let tokens = tokens();
+    let tokens = tokens(1);
     let refused = config(&[
         "--campaign-key-sha256",
         &keys,
@@ -790,7 +882,7 @@ fn a_mangled_hash_does_not_parse() {
 #[test]
 fn a_short_secret_is_refused_without_its_value() {
     let short = &SECRET[..31];
-    let tokens = tokens();
+    let tokens = tokens(1);
     let refused = config(&[
         "--campaign-key-sha256",
         KEY_SHA256,
