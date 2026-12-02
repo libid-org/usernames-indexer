@@ -100,6 +100,18 @@ pub enum ErrorCode {
     InvalidPath,
     /// A query string that does not parse.
     InvalidQuery,
+    /// No key, or a key the campaign route does not answer.
+    Unauthorized,
+    /// The key spent its budget; `Retry-After` says when it may call again.
+    RateLimited,
+    /// A body larger than the route reads.
+    BodyTooLarge,
+    /// A body that is not the route's request.
+    InvalidBody,
+    /// More identifiers than one request may carry.
+    TooManyIdentifiers,
+    /// A period whose start is not before its end.
+    InvalidPeriod,
     /// A failure of the service, whatever the request.
     Internal,
 }

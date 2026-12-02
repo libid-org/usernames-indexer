@@ -6,6 +6,7 @@ use std::fmt;
 use axum::{
     extract::{
         rejection::{
+            BytesRejection,
             PathRejection,
             QueryRejection,
         },
@@ -74,6 +75,68 @@ impl ApiError {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             code: ErrorCode::Internal,
             message: "internal error".into(),
+            source: None,
+        }
+    }
+
+    /// A request without a key the route answers. No detail: which half
+    /// failed is nothing a caller without the key should learn.
+    pub(crate) fn unauthorized() -> Self {
+        Self::refusal(
+            StatusCode::UNAUTHORIZED,
+            ErrorCode::Unauthorized,
+            "unauthorized",
+        )
+    }
+
+    /// A key past its budget. The route adds when it may call again.
+    pub(crate) fn rate_limited() -> Self {
+        Self::refusal(
+            StatusCode::TOO_MANY_REQUESTS,
+            ErrorCode::RateLimited,
+            "this key's request budget is spent; retry after the Retry-After seconds",
+        )
+    }
+
+    /// A body the route could not read: over its size, or cut off.
+    pub(crate) fn body_unreadable(rejection: BytesRejection) -> Self {
+        match rejection.status() {
+            StatusCode::PAYLOAD_TOO_LARGE => Self::refusal(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                ErrorCode::BodyTooLarge,
+                "the body is larger than the route reads",
+            ),
+            _ => Self::campaign_body(),
+        }
+    }
+
+    /// A body that is not a campaign request. Fixed text: a parser's message
+    /// can quote the value it refused.
+    pub(crate) fn campaign_body() -> Self {
+        Self::bad_request(
+            ErrorCode::InvalidBody,
+            "the body is not a campaign request: one identifier list, `from` and `to`",
+        )
+    }
+
+    /// More identifiers than one request may carry.
+    pub(crate) fn too_many_identifiers() -> Self {
+        Self::bad_request(
+            ErrorCode::TooManyIdentifiers,
+            "a request carries at most 1000 identifiers",
+        )
+    }
+
+    /// A period that holds no time.
+    pub(crate) fn empty_period() -> Self {
+        Self::bad_request(ErrorCode::InvalidPeriod, "`from` must be before `to`")
+    }
+
+    fn refusal(status: StatusCode, code: ErrorCode, message: &str) -> Self {
+        Self {
+            status,
+            code,
+            message: message.into(),
             source: None,
         }
     }
