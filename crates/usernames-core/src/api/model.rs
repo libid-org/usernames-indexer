@@ -112,6 +112,9 @@ pub enum ErrorCode {
     TooManyIdentifiers,
     /// A period whose start is not before its end.
     InvalidPeriod,
+    /// Every batch the campaign route answers at once is taken; retry
+    /// shortly.
+    Busy,
     /// A failure of the service, whatever the request.
     Internal,
 }

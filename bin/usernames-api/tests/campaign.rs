@@ -70,6 +70,7 @@ use usernames_core::{
             RowActivity,
             TokenFigures,
             Totals,
+            BATCHES,
             MAX_BODY_BYTES,
             ROUTE,
         },
@@ -92,6 +93,7 @@ use usernames_core::{
 };
 use usernames_fixtures::{
     Events,
+    Sessions,
     Suite,
 };
 
@@ -222,6 +224,7 @@ impl Served {
 }
 
 /// The binary's whole router, campaign route on.
+#[derive(Clone)]
 struct Campaign {
     router: Router,
 }
@@ -235,26 +238,18 @@ impl Campaign {
         Self::over(pool)
     }
 
-    /// Over `pool`, counting the coin and the listed token from one unit.
+    /// Over `pool`, counting the coin and the listed token from one unit,
+    /// with the binary's batch slots.
     fn over(pool: PgPool) -> Self {
-        Self::listing(pool, &tokens(1))
+        Self::serving(pool, settings(1, BATCHES))
     }
 
-    /// Over `pool`, counting what `listed` names, as `CAMPAIGN_TOKENS` would.
-    fn listing(pool: PgPool, listed: &str) -> Self {
-        let access = Access::new(
-            vec![KEY_SHA256.parse().expect("a key hash")],
-            SECRET.parse().expect("a person secret"),
-        )
-        .expect("one key");
-        let tokens = listed
-            .split(',')
-            .map(|token| token.parse::<ListedToken>().expect("a listed token"))
-            .collect();
+    /// Over `pool`, serving `campaign`.
+    fn serving(pool: PgPool, campaign: campaign::Config) -> Self {
         let router = Service {
             api: AppState::new(Store::new(pool)),
             gateway: None,
-            campaign: Some(campaign::Config { access, tokens }),
+            campaign: Some(campaign),
         }
         .router();
         Self { router }
@@ -531,7 +526,7 @@ async fn a_list_of_one_type_answers_a_row_per_identifier() {
 #[tokio::test]
 async fn a_payment_under_its_listed_minimum_moves_the_amount_only() {
     let suite = journey().await;
-    let campaign = Campaign::listing(suite.pool.clone(), &tokens(10));
+    let campaign = Campaign::serving(suite.pool.clone(), settings(10, BATCHES));
     let ask = Ask {
         wallets: Some(vec![ALICE.to_string()]),
         ..Ask::period()
@@ -600,6 +595,55 @@ async fn one_identity_on_two_chains_totals_one_link() {
         }
     );
     other.done();
+    suite.done();
+}
+
+/// With one batch slot, a second batch while the first reads is answered
+/// 503, and `/v1` still reads through the same pool.
+#[tokio::test]
+async fn a_batch_past_the_slots_is_refused_while_v1_reads() {
+    let suite = journey().await;
+    // The route reads on sessions of its own name, so the wait below is the
+    // first batch's wait and no other session's.
+    const ROUTE_SESSIONS: &str = "campaign route under test";
+    const HOLDER: &str = "holding the address events";
+    let campaign =
+        Campaign::serving(suite.pool.named(ROUTE_SESSIONS).await, settings(1, 1));
+    let holding = suite.pool.named(HOLDER).await;
+    let mut hold = holding.begin().await.expect("a transaction");
+    sqlx::query(include_str!("sql/lock_address_events.sql"))
+        .execute(&mut *hold)
+        .await
+        .expect("the address events are held");
+    let by_wallet = Ask {
+        wallets: Some(vec![ALICE.to_string()]),
+        ..Ask::period()
+    };
+    let first = tokio::spawn({
+        let (campaign, ask) = (campaign.clone(), by_wallet.clone_lists());
+        async move { campaign.ask(&ask).await }
+    });
+    suite.pool.waits_on(ROUTE_SESSIONS, HOLDER).await;
+
+    let (status, refused) =
+        time::timeout(Duration::from_secs(5), campaign.ask(&by_wallet))
+            .await
+            .expect("refused without waiting on the held table")
+            .refusal();
+    let status_read = campaign
+        .send(
+            Request::get("/v1/status")
+                .body(Body::empty())
+                .expect("a request"),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(refused.error.code, ErrorCode::Busy);
+    assert_eq!(status_read.status, StatusCode::OK);
+    hold.rollback().await.expect("the hold ends");
+    let answer = first.await.expect("the first batch").answer();
+    assert_eq!(answer.rows.len(), 1);
     suite.done();
 }
 
@@ -788,6 +832,25 @@ fn config(extra: &[&str]) -> Config {
     ];
     argv.extend_from_slice(extra);
     Config::try_parse_from(argv).expect("parse")
+}
+
+/// The suite's key and secret, its `CAMPAIGN_TOKENS` with the listed
+/// token from `listed_minimum`, and `batches` slots.
+fn settings(listed_minimum: u64, batches: usize) -> campaign::Config {
+    let access = Access::new(
+        vec![KEY_SHA256.parse().expect("a key hash")],
+        SECRET.parse().expect("a person secret"),
+    )
+    .expect("one key");
+    let tokens = tokens(listed_minimum)
+        .split(',')
+        .map(|token| token.parse::<ListedToken>().expect("a listed token"))
+        .collect();
+    campaign::Config {
+        access,
+        tokens,
+        batches,
+    }
 }
 
 /// The suite's `CAMPAIGN_TOKENS`: the chain's coin from one unit, and the
