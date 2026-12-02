@@ -6,7 +6,8 @@
 --   the round below.
 -- 0xcb..cb holds 'campaign round' and claimed its round 0, which 3000
 --   wallets deposited dust into, in the coin, and 500 of them refunded;
---   the node also holds 2000 tokens anyone could deposit.
+--   the claim settled 5000 referral shares the round held; the node also
+--   holds 2000 tokens anyone could deposit.
 -- A read over one entry then has a long history, a claim deep in deposits
 -- and refunds, and a node deep in referrals to seek through.
 INSERT INTO names.events
@@ -77,4 +78,13 @@ SELECT 1, 150000 + i, 3, 150000 + i, sha256('campaign referrer'::bytea),
        decode(repeat('01', 32), 'hex'), sha256(('campaign bound' || i)::bytea),
        10000, 3000, 'paid', 'forwarded', decode(repeat('ee', 20), 'hex'), NULL
 FROM generate_series(1, 10000) i;
+-- The shares the round held, which the claim settled.
+INSERT INTO names.referrals
+    (chain_id, block_number, log_index, block_time, referrer_node, binder,
+     platform_id, handle_node, fee, share, outcome, delivery, token, round)
+SELECT 1, 130000 + i, 3, 130000 + i, sha256('campaign round'::bytea),
+       substring(sha256(('campaign held binder' || i)::bytea) FROM 1 FOR 20),
+       decode(repeat('01', 32), 'hex'), sha256(('campaign held bound' || i)::bytea),
+       10000, 3000, 'paid', 'claimed', decode(repeat('ee', 20), 'hex'), 0
+FROM generate_series(1, 5000) i;
 ANALYZE names.events, names.address_events, names.referrals;

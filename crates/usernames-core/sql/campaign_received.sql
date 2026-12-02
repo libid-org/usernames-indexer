@@ -4,9 +4,11 @@
 -- what each sender still had booked in the claimed round (deposits less
 -- refunds), from that sender. A payment from a wallet of the same entry is
 -- the person paying itself, and a referral splitter's deposits and forwards
--- are paid referrals: neither counts. Only the chain's coin ($7) and the
--- named tokens ($5, $6 pairwise) count. A row with no token counts the
--- distinct wallets paying on that chain.
+-- are paid referrals: neither counts. Only the listed tokens count ($5, $6
+-- pairwise, the chain's coin among them); a payment under its token's
+-- minimum ($7) adds to the amount but not to the count or the
+-- counterparties. A row with no token counts the distinct wallets paying on
+-- that chain.
 --
 -- Each wallet seeks its own history in the period; a claim reads its round's
 -- deposits by the round's key, and the refunds by the node's history between
@@ -15,9 +17,9 @@ WITH e AS MATERIALIZED (
     SELECT DISTINCT entry, wallet
     FROM unnest($1::int[], $2::bytea[]) AS e (entry, wallet)
 ), k AS MATERIALIZED (
-    SELECT chain_id, $7::bytea AS token FROM names.chains
-    UNION
-    SELECT chain_id, token FROM unnest($5::bigint[], $6::bytea[]) AS k (chain_id, token)
+    SELECT chain_id, token, max(minimum::numeric) AS minimum
+    FROM unnest($5::bigint[], $6::bytea[], $7::text[]) AS k (chain_id, token, minimum)
+    GROUP BY chain_id, token
 ), splitters AS MATERIALIZED (
     SELECT referral_splitter AS wallet
     FROM names.chains
@@ -39,15 +41,15 @@ WITH e AS MATERIALIZED (
     WHERE (x.kind = 'forwarded' AND x.holder = e.wallet)
        OR (x.kind = 'claimed' AND x.claimer = e.wallet)
 ), listed AS (
-    SELECT p.*
+    SELECT p.*, k.minimum
     FROM paid p
-    WHERE (p.chain_id, p.token) IN (SELECT chain_id, token FROM k)
+    JOIN k ON k.chain_id = p.chain_id AND k.token = p.token
 ), moves AS (
-    SELECT p.entry, p.chain_id, p.token, p.amount, p.sender AS counterparty
+    SELECT p.entry, p.chain_id, p.token, p.minimum, p.amount, p.sender AS counterparty
     FROM listed p
     WHERE p.kind = 'forwarded'
     UNION ALL
-    SELECT p.entry, p.chain_id, p.token, n.net, n.sender
+    SELECT p.entry, p.chain_id, p.token, p.minimum, n.net, n.sender
     FROM listed p
     CROSS JOIN LATERAL (
         SELECT f.block_time
@@ -80,8 +82,10 @@ WITH e AS MATERIALIZED (
         GROUP BY s.sender) n
     WHERE p.kind = 'claimed'
 )
-SELECT m.entry, m.chain_id, m.token, count(*) AS count, sum(m.amount)::text AS amount,
-       count(DISTINCT m.counterparty) AS counterparties
+SELECT m.entry, m.chain_id, m.token,
+       count(*) FILTER (WHERE m.amount >= m.minimum) AS count,
+       sum(m.amount)::text AS amount,
+       count(DISTINCT m.counterparty) FILTER (WHERE m.amount >= m.minimum) AS counterparties
 FROM moves m
 WHERE m.amount > 0
   AND m.counterparty NOT IN (SELECT wallet FROM splitters)

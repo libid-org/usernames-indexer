@@ -50,14 +50,22 @@ impl CampaignPlans for PgConnection {
             text: reach,
         });
         // The long history, the claimer of the deep round, and a wallet the
-        // volume holds nothing for, each its own entry; one token on chain 1
-        // beside the coin; a period over all of plan_campaign.sql's blocks.
+        // volume holds nothing for, each its own entry; the coin and one
+        // token listed on chain 1, each with a minimum; a period over all of
+        // plan_campaign.sql's blocks.
         let wallets = [0xCA, 0xCB, 2].map(|byte| Address::repeat_byte(byte).to_vec());
         let entries = [0, 1, 2];
-        let (chains, tokens) = ListedAddress::columns(&[ListedAddress {
-            chain_id: 1,
-            address: Address::repeat_byte(0xE5),
-        }]);
+        let (chains, tokens) = ListedAddress::columns(&[
+            ListedAddress {
+                chain_id: 1,
+                address: NATIVE_COIN,
+            },
+            ListedAddress {
+                chain_id: 1,
+                address: Address::repeat_byte(0xE5),
+            },
+        ]);
+        let minimums = ["10", "10"];
         let history: &[&str] = &[
             "address_events_history_idx:address,block_time",
             "events_pkey",
@@ -90,6 +98,7 @@ impl CampaignPlans for PgConnection {
                     "events_pkey",
                     "referrals_referrer_idx:referrer_node,block_time",
                     "events_binds_idx:handle_node,chain_id",
+                    "events_first_deposit_idx:handle_node,chain_id,token,round",
                 ][..],
             ),
             ("campaign acts", sql::CAMPAIGN_ACTS, history),
@@ -101,7 +110,7 @@ impl CampaignPlans for PgConnection {
                 .bind(200_000_i64)
                 .bind(&chains)
                 .bind(&tokens)
-                .bind(NATIVE_COIN.to_vec())
+                .bind(minimums)
                 .fetch_all(&mut *self)
                 .await
                 .unwrap_or_else(|e| panic!("{name}: {e}"))

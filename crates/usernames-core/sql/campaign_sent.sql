@@ -4,8 +4,10 @@
 -- wallet still had booked in that round (its deposits less its refunds), to
 -- the claimer. A payment to a wallet of the same entry is the person paying
 -- itself, and a referral splitter's sends are paid referrals: neither counts.
--- Only the chain's coin ($7) and the named tokens ($5, $6 pairwise) count,
--- since anybody can send a token they wrote. A row with no token counts the
+-- Only the listed tokens count ($5, $6 pairwise, the chain's coin among
+-- them), since anybody can send a token they wrote; a payment under its
+-- token's minimum ($7) adds to the amount but not to the count or the
+-- counterparties, since dust costs only gas. A row with no token counts the
 -- distinct wallets paid on that chain.
 --
 -- Each wallet seeks its own history in the period; a claim seeks the
@@ -15,15 +17,15 @@ WITH e AS MATERIALIZED (
     SELECT DISTINCT entry, wallet
     FROM unnest($1::int[], $2::bytea[]) AS e (entry, wallet)
 ), k AS MATERIALIZED (
-    SELECT chain_id, $7::bytea AS token FROM names.chains
-    UNION
-    SELECT chain_id, token FROM unnest($5::bigint[], $6::bytea[]) AS k (chain_id, token)
+    SELECT chain_id, token, max(minimum::numeric) AS minimum
+    FROM unnest($5::bigint[], $6::bytea[], $7::text[]) AS k (chain_id, token, minimum)
+    GROUP BY chain_id, token
 ), splitters AS MATERIALIZED (
     SELECT referral_splitter AS wallet
     FROM names.chains
     WHERE referral_splitter IS NOT NULL
 ), moves AS (
-    SELECT e.entry, x.chain_id, x.token,
+    SELECT e.entry, x.chain_id, x.token, k.minimum,
            CASE WHEN x.kind = 'forwarded' THEN x.amount ELSE c.net END AS amount,
            CASE WHEN x.kind = 'forwarded' THEN x.holder ELSE x.claimer END AS counterparty
     FROM e
@@ -68,11 +70,13 @@ WITH e AS MATERIALIZED (
               AND r.chain_id = x.chain_id AND r.token = x.token AND r.round = x.round
         ) s
         WHERE x.kind = 'claimed') c ON true
-    WHERE (x.chain_id, x.token) IN (SELECT chain_id, token FROM k)
-      AND e.wallet NOT IN (SELECT wallet FROM splitters)
+    JOIN k ON k.chain_id = x.chain_id AND k.token = x.token
+    WHERE e.wallet NOT IN (SELECT wallet FROM splitters)
 )
-SELECT m.entry, m.chain_id, m.token, count(*) AS count, sum(m.amount)::text AS amount,
-       count(DISTINCT m.counterparty) AS counterparties
+SELECT m.entry, m.chain_id, m.token,
+       count(*) FILTER (WHERE m.amount >= m.minimum) AS count,
+       sum(m.amount)::text AS amount,
+       count(DISTINCT m.counterparty) FILTER (WHERE m.amount >= m.minimum) AS counterparties
 FROM moves m
 WHERE m.amount > 0
   AND NOT EXISTS (
