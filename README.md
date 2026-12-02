@@ -216,14 +216,16 @@ string that does not parse at all, `invalid_path` and `invalid_query`;
 `POST /campaign/v1/activity` answers, for a batch of up to 1,000 identifiers,
 what the wallets they reach did on handles.link in a period, and an opaque
 key per wallet, so a campaign partner can count one person once across rows
-without learning the wallet. It is mounted only when both settings below are
-set; unset, the route is absent. It sits outside the CORS layer: its caller
+without learning the wallet. It is mounted only when the three settings below
+are set; with none, the route is absent, and with part of them the service
+refuses to start. It sits outside the CORS layer: its caller
 is a server holding a key, never a browser.
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `CAMPAIGN_KEY_SHA256` | unset | The SHA-256 of each API key the route answers, 64 hex digits; one, or two comma-separated while a key is replaced. The key itself never reaches the service |
 | `CAMPAIGN_PERSON_SECRET` | unset | The HMAC-SHA256 secret person keys are made with, at least 32 bytes. A new secret gives every wallet a new person key, so a new campaign with a new secret is unlinkable to the last |
+| `CAMPAIGN_TOKENS` | unset | The coins and tokens the route counts, comma-separated `<chain id>:<address>:<minimum>`, a chain's coin named by `0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE` and the minimum in the token's smallest unit. Fix it for a campaign: changing it changes every period's figures |
 
 **Request.** `Authorization: Bearer <key>` and a JSON body with exactly one
 identifier list and the period `[from, to)` in RFC 3339:
@@ -258,8 +260,10 @@ its identifiers is well formed and reaches a wallet.
 `person_keys`, the sorted `HMAC-SHA256(CAMPAIGN_PERSON_SECRET, wallet)` of
 each wallet the row reaches; `activity`, what those wallets did together in
 the period, or `null`. Two rows sharing a person key reach the same wallet.
-`chains` gives every indexed chain's `last_indexed_block`: events after it
-are not in the answer yet. Two rows of the fixture in
+`chains` gives every indexed chain's `last_indexed_block`, events after which
+are not in the answer yet, and `lag_blocks`, how far that trails the chain's
+confirmed head: an answer covers a period on a chain once
+`indexer_reported_at` is after `to` and `lag_blocks` is small. Two rows of the fixture in
 `bin/usernames-api/tests/campaign.rs`, one asked by an email and an X id, one
 by a wallet nobody used:
 
@@ -270,13 +274,14 @@ by a wallet nobody used:
       "asked": { "x_id": "7700000001", "email": "campaign.alice@example.com" },
       "person_keys": ["0xb5add11dc30081e7095c8478e49708183d52378d08bc9c9111e188848eb01266"],
       "activity": {
-        "totals": { "sent": 0, "received": 1, "links": 2, "referrals": 0, "published": 1 },
+        "totals": { "sent": 0, "received": 2, "links": 2, "referrals": 0, "published": 1 },
         "chains": [
           {
             "chain_id": 31701,
             "sent": { "tokens": [], "counterparties": 0 },
             "received": {
               "tokens": [
+                { "token": "0x3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e", "count": 1, "amount": "9" },
                 { "token": "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "count": 1, "amount": "5" }
               ],
               "counterparties": 1
@@ -297,7 +302,7 @@ by a wallet nobody used:
     }
   ],
   "chains": [
-    { "chain_id": 31701, "last_indexed_block": 200000, "indexer_reported_at": 1796249779 }
+    { "chain_id": 31701, "last_indexed_block": 200000, "lag_blocks": 0, "indexer_reported_at": 1796250553 }
   ]
 }
 ```
@@ -319,9 +324,12 @@ token only; `totals` adds counts across chains and tokens.
 
 A payment between two wallets of one row is the person paying itself and
 does not count; neither do a referral splitter's deposits and forwards, which
-are `referrals`. Only each chain's own coin and the tokens `/v1/stats` prices
-count, since anybody can send a token they wrote; while the price source is
-unreachable that is the coin alone.
+are `referrals`. Only the pairs `CAMPAIGN_TOKENS` lists count, since anybody
+can send a token they wrote; each is named by its address, `0xeeee…eeee`
+(EIP-7528) for a coin. A payment below its token's minimum adds to `amount`
+but not to `count` or `counterparties`, so dust sent to many wallets reads
+as no activity. No price enters the answer, so a period's figures depend on
+the chain alone.
 
 **Refusals**, in the API's error envelope, each in fixed words that never
 quote the body: `unauthorized` (401) for a missing or unknown key;

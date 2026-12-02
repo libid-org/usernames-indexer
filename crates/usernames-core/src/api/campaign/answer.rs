@@ -137,6 +137,10 @@ pub struct Indexed {
     pub chain_id: i64,
     /// The last block whose events the answer holds.
     pub last_indexed_block: Option<u64>,
+    /// Blocks the index trails the chain's confirmed head; with
+    /// `indexer_reported_at` after a period's end, a small lag says the
+    /// answer covers that period on this chain.
+    pub lag_blocks: Option<u64>,
     /// Unix seconds at which the chain's indexer last reported.
     pub indexer_reported_at: Option<u64>,
 }
@@ -147,6 +151,7 @@ impl From<ChainStatusRow> for Indexed {
         Self {
             chain_id: status.chain_id,
             last_indexed_block: status.last_indexed_block,
+            lag_blocks: status.lag_blocks,
             indexer_reported_at: status.indexer_reported_at,
         }
     }

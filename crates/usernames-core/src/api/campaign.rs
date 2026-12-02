@@ -73,29 +73,45 @@ use super::{
 };
 use crate::db::{
     campaign::Identifier,
-    NamedTokens,
+    ListedAddress,
 };
 
 /// The route's path; its version moves when a definition does.
 pub const ROUTE: &str = "/campaign/v1/activity";
 
-/// The read API's state and who may call.
+/// A deployment's campaign: who may call, and the tokens whose payments
+/// count beside each chain's coin.
+#[derive(Debug)]
+pub struct Config {
+    /// The keys, their budgets and the person secret.
+    pub access: Access,
+    /// The tokens counted, fixed for a campaign so a closed period always
+    /// answers the same figures.
+    pub tokens: Vec<ListedAddress>,
+}
+
+/// The read API's state, who may call, and the tokens counted.
 #[derive(Clone)]
 struct CampaignState {
     api: AppState,
     access: Arc<Access>,
+    tokens: Arc<[ListedAddress]>,
 }
 
 impl AppState {
-    /// The campaign route alone, for `access`: not merged into `/v1`, so
-    /// the binary mounts it outside the layers every `/v1` route gets.
-    pub fn campaign_router(self, access: Access) -> Router {
+    /// The campaign route alone: not merged into `/v1`, so the binary
+    /// mounts it outside the layers every `/v1` route gets.
+    pub fn campaign_router(self, Config { access, tokens }: Config) -> Router {
         let access = Arc::new(access);
         Router::new()
             .route(ROUTE, post(activity))
             .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
             .route_layer(middleware::from_fn_with_state(access.clone(), admit))
-            .with_state(CampaignState { api: self, access })
+            .with_state(CampaignState {
+                api: self,
+                access,
+                tokens: tokens.into(),
+            })
     }
 }
 
@@ -157,11 +173,10 @@ impl CampaignState {
         let asked: Vec<Vec<Identifier>> =
             entries.iter().map(Entry::identifiers).collect();
         let wallets = self.reach(&asked).await?;
-        let quotes = self.api.quotes().await;
         let activity = self
             .api
             .store
-            .activity(&wallets, period, &quotes.named())
+            .activity(&wallets, period, &self.tokens)
             .await?;
         // Read after the activity, so no chain's answer holds an event past
         // the block it reports.

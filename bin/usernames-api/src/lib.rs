@@ -172,8 +172,8 @@ pub struct Config {
 
     /// The SHA-256 of each API key the campaign route answers, as 64 hex
     /// digits, comma-separated: the key in use and, while rotating, the
-    /// next. With `CAMPAIGN_PERSON_SECRET` it turns the route on; unset,
-    /// the route is not mounted.
+    /// next. With `CAMPAIGN_PERSON_SECRET` and `CAMPAIGN_TOKENS` it turns
+    /// the route on; unset, the route is not mounted.
     #[arg(long, env = "CAMPAIGN_KEY_SHA256", value_delimiter = ',')]
     pub campaign_key_sha256: Vec<KeyHash>,
 
@@ -182,6 +182,12 @@ pub struct Config {
     /// no earlier campaign's.
     #[arg(long, env = "CAMPAIGN_PERSON_SECRET", hide_env_values = true)]
     pub campaign_person_secret: Option<PersonSecret>,
+
+    /// The tokens whose payments the campaign route counts beside each
+    /// chain's own coin, comma-separated `<chain id>:<address>` pairs.
+    /// Fixed for a campaign: changing it changes every period's figures.
+    #[arg(long, env = "CAMPAIGN_TOKENS", value_delimiter = ',')]
+    pub campaign_tokens: Vec<ListedAddress>,
 }
 
 /// The API serving as a task, and the token that stops it.
@@ -227,8 +233,8 @@ pub struct Service {
     pub api: api::AppState,
     /// The gateway's configuration, when this deployment runs one.
     pub gateway: Option<ens::Config>,
-    /// Who may call the campaign route, when this deployment serves it.
-    pub campaign: Option<Access>,
+    /// The campaign route's keys and tokens, when this deployment serves it.
+    pub campaign: Option<campaign::Config>,
 }
 
 impl Service {
@@ -238,7 +244,7 @@ impl Service {
     pub fn router(self) -> Router {
         let campaign = self
             .campaign
-            .map(|access| self.api.clone().campaign_router(access));
+            .map(|campaign| self.api.clone().campaign_router(campaign));
         let mut app = self.api.router();
         if let Some(gateway) = self.gateway {
             app = app.nest(ens::ROUTE_PREFIX, ens::GatewayState::new(gateway).router());
@@ -306,9 +312,12 @@ impl Config {
         }
         let campaign = self.campaign()?;
         match &campaign {
-            Some(access) => {
-                tracing::info!(?access, route = campaign::ROUTE, "campaign route on")
-            }
+            Some(campaign) => tracing::info!(
+                access = ?campaign.access,
+                tokens = campaign.tokens.len(),
+                route = campaign::ROUTE,
+                "campaign route on"
+            ),
             None => tracing::info!("campaign not configured; its route is absent"),
         }
         let app = Service {
@@ -346,29 +355,30 @@ impl Config {
         Ok(Some((source, resolver)))
     }
 
-    /// Who may call the campaign route, or `None` when this deployment
-    /// serves none. Half a configuration is refused, so a deployment that
-    /// meant to turn the route on does not start without it.
-    pub fn campaign(&self) -> anyhow::Result<Option<Access>> {
-        match (
-            &self.campaign_person_secret,
-            self.campaign_key_sha256.is_empty(),
-        ) {
-            (None, true) => Ok(None),
-            (Some(secret), false) => Ok(Some(Access::new(
-                self.campaign_key_sha256.clone(),
-                secret.clone(),
-            )?)),
-            (None, false) => {
-                anyhow::bail!(
-                    "CAMPAIGN_KEY_SHA256 is set but CAMPAIGN_PERSON_SECRET is not"
-                )
-            }
-            (Some(_), true) => {
-                anyhow::bail!(
-                    "CAMPAIGN_PERSON_SECRET is set but CAMPAIGN_KEY_SHA256 is not"
-                )
-            }
+    /// The campaign route's keys and tokens, or `None` when this deployment
+    /// serves none. The route needs all three settings; part of them is
+    /// refused, so a deployment that meant to turn the route on does not
+    /// start without it.
+    pub fn campaign(&self) -> anyhow::Result<Option<campaign::Config>> {
+        let settings = [
+            ("CAMPAIGN_KEY_SHA256", !self.campaign_key_sha256.is_empty()),
+            ("CAMPAIGN_PERSON_SECRET", self.campaign_person_secret.is_some()),
+            ("CAMPAIGN_TOKENS", !self.campaign_tokens.is_empty()),
+        ];
+        let missing: Vec<&str> = settings
+            .iter()
+            .filter_map(|&(name, set)| (!set).then_some(name))
+            .collect();
+        match (&self.campaign_person_secret, missing.len()) {
+            (_, n) if n == settings.len() => Ok(None),
+            (Some(secret), 0) => Ok(Some(campaign::Config {
+                access: Access::new(self.campaign_key_sha256.clone(), secret.clone())?,
+                tokens: self.campaign_tokens.clone(),
+            })),
+            _ => anyhow::bail!(
+                "the campaign route needs all three of its settings; {} is not set",
+                missing.join(" and ")
+            ),
         }
     }
 
