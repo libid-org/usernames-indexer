@@ -2,6 +2,7 @@
 //! production-shaped volume.
 
 mod awaiting;
+mod campaign;
 mod escrow;
 mod history;
 mod links;
@@ -33,6 +34,7 @@ use usernames_core::db::{
 
 use crate::{
     awaiting::AwaitingPlans,
+    campaign::CampaignPlans,
     escrow::EscrowPlans,
     history::HistoryPlans,
     links::ReferralLinkPlans,
@@ -47,6 +49,8 @@ use crate::{
 const VOLUME: &str = include_str!("../sql/plan_volume.sql");
 /// The same tables, cleared of what earlier loads left behind.
 const VACUUM: &str = include_str!("../sql/plan_vacuum.sql");
+/// The campaign read's heavy keys, beside the volume.
+const CAMPAIGN: &str = include_str!("../sql/plan_campaign.sql");
 
 /// One statement's plan, and the indexes it must seek: `a|b` where either
 /// seeks exactly, `None` where only the row count decides between them.
@@ -409,6 +413,10 @@ async fn every_read_over_the_big_tables_seeks_its_index() {
         .execute(&mut *conn)
         .await
         .expect("the volume loads");
+    sqlx::raw_sql(CAMPAIGN)
+        .execute(&mut *conn)
+        .await
+        .expect("the campaign's keys load");
 
     let mut all = conn.store_plans().await;
     all.extend(conn.history_plans().await);
@@ -419,6 +427,7 @@ async fn every_read_over_the_big_tables_seeks_its_index() {
     all.extend(conn.awaiting_plans().await);
     all.extend(conn.referral_link_plans().await);
     all.extend(conn.totals_plans().await);
+    all.extend(conn.campaign_plans().await);
     for plan in all {
         plan.check();
     }
