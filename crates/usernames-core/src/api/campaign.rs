@@ -12,7 +12,10 @@ mod access;
 mod answer;
 mod request;
 
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    time::Duration,
+};
 
 use alloy::primitives::Address;
 use axum::{
@@ -35,6 +38,10 @@ use axum::{
     routing::post,
     Json,
     Router,
+};
+use tokio::{
+    sync::Semaphore,
+    time,
 };
 
 use self::{
@@ -87,20 +94,39 @@ pub struct Config {
     /// The coins and tokens counted, each with its minimum, fixed for a
     /// campaign so a closed period always answers the same figures.
     pub tokens: Vec<ListedToken>,
+    /// Batches answered at once; the binary serves [`BATCHES`].
+    pub batches: usize,
 }
 
-/// The read API's state, who may call, and the tokens counted.
+/// Batches one replica answers at once: well under the API pool's default
+/// of ten connections, so `/v1` and the ENS gateway keep theirs while a
+/// partner polls.
+pub const BATCHES: usize = 2;
+
+/// How long a batch waits for a slot before it is answered 503.
+const BATCH_WAIT: Duration = Duration::from_secs(1);
+
+/// The read API's state, who may call, the tokens counted, and the batch
+/// slots.
 #[derive(Clone)]
 struct CampaignState {
     api: AppState,
     access: Arc<Access>,
     tokens: Arc<[ListedToken]>,
+    batches: Arc<Semaphore>,
 }
 
 impl AppState {
     /// The campaign route alone: not merged into `/v1`, so the binary
     /// mounts it outside the layers every `/v1` route gets.
-    pub fn campaign_router(self, Config { access, tokens }: Config) -> Router {
+    pub fn campaign_router(
+        self,
+        Config {
+            access,
+            tokens,
+            batches,
+        }: Config,
+    ) -> Router {
         let access = Arc::new(access);
         Router::new()
             .route(ROUTE, post(activity))
@@ -110,6 +136,7 @@ impl AppState {
                 api: self,
                 access,
                 tokens: tokens.into(),
+                batches: Arc::new(Semaphore::new(batches)),
             })
     }
 }
@@ -167,6 +194,12 @@ impl CampaignState {
             Refused::TooMany => ApiError::too_many_identifiers(),
             Refused::EmptyPeriod => ApiError::empty_period(),
         })?;
+        // Every read runs inside one of the batch slots, so a burst of
+        // batches never takes the pool `/v1` and the ENS gateway read through.
+        let Ok(Ok(batch)) = time::timeout(BATCH_WAIT, self.batches.acquire()).await
+        else {
+            return Err(ApiError::campaign_busy());
+        };
         self.api.synced(None).await?;
 
         let asked: Vec<Vec<Identifier>> =
@@ -180,6 +213,7 @@ impl CampaignState {
         // Read after the activity, so no chain's answer holds an event past
         // the block it reports.
         let chains = self.api.store.chain_statuses().await?;
+        drop(batch);
         let rows = entries
             .into_iter()
             .zip(wallets)
