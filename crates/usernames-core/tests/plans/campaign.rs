@@ -70,7 +70,9 @@ impl CampaignPlans for PgConnection {
             "address_events_history_idx:address,block_time",
             "events_pkey",
         ];
-        for (name, statement, seeks) in [
+        // Only `sent` limits its first-deposit seeks to the round's first:
+        // `received` reads each round's deposits by that index on purpose.
+        for (name, statement, seeks, first_only) in [
             (
                 "campaign sent",
                 sql::CAMPAIGN_SENT,
@@ -79,6 +81,7 @@ impl CampaignPlans for PgConnection {
                     "events_pkey",
                     "events_first_deposit_idx:handle_node,chain_id,token,round",
                 ][..],
+                true,
             ),
             (
                 "campaign received",
@@ -89,6 +92,7 @@ impl CampaignPlans for PgConnection {
                     "events_first_deposit_idx:handle_node,chain_id,token,round",
                     "events_handle_history_idx:handle_node,block_time",
                 ][..],
+                false,
             ),
             (
                 "campaign referrals",
@@ -100,8 +104,9 @@ impl CampaignPlans for PgConnection {
                     "events_binds_idx:handle_node,chain_id",
                     "events_first_deposit_idx:handle_node,chain_id,token,round",
                 ][..],
+                true,
             ),
-            ("campaign acts", sql::CAMPAIGN_ACTS, history),
+            ("campaign acts", sql::CAMPAIGN_ACTS, history, true),
         ] {
             let text = sqlx::query_scalar::<_, String>(&explain(statement))
                 .bind(entries)
@@ -115,12 +120,60 @@ impl CampaignPlans for PgConnection {
                 .await
                 .unwrap_or_else(|e| panic!("{name}: {e}"))
                 .join("\n");
-            plans.push(Plan {
-                name,
-                seeks: Some(seeks),
-                text,
-            });
+            plans.push(
+                Plan {
+                    name,
+                    seeks: Some(seeks),
+                    text,
+                }
+                .reading_no_chain_index()
+                .reading_first_deposits_once(first_only),
+            );
         }
         plans
+    }
+}
+
+/// What a campaign plan must not read beyond the wallets' own rows.
+trait CampaignPlan: Sized {
+    /// Panics if the plan seeks an `events_chain_*` index: those walk a
+    /// chain's events of one token or kind, whoever sent them.
+    fn reading_no_chain_index(self) -> Self;
+
+    /// When `first_only`, panics unless every seek of
+    /// `events_first_deposit_idx` sits right under a `Limit`: the round's
+    /// first deposit, not its whole deposit list for each wallet.
+    fn reading_first_deposits_once(self, first_only: bool) -> Self;
+}
+
+impl CampaignPlan for Plan {
+    fn reading_no_chain_index(self) -> Self {
+        let Self { name, text, .. } = &self;
+        assert!(
+            !text.contains("events_chain_"),
+            "{name} seeks a chain-wide index:\n{text}"
+        );
+        self
+    }
+
+    fn reading_first_deposits_once(self, first_only: bool) -> Self {
+        let Self { name, text, .. } = &self;
+        let depth = |line: &str| line.len() - line.trim_start().len();
+        let lines: Vec<&str> = text.lines().collect();
+        for (at, line) in lines.iter().enumerate() {
+            if !first_only || !line.contains("using events_first_deposit_idx") {
+                continue;
+            }
+            let parent = lines[..at]
+                .iter()
+                .rev()
+                .find(|above| depth(above) < depth(line) && !above.contains(':'))
+                .unwrap_or_else(|| panic!("{name}: a scan with no parent:\n{text}"));
+            assert!(
+                parent.contains("Limit"),
+                "{name} reads a round's deposits beyond its first:\n{text}"
+            );
+        }
+        self
     }
 }
