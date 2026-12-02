@@ -3,7 +3,8 @@
 -- and three platforms, the probes' platform among them and the probes'
 -- address, node and handle nowhere; the escrow's slots also on four more
 -- chains. The journal holds a bind and a fee per handle beside the 5000
--- deposits, and 1000 claims. A probe's chain and platform then select little
+-- deposits, 1000 claims, and one transaction of 500 more deposits, as
+-- anybody can batch them; the transaction probe names it. A probe's chain and platform then select little
 -- and its address or node select almost nothing, the way they do in
 -- production. The stats rollups hold 200 days on five chains, every day 20
 -- tokens in each flow, the chain's coin 0xee..ee among them, and on chain 1
@@ -61,6 +62,14 @@ SELECT 1, i, 2, sha256(('fee' || i)::bytea), i, 'bind_fee_paid',
        sha256(('node' || i)::bytea),
        substring(sha256(('receiver' || i % 2)::bytea) FROM 1 FOR 20), i
 FROM generate_series(1, 5000) i;
+INSERT INTO names.events
+    (chain_id, block_number, log_index, tx_hash, block_time, kind, handle_node,
+     token, sender, round, amount, refundable_at)
+SELECT 1, 7000, i, decode(repeat('ab', 32), 'hex'), 7000, 'deposited',
+       sha256(('node' || i % 1000)::bytea),
+       substring(sha256(('token' || i % 5)::bytea) FROM 1 FOR 20),
+       substring(sha256(('address' || i % 1000)::bytea) FROM 1 FOR 20), 0, i, i
+FROM generate_series(1, 500) i;
 INSERT INTO names.events
     (chain_id, block_number, log_index, tx_hash, block_time, kind, handle_node,
      token, claimer, recipient, round, released)

@@ -142,6 +142,12 @@ CREATE INDEX events_first_deposit_idx
 CREATE INDEX events_binds_idx
     ON names.events (handle_node, chain_id, block_number, log_index)
     WHERE kind = 'identity_bound';
+-- /v1/tx/{chain}/{hash}: the escrow payments one transaction logged, newest
+-- first. A page seeks the chain and the hash, then reads in the history's
+-- order, however many deposits one transaction makes.
+CREATE INDEX events_tx_escrow_idx
+    ON names.events (chain_id, tx_hash, block_time, block_number, log_index)
+    WHERE kind IN ('deposited', 'forwarded');
 
 -- Mirrors idBindings plus handleNodeById: one row per id node ever bound. The
 -- identity's current handle node rides along because the contract stores

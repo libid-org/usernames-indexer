@@ -40,6 +40,7 @@ use usernames_core::{
         Status,
         TokenTotals,
         Totals,
+        TxEscrow,
         Unclaimed,
     },
     chain::Contracts,
@@ -55,6 +56,7 @@ use usernames_core::{
 use usernames_fixtures::{
     Entries,
     Events,
+    Reads,
     Suite,
     Writes,
     REPORT_VALID_FOR,
@@ -1491,5 +1493,120 @@ async fn a_refund_releasing_less_than_was_booked_fails_the_window() {
         "{refused:?}"
     );
     drop(window);
+    suite.done();
+}
+
+/// The hash of the suite's transaction at `block`, as [`Writes::apply_tx`]
+/// writes it.
+fn tx_at(block: u64) -> B256 {
+    B256::left_padding_from(&block.to_be_bytes())
+}
+
+#[tokio::test]
+async fn a_transaction_answers_the_escrow_payments_it_logged() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let (bob, carol) = (Address::repeat_byte(0xB0), Address::repeat_byte(0xC0));
+    suite
+        .apply_tx(1, NamesEvent::bind(bob, X, "1", "bob_1", 1_000, false))
+        .await;
+    // One transaction pays a handle nobody holds and one Bob holds, between
+    // a reveal that is no payment.
+    suite
+        .apply_tx(
+            2,
+            vec![
+                NamesEvent::deposited("ann_1", USDC, carol, 40),
+                NamesEvent::revealed(X, "ann_1"),
+                NamesEvent::Escrow(EscrowEvent::Forwarded {
+                    handle_node: node("bob_1"),
+                    token: NATIVE,
+                    sender: carol,
+                    holder: bob,
+                    amount: U256::from(5u64),
+                    received: U256::from(5u64),
+                }),
+            ],
+        )
+        .await;
+    suite
+        .apply(3, NamesEvent::deposited("ann_1", NATIVE, carol, 9))
+        .await;
+
+    let path = format!("/v1/tx/{CHAIN}/{}", tx_at(2));
+    let paid: TxEscrow = suite.pool.get(&path).await.answer();
+    assert_eq!(
+        (paid.chain_id, paid.tx_hash, paid.block),
+        (CHAIN, tx_at(2), 3)
+    );
+    assert!(paid.next.is_none());
+    assert!(
+        matches!(
+            &paid.entries.events()[..],
+            [
+                HistoryEvent::Forwarded { holder, amount, .. },
+                HistoryEvent::Deposited { token: USDC, amount: deposited, .. },
+            ] if *holder == bob && *amount == U256::from(5u64)
+                && *deposited == U256::from(40u64)
+        ),
+        "{paid:?}"
+    );
+    let handles: Vec<_> = paid
+        .entries
+        .iter()
+        .map(|e| e.handle.as_ref().map(|h| h.handle_node))
+        .collect();
+    assert_eq!(handles, [Some(node("bob_1")), Some(node("ann_1"))]);
+
+    // One payment a page: the second page holds the deposit, and ends.
+    let first: TxEscrow = suite.pool.get(&format!("{path}?limit=1")).await.answer();
+    let next = first.next.expect("a second page");
+    let second: TxEscrow = suite
+        .pool
+        .get(&format!("{path}?limit=1&before={next}"))
+        .await
+        .answer();
+    assert_eq!(
+        [first.entries, second.entries].concat(),
+        paid.entries,
+        "the pages join into the whole"
+    );
+    assert!(second.next.is_none());
+    suite.done();
+}
+
+#[tokio::test]
+async fn a_transaction_the_journal_holds_no_payment_of_answers_none_at_its_block() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let carol = Address::repeat_byte(0xC0);
+    suite
+        .apply(1, NamesEvent::deposited("ann_1", NATIVE, carol, 9))
+        .await;
+    // A transaction that logged only a reveal, and one the chain has not
+    // reached.
+    suite.apply(2, NamesEvent::revealed(X, "ann_1")).await;
+    for hash in [tx_at(2), tx_at(7)] {
+        let paid: TxEscrow = suite
+            .pool
+            .get(&format!("/v1/tx/{CHAIN}/{hash}"))
+            .await
+            .answer();
+        assert_eq!((paid.tx_hash, paid.block), (hash, 2));
+        assert!(paid.entries.is_empty() && paid.next.is_none(), "{paid:?}");
+    }
+    suite.done();
+}
+
+#[tokio::test]
+async fn a_transaction_on_a_chain_with_no_window_is_not_synced() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let refusal = suite
+        .pool
+        .get::<TxEscrow>(&format!("/v1/tx/{CHAIN}/{}", tx_at(1)))
+        .await
+        .refusal();
+    assert_eq!(
+        refusal,
+        (StatusCode::SERVICE_UNAVAILABLE, ErrorCode::NotSynced)
+    );
     suite.done();
 }
