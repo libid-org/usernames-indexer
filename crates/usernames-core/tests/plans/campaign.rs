@@ -8,7 +8,10 @@ use alloy::primitives::{
     Address,
     B256,
 };
-use sqlx::PgConnection;
+use sqlx::{
+    PgConnection,
+    Row,
+};
 use usernames_core::{
     chain::NATIVE_COIN,
     db::{
@@ -49,6 +52,15 @@ impl CampaignPlans for PgConnection {
             ]),
             text: reach,
         });
+        plans.push(Plan {
+            name: "campaign reach, generic",
+            seeks: Some(&[
+                "address_events_history_idx:address",
+                "ids_node_chain_idx|ids_pkey",
+                "handles_node_chain_idx|handles_pkey",
+            ]),
+            text: self.generic_plan(sql::CAMPAIGN_REACH).await,
+        });
         // The long history, the claimer of the deep round, and a wallet the
         // volume holds nothing for, each its own entry; the coin and one
         // token listed on chain 1, each with a minimum; a period over all of
@@ -72,9 +84,10 @@ impl CampaignPlans for PgConnection {
         ];
         // Only `sent` limits its first-deposit seeks to the round's first:
         // `received` reads each round's deposits by that index on purpose.
-        for (name, statement, seeks, first_only) in [
+        for (name, generic, statement, seeks, first_only) in [
             (
                 "campaign sent",
+                "campaign sent, generic",
                 sql::CAMPAIGN_SENT,
                 &[
                     "address_events_history_idx:address,block_time",
@@ -85,6 +98,7 @@ impl CampaignPlans for PgConnection {
             ),
             (
                 "campaign received",
+                "campaign received, generic",
                 sql::CAMPAIGN_RECEIVED,
                 &[
                     "address_events_history_idx:address,block_time",
@@ -96,6 +110,7 @@ impl CampaignPlans for PgConnection {
             ),
             (
                 "campaign referrals",
+                "campaign referrals, generic",
                 sql::CAMPAIGN_REFERRALS,
                 &[
                     "address_events_history_idx:address,block_time",
@@ -106,7 +121,13 @@ impl CampaignPlans for PgConnection {
                 ][..],
                 true,
             ),
-            ("campaign acts", sql::CAMPAIGN_ACTS, history, true),
+            (
+                "campaign acts",
+                "campaign acts, generic",
+                sql::CAMPAIGN_ACTS,
+                history,
+                true,
+            ),
         ] {
             let text = sqlx::query_scalar::<_, String>(&explain(statement))
                 .bind(entries)
@@ -129,8 +150,36 @@ impl CampaignPlans for PgConnection {
                 .reading_no_chain_index()
                 .reading_first_deposits_once(first_only),
             );
+            plans.push(
+                Plan {
+                    name: generic,
+                    seeks: Some(seeks),
+                    text: self.generic_plan(statement).await,
+                }
+                .reading_no_chain_index()
+                .reading_first_deposits_once(first_only),
+            );
         }
         plans
+    }
+}
+
+/// The plan a prepared statement switches to after five executions, which
+/// knows none of the values it runs with.
+trait GenericPlan {
+    async fn generic_plan(&mut self, statement: &str) -> String;
+}
+
+impl GenericPlan for PgConnection {
+    async fn generic_plan(&mut self, statement: &str) -> String {
+        sqlx::raw_sql(&format!("EXPLAIN (GENERIC_PLAN) {statement}"))
+            .fetch_all(&mut *self)
+            .await
+            .unwrap_or_else(|e| panic!("generic plan: {e}"))
+            .iter()
+            .map(|row| row.get::<String, _>(0))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 
