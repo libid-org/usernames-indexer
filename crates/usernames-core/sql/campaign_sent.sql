@@ -1,0 +1,81 @@
+-- What each entry's wallets sent in [$3, $4), by entry, chain and token:
+-- a forward, at its block, for its amount, to the holder it paid; and a
+-- wallet's deposits a claim released, at the claim's block, for what the
+-- wallet still had booked in that round (its deposits less its refunds), to
+-- the claimer. A payment to a wallet of the same entry is the person paying
+-- itself, and a referral splitter's sends are paid referrals: neither counts.
+-- Only the chain's coin ($7) and the named tokens ($5, $6 pairwise) count,
+-- since anybody can send a token they wrote. A row with no token counts the
+-- distinct wallets paid on that chain.
+--
+-- Each wallet seeks its own history in the period; a claim seeks the
+-- wallet's deposits in the claimed round, then its refunds between the
+-- round's first deposit and the claim in its own history.
+WITH e AS MATERIALIZED (
+    SELECT DISTINCT entry, wallet
+    FROM unnest($1::int[], $2::bytea[]) AS e (entry, wallet)
+), k AS MATERIALIZED (
+    SELECT chain_id, $7::bytea AS token FROM names.chains
+    UNION
+    SELECT chain_id, token FROM unnest($5::bigint[], $6::bytea[]) AS k (chain_id, token)
+), splitters AS MATERIALIZED (
+    SELECT referral_splitter AS wallet
+    FROM names.chains
+    WHERE referral_splitter IS NOT NULL
+), moves AS (
+    SELECT e.entry, x.chain_id, x.token,
+           CASE WHEN x.kind = 'forwarded' THEN x.amount ELSE c.net END AS amount,
+           CASE WHEN x.kind = 'forwarded' THEN x.holder ELSE x.claimer END AS counterparty
+    FROM e
+    CROSS JOIN LATERAL (
+        SELECT a.chain_id, a.block_number, a.log_index
+        FROM names.address_events a
+        WHERE a.address = e.wallet
+          AND a.block_time >= $3 AND a.block_time < $4
+          AND 'sender' = ANY (a.roles)) a
+    JOIN names.events x
+      ON x.chain_id = a.chain_id AND x.block_number = a.block_number
+     AND x.log_index = a.log_index
+     AND x.kind IN ('forwarded', 'claimed')
+    -- The wallet's booking in the claimed round: its deposits, less what
+    -- its refunds took back since the round's first deposit.
+    LEFT JOIN LATERAL (
+        SELECT sum(s.net) AS net
+        FROM (
+            SELECT d.amount AS net
+            FROM names.events d
+            WHERE d.handle_node = x.handle_node AND d.chain_id = x.chain_id
+              AND d.token = x.token AND d.round = x.round
+              AND d.kind = 'deposited' AND d.sender = e.wallet
+            UNION ALL
+            SELECT -r.released
+            FROM names.address_events b
+            JOIN names.events r
+              ON r.chain_id = b.chain_id AND r.block_number = b.block_number
+             AND r.log_index = b.log_index
+            WHERE b.address = e.wallet
+              AND b.block_time >= (
+                  SELECT f.block_time
+                  FROM names.events f
+                  WHERE f.handle_node = x.handle_node AND f.chain_id = x.chain_id
+                    AND f.token = x.token AND f.round = x.round
+                    AND f.kind = 'deposited'
+                  ORDER BY f.block_number, f.log_index
+                  LIMIT 1)
+              AND b.block_time <= x.block_time
+              AND 'sender' = ANY (b.roles)
+              AND r.kind = 'refunded' AND r.handle_node = x.handle_node
+              AND r.chain_id = x.chain_id AND r.token = x.token AND r.round = x.round
+        ) s
+        WHERE x.kind = 'claimed') c ON true
+    WHERE (x.chain_id, x.token) IN (SELECT chain_id, token FROM k)
+      AND e.wallet NOT IN (SELECT wallet FROM splitters)
+)
+SELECT m.entry, m.chain_id, m.token, count(*) AS count, sum(m.amount)::text AS amount,
+       count(DISTINCT m.counterparty) AS counterparties
+FROM moves m
+WHERE m.amount > 0
+  AND NOT EXISTS (
+      SELECT 1 FROM e o WHERE o.entry = m.entry AND o.wallet = m.counterparty)
+GROUP BY GROUPING SETS ((m.entry, m.chain_id, m.token), (m.entry, m.chain_id))
+ORDER BY m.entry, m.chain_id, m.token NULLS FIRST
