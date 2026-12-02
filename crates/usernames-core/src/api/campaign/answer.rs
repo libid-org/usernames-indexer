@@ -137,9 +137,9 @@ pub struct Indexed {
     pub chain_id: i64,
     /// The last block whose events the answer holds.
     pub last_indexed_block: Option<u64>,
-    /// Blocks the index trails the chain's confirmed head; with
-    /// `indexer_reported_at` after a period's end, a small lag says the
-    /// answer covers that period on this chain.
+    /// Blocks the index trails the chain's confirmed head. A period's
+    /// answer is final once every chain answers at most 32 here and an
+    /// `indexer_reported_at` at least 600 seconds after its end.
     pub lag_blocks: Option<u64>,
     /// Unix seconds at which the chain's indexer last reported.
     pub indexer_reported_at: Option<u64>,
