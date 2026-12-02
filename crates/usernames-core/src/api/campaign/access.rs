@@ -64,21 +64,26 @@ impl KeyHash {
     }
 }
 
-/// The secret person keys are an HMAC under, held as the keyed HMAC.
-/// Never printed.
+/// The secret person keys are an HMAC under, held as the keyed HMAC and
+/// its length. Never printed: its length is checked by [`Access::new`],
+/// not while parsing, since a parser's error quotes the value it refused.
 #[derive(Clone)]
-pub struct PersonSecret(Hmac<Sha256>);
+pub struct PersonSecret {
+    mac: Hmac<Sha256>,
+    bytes: usize,
+}
 
 impl FromStr for PersonSecret {
     type Err = AccessError;
 
     fn from_str(secret: &str) -> Result<Self, AccessError> {
-        if secret.len() < MIN_SECRET_BYTES {
-            return Err(AccessError::ShortSecret);
-        }
-        Hmac::new_from_slice(secret.as_bytes())
-            .map(Self)
-            .map_err(|_| AccessError::ShortSecret)
+        // HMAC takes a key of any length; the error is never reached.
+        let mac = Hmac::new_from_slice(secret.as_bytes())
+            .map_err(|_| AccessError::ShortSecret)?;
+        Ok(Self {
+            mac,
+            bytes: secret.len(),
+        })
     }
 }
 
@@ -92,7 +97,7 @@ impl PersonSecret {
     /// `HMAC-SHA256(secret, wallet)`: the same wallet gives the same key
     /// for as long as the secret lives, and nothing gives the wallet back.
     fn person_key(&self, wallet: Address) -> B256 {
-        let mac = self.0.clone().chain_update(wallet.as_slice());
+        let mac = self.mac.clone().chain_update(wallet.as_slice());
         B256::from(<[u8; 32]>::from(mac.finalize().into_bytes()))
     }
 }
@@ -127,10 +132,14 @@ pub struct Access {
 }
 
 impl Access {
-    /// Access for one or two key hashes.
+    /// Access for one or two key hashes and a secret of at least
+    /// [`MIN_SECRET_BYTES`].
     pub fn new(keys: Vec<KeyHash>, person: PersonSecret) -> Result<Self, AccessError> {
         if keys.is_empty() || keys.len() > MAX_KEYS {
             return Err(AccessError::KeyCount);
+        }
+        if person.bytes < MIN_SECRET_BYTES {
+            return Err(AccessError::ShortSecret);
         }
         Ok(Self {
             keys,

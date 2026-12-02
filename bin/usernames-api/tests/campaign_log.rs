@@ -47,6 +47,7 @@ use usernames_core::{
         },
         AppState,
     },
+    chain::NATIVE_COIN,
     db::Store,
     events::NamesEvent,
     nodes::KnownPlatform,
@@ -148,6 +149,7 @@ async fn the_campaign_log_holds_no_identifier_node_wallet_or_secret() {
         .finish();
     let logging = tracing::subscriber::set_default(subscriber);
 
+    let tokens = format!("{CHAIN}:{NATIVE_COIN}");
     let config = Config::try_parse_from([
         "usernames-api",
         "--database-url",
@@ -156,15 +158,17 @@ async fn the_campaign_log_holds_no_identifier_node_wallet_or_secret() {
         KEY_SHA256,
         "--campaign-person-secret",
         SECRET,
+        "--campaign-tokens",
+        tokens.as_str(),
     ])
     .expect("parse");
-    let access = config.campaign().expect("both set").expect("access");
-    tracing::info!(?config, ?access, "the settings as a log would show them");
+    let campaign = config.campaign().expect("all three set").expect("the route on");
+    tracing::info!(?config, ?campaign, "the settings as a log would show them");
     let partner = Partner(
         Service {
             api: AppState::new(Store::new(suite.pool.clone())),
             gateway: None,
-            campaign: Some(access),
+            campaign: Some(campaign),
         }
         .router(),
     );
