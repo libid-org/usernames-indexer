@@ -57,6 +57,7 @@ use usernames_core::{
     },
     db::{
         self,
+        campaign::ListedToken,
         ListedAddress,
         Store,
         DEFAULT_API_CONNECTIONS,
@@ -183,11 +184,11 @@ pub struct Config {
     #[arg(long, env = "CAMPAIGN_PERSON_SECRET", hide_env_values = true)]
     pub campaign_person_secret: Option<PersonSecret>,
 
-    /// The tokens whose payments the campaign route counts beside each
-    /// chain's own coin, comma-separated `<chain id>:<address>` pairs.
+    /// The coins and tokens the campaign route counts, comma-separated
+    /// `<chain id>:<address>:<minimum>`, a coin named by `NATIVE_COIN`.
     /// Fixed for a campaign: changing it changes every period's figures.
     #[arg(long, env = "CAMPAIGN_TOKENS", value_delimiter = ',')]
-    pub campaign_tokens: Vec<ListedAddress>,
+    pub campaign_tokens: Vec<ListedToken>,
 }
 
 /// The API serving as a task, and the token that stops it.
@@ -362,7 +363,10 @@ impl Config {
     pub fn campaign(&self) -> anyhow::Result<Option<campaign::Config>> {
         let settings = [
             ("CAMPAIGN_KEY_SHA256", !self.campaign_key_sha256.is_empty()),
-            ("CAMPAIGN_PERSON_SECRET", self.campaign_person_secret.is_some()),
+            (
+                "CAMPAIGN_PERSON_SECRET",
+                self.campaign_person_secret.is_some(),
+            ),
             ("CAMPAIGN_TOKENS", !self.campaign_tokens.is_empty()),
         ];
         let missing: Vec<&str> = settings
