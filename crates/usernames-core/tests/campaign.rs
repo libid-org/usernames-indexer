@@ -18,11 +18,13 @@ use usernames_core::{
         campaign::{
             ChainActivity,
             Identifier,
+            ListedToken,
             Payments,
             Period,
             Tally,
             TokenAmount,
         },
+        ListedAddress,
         Store,
     },
     nodes::KnownPlatform,
@@ -34,6 +36,7 @@ use usernames_fixtures::{
         Handle,
         Proof,
         BIND_FEE,
+        FEE_RECEIVER,
         SHARE_BPS,
     },
     IdNode,
@@ -47,6 +50,10 @@ const REFUNDED: u64 = 43203;
 const REBOUND: u64 = 43204;
 const REFERRER_MOVES: u64 = 43205;
 const THREE_WAYS: u64 = 43206;
+const HELD_SHARE: u64 = 43207;
+const ACROSS_A: u64 = 43208;
+const ACROSS_B: u64 = 43209;
+const DUST: u64 = 43210;
 
 /// The splitter's share of [`BIND_FEE`].
 fn share() -> u64 {
@@ -59,6 +66,17 @@ fn proof(handle: Handle, id: &'static str, observed_at: u64) -> Proof {
         handle,
         id,
         observed_at,
+    }
+}
+
+/// The chain's coin, listed with `minimum`.
+fn coin_of(chain_id: i64, minimum: U256) -> ListedToken {
+    ListedToken {
+        token: ListedAddress {
+            chain_id,
+            address: NATIVE_COIN,
+        },
+        minimum,
     }
 }
 
@@ -98,16 +116,28 @@ impl Campaign {
     }
 
     /// What each entry did in `[from, to)` on this chain, nothing where it
-    /// did nothing.
+    /// did nothing, with every payment of the coin counted.
     async fn activity(
         &self,
         entries: &[Vec<Address>],
         from: u64,
         to: u64,
     ) -> Vec<ChainActivity> {
+        self.counting_from(entries, from, to, U256::from(1)).await
+    }
+
+    /// As [`Campaign::activity`], counting payments of the coin from
+    /// `minimum` on.
+    async fn counting_from(
+        &self,
+        entries: &[Vec<Address>],
+        from: u64,
+        to: u64,
+        minimum: U256,
+    ) -> Vec<ChainActivity> {
         let period = Period::new(from, to).expect("a period");
         self.store
-            .activity(entries, period, &[])
+            .activity(entries, period, &[coin_of(self.chain_id(), minimum)])
             .await
             .expect("the activity")
             .into_iter()
@@ -443,6 +473,197 @@ async fn a_referral_stays_with_the_holder_at_the_bind() {
     assert_eq!(referrer.referrals, Tally::default());
 }
 
+/// A share the escrow held for a referrer nobody holds counts once, for the
+/// wallet that binds the referrer and claims it, at the claim.
+#[tokio::test]
+async fn a_held_share_counts_for_its_claimer_at_the_claim() {
+    let (mut campaign, pool) = Campaign::open(HELD_SHARE).await;
+    let chain = &mut campaign.chain;
+    let &[_, w, v, ..] = chain.node.accounts() else {
+        panic!("anvil has fewer than three accounts");
+    };
+    let hr = Handle(KnownPlatform::X, "held_r");
+    chain
+        .libid
+        .bind_referred(
+            v,
+            proof(Handle(KnownPlatform::X, "held_v"), "7601", 1000),
+            hr,
+            U256::from(BIND_FEE),
+        )
+        .await;
+    chain.wait(100).await;
+    chain
+        .libid
+        .bind(w, proof(hr, "7602", 2000), Disclose::Name, U256::ZERO)
+        .await;
+    let before_claim = chain.now().await + 1;
+    chain.wait(100).await;
+    chain.libid.claim(w, hr).await;
+    chain.index(&pool).await;
+
+    let [before] = campaign
+        .activity(&[vec![w]], 0, before_claim)
+        .await
+        .try_into()
+        .expect("one entry");
+    assert_eq!(before.referrals, Tally::default());
+    let [claimer] = campaign
+        .so_far(&[vec![w]])
+        .await
+        .try_into()
+        .expect("one entry");
+    assert_eq!(
+        claimer.referrals,
+        Tally {
+            count: 1,
+            amount: share().to_string(),
+        }
+    );
+    // The share reached W through the splitter's deposit: a referral, not a
+    // payment received.
+    assert_eq!(claimer.received, Payments::default());
+}
+
+/// One identity bound on two chains is one link across them, and a name
+/// published again after an unpublish is one published name.
+#[tokio::test]
+async fn one_identity_on_two_chains_is_one_link() {
+    let pool = db::connect_and_migrate(&database_url())
+        .await
+        .expect("database");
+    // Both chains derive their accounts from one seed no other suite uses, so
+    // the totals across chains hold this test's acts alone.
+    let mut a = IndexedChain::start_seeded(&pool, ACROSS_A, ACROSS_A).await;
+    let mut b = IndexedChain::start_seeded(&pool, ACROSS_B, ACROSS_A).await;
+    let w = a.node.accounts()[1];
+    assert_eq!(b.node.accounts()[1], w);
+    let hx = Handle(KnownPlatform::X, "across_w");
+    for chain in [&mut a, &mut b] {
+        chain
+            .libid
+            .bind(w, proof(hx, "7701", 1000), Disclose::Name, U256::ZERO)
+            .await;
+    }
+    a.libid.unpublish(w).await;
+    a.libid
+        .bind(w, proof(hx, "7701", 2000), Disclose::Name, U256::ZERO)
+        .await;
+    a.index(&pool).await;
+    b.index(&pool).await;
+
+    let to = a.now().await.max(b.now().await) + 3600;
+    let coins = [ACROSS_A, ACROSS_B].map(|id| coin_of(id as i64, U256::from(1)));
+    let [activity] = Store::new(pool)
+        .activity(&[vec![w]], Period::new(0, to).expect("a period"), &coins)
+        .await
+        .expect("the activity")
+        .try_into()
+        .expect("one entry");
+    let per_chain: Vec<(i64, i64, i64)> = activity
+        .chains
+        .iter()
+        .map(|chain| (chain.chain_id, chain.links, chain.published))
+        .collect();
+    assert_eq!(
+        per_chain,
+        [(ACROSS_A as i64, 1, 1), (ACROSS_B as i64, 1, 1)]
+    );
+    assert_eq!((activity.links, activity.published), (1, 1));
+}
+
+/// Payments under the token's minimum add to the amount, and to no count
+/// or counterparty.
+#[tokio::test]
+async fn dust_moves_amounts_and_counts_nothing() {
+    let (mut campaign, pool) = Campaign::open(DUST).await;
+    let chain = &mut campaign.chain;
+    let &[_, w, v, p, ..] = chain.node.accounts() else {
+        panic!("anvil has fewer than four accounts");
+    };
+    let (hw, hv) = (
+        Handle(KnownPlatform::X, "dust_w"),
+        Handle(KnownPlatform::X, "dust_v"),
+    );
+    chain
+        .libid
+        .bind(w, proof(hw, "7801", 1000), Disclose::Name, U256::ZERO)
+        .await;
+    chain
+        .libid
+        .bind(v, proof(hv, "7802", 1000), Disclose::Name, U256::ZERO)
+        .await;
+    chain.libid.deposit(p, hw, 1).await;
+    chain.libid.deposit(p, hv, 1).await;
+    chain.libid.deposit(p, hw, 10).await;
+    chain.index(&pool).await;
+
+    let to = chain.now().await + 3600;
+    let [payer, paid, dusted] = campaign
+        .counting_from(&[vec![p], vec![w], vec![v]], 0, to, U256::from(10))
+        .await
+        .try_into()
+        .expect("three entries");
+    assert_eq!(payer.sent, coin(1, 12, 1));
+    assert_eq!(paid.received, coin(1, 11, 1));
+    assert_eq!(dusted.received, coin(0, 1, 0));
+
+    // A list without the coin counts none of it.
+    let other = ListedToken {
+        token: ListedAddress {
+            chain_id: campaign.chain_id(),
+            address: Address::repeat_byte(0xE5),
+        },
+        minimum: U256::from(1),
+    };
+    let [payer, paid] = campaign
+        .store
+        .activity(
+            &[vec![p], vec![w]],
+            Period::new(0, to).expect("a period"),
+            &[other],
+        )
+        .await
+        .expect("the activity")
+        .try_into()
+        .expect("two entries");
+    assert!(payer
+        .chains
+        .iter()
+        .all(|chain| chain.sent == Payments::default()));
+    assert!(paid
+        .chains
+        .iter()
+        .all(|chain| chain.received == Payments::default()));
+}
+
+/// A listed token reads from its `<chain id>:<address>:<minimum>` text and
+/// prints back to it; anything else is refused.
+#[test]
+fn a_listed_token_parses_from_its_text() {
+    let text = "8453:0xE5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5:1000000";
+    let listed: ListedToken = text.parse().expect("a listed token");
+    assert_eq!(
+        listed,
+        ListedToken {
+            token: ListedAddress {
+                chain_id: 8453,
+                address: Address::repeat_byte(0xE5),
+            },
+            minimum: U256::from(1_000_000),
+        }
+    );
+    assert_eq!(listed.to_string().to_lowercase(), text.to_lowercase());
+    for refused in [
+        "8453:0xE5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5",
+        "8453:0xE5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5:0x10",
+        "8453:0xE5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5:-1",
+        "base:0xE5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5:1",
+    ] {
+        assert!(refused.parse::<ListedToken>().is_err(), "{refused}");
+    }
+}
+
 /// One wallet reached by its X id, its email and itself is one wallet, and
 /// a wallet named twice in an entry counts its acts once.
 #[tokio::test]
@@ -470,6 +691,16 @@ async fn one_wallet_reached_three_ways_counts_once() {
         )
         .await;
     chain.libid.deposit(p, hg, 50).await;
+    // P pays a bind fee: the receiver is named by the bind, not by its own act.
+    chain
+        .libid
+        .bind(
+            p,
+            proof(Handle(KnownPlatform::X, "three_p"), "7502", 1000),
+            Disclose::Name,
+            U256::from(BIND_FEE),
+        )
+        .await;
     // The X account renames: the same id binds a new username, and the old
     // node is retired.
     chain
@@ -493,12 +724,13 @@ async fn one_wallet_reached_three_ways_counts_once() {
             Identifier::HandleNode(chain.libid.node(hg).await),
             Identifier::IdNode(KnownPlatform::X.id_node("7599")),
             Identifier::Wallet(Address::repeat_byte(0x7a)),
+            Identifier::Wallet(FEE_RECEIVER),
         ])
         .await
         .expect("reach");
     assert_eq!(
         reached,
-        vec![vec![], vec![w], vec![w], vec![w], vec![], vec![]]
+        vec![vec![], vec![w], vec![w], vec![w], vec![], vec![], vec![]]
     );
 
     let [once, twice] = campaign
