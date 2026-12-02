@@ -51,6 +51,7 @@ use crate::{
 };
 
 pub mod awaiting;
+pub mod campaign;
 pub mod escrow;
 pub mod fold;
 pub mod history;
