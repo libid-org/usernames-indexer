@@ -31,6 +31,7 @@ use axum::{
         Request,
         StatusCode,
     },
+    response::IntoResponse,
     Router,
 };
 use clap::Parser;
@@ -67,6 +68,7 @@ use usernames_core::{
             MAX_BODY_BYTES,
             ROUTE,
         },
+        error::ApiError,
         model::{
             ErrorBody,
             ErrorCode,
@@ -74,7 +76,10 @@ use usernames_core::{
         AppState,
     },
     chain::NATIVE_COIN,
-    db::Store,
+    db::{
+        campaign::ActivityError,
+        Store,
+    },
     events::{
         EscrowEvent,
         NamesEvent,
@@ -782,6 +787,24 @@ async fn an_unreadable_body_is_refused_in_fixed_words() {
     messages.dedup();
     assert_eq!(messages.len(), 1, "one fixed message: {messages:?}");
     assert!(!messages[0].contains("leaked"), "{}", messages[0]);
+}
+
+/// A batch whose read outlives its deadline answers 503 `busy`, as a batch
+/// past the slots does: the caller retries either.
+#[tokio::test]
+async fn a_campaign_read_past_its_deadline_is_busy() {
+    let response = ApiError::from(ActivityError::Deadline).into_response();
+
+    let status = response.status();
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    let refused: ErrorBody = serde_json::from_slice(&body).expect("the error shape");
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(refused.error.code, ErrorCode::Busy);
 }
 
 #[tokio::test]
