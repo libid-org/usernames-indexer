@@ -15,13 +15,15 @@ use sqlx::{
 use usernames_core::db::sql;
 
 /// What `reach` seeks: a wallet's own history, an identity's or a handle's
-/// rows, each bind by its handle, and a rename's retire by its block.
+/// rows, each bind by its handle, a rename's retire by its block, and a
+/// handle's retire after its last bind in its own history.
 const REACH_SEEKS: &[&str] = &[
     "address_events_history_idx:address,block_time",
     "ids_node_chain_idx|ids_pkey",
     "handles_node_chain_idx|handles_pkey",
     "events_binds_idx:handle_node,chain_id",
     "events_pkey:chain_id,block_number",
+    "events_handle_history_idx:handle_node,block_time",
 ];
 
 /// The campaign's reach and activity, planned.
@@ -55,7 +57,7 @@ impl CampaignPlans for PgConnection {
                 text: reach,
             }
             .reading_no_chain_index()
-            .reading_node_history(false),
+            .reading_node_history(true),
         );
         plans.push(
             Plan {
@@ -64,7 +66,7 @@ impl CampaignPlans for PgConnection {
                 text: self.generic_plan(sql::CAMPAIGN_REACH).await,
             }
             .reading_no_chain_index()
-            .reading_node_history(false),
+            .reading_node_history(true),
         );
         // The long history, the claimer of the deep round, a wallet the
         // volume holds nothing for, and the sender behind 3000 forwards, each
@@ -76,8 +78,8 @@ impl CampaignPlans for PgConnection {
             "address_events_history_idx:address,block_time",
             "events_pkey",
         ];
-        // Only `received` reads a node's history, between a claimed round's
-        // first deposit and its claim; `paid` reaches a deposit's claim
+        // Of these, only `received` reads a node's history, between a claimed
+        // round's first deposit and its claim; `paid` reaches a deposit's claim
         // through the node's binds and the binders' own claims.
         for (name, generic, statement, seeks, walks_nodes) in [
             (
