@@ -16,6 +16,10 @@ use alloy::primitives::{
     B256,
     U256,
 };
+use serde::{
+    Deserialize,
+    Serialize,
+};
 use sqlx::{
     postgres::PgRow,
     FromRow,
@@ -188,7 +192,8 @@ impl Period {
 
 /// A count and the amount it moved in one token, in token units as Postgres
 /// prints a `numeric` sum.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TokenAmount {
     /// The token; EIP-7528 `0xEeee…EEeE` is the chain's own coin.
     pub token: Address,
@@ -199,7 +204,8 @@ pub struct TokenAmount {
 }
 
 /// Payments one way on one chain.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Payments {
     /// Per listed token.
     pub tokens: Vec<TokenAmount>,
@@ -208,7 +214,8 @@ pub struct Payments {
 }
 
 /// A count and the amount it moved in the chain's coin.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Tally {
     /// How many.
     pub count: i64,
@@ -226,7 +233,8 @@ impl Default for Tally {
 }
 
 /// What one set of wallets did on one chain in a period.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ChainActivity {
     /// The chain.
     pub chain_id: i64,
@@ -250,7 +258,8 @@ pub struct ChainActivity {
 
 /// What one set of wallets did in a period, by chain; no chain where it did
 /// nothing.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Activity {
     /// By chain id.
     pub chains: Vec<ChainActivity>,

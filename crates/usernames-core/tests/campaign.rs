@@ -18,6 +18,7 @@ use usernames_core::{
     db::{
         self,
         campaign::{
+            Activity,
             ActivityError,
             ChainActivity,
             Identifier,
@@ -764,6 +765,24 @@ async fn dust_moves_amounts_and_counts_nothing() {
         .chains
         .iter()
         .all(|chain| chain.received == Payments::default()));
+}
+
+/// An activity reads back from the JSON it writes.
+#[test]
+fn an_activity_reads_back_from_its_json() {
+    let activity = Activity {
+        chains: vec![ChainActivity {
+            chain_id: 1,
+            received: coin(2, 21, 1),
+            links: 1,
+            ..ChainActivity::default()
+        }],
+        links: 1,
+        published: 0,
+    };
+    let json = serde_json::to_string(&activity).expect("an activity writes");
+    let back: Activity = serde_json::from_str(&json).expect("an activity reads");
+    assert_eq!(back, activity);
 }
 
 /// A statement the batch's deadline cancelled is the deadline, and any
