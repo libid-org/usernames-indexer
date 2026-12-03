@@ -240,10 +240,10 @@ identifier list and the period `[from, to)` in RFC 3339:
 }
 ```
 
-`wallets`, `x_ids`, `x_usernames` or `emails`, a list of one type, make one
-row per identifier, as in `{"emails": ["alice@example.com"], "from": …, "to": …}`;
+`wallets`, `x_ids`, `x_usernames`, `emails` or `telegram_ids`, a list of one
+type, make one row per identifier, as in `{"emails": ["alice@example.com"], "from": …, "to": …}`;
 in `entries`, each entry is one person, by any of `wallet`, `x_id`,
-`x_username` and `email`. Rows are answered in the order sent.
+`x_username`, `email` and `telegram_id`. Rows are answered in the order sent.
 
 | Identifier | Well formed when | Reaches |
 |---|---|---|
@@ -251,6 +251,7 @@ in `entries`, each entry is one person, by any of `wallet`, `x_id`,
 | `x_id` | 1 to 20 digits: the X account's numeric id | The wallet holding that X account on each chain |
 | `x_username` | An X username without `@`, any case | The wallet holding that username on each chain |
 | `email` | One `@`, and printable ASCII without `"` or `\` | The wallet holding the Google account of that address on each chain. The address is matched as typed, folding only `A`–`Z`: `a.b@gmail.com` and `ab@gmail.com` are two addresses |
+| `telegram_id` | 1 to 20 digits: the Telegram account's numeric id | The wallet holding that Telegram account on each chain |
 
 A malformed identifier costs only itself: its row answers from the
 row's other identifiers and still echoes it. A row is `null` when none of
@@ -292,7 +293,7 @@ asked by an email and an X id, one by a wallet nobody used:
       "active": 0,
       "received": 3,
       "referrals": 0,
-      "links": 2,
+      "links": 3,
       "published": 1
     },
     {
