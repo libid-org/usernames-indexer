@@ -1,8 +1,9 @@
-//! Who may call the campaign route: a bearer key checked against its
-//! configured SHA-256, and the secret that turns a wallet into an opaque
-//! person key.
+//! Who may call the campaign route: a bearer key checked against each
+//! partner's configured SHA-256, and the secret that turns a wallet into an
+//! opaque person key.
 
 use std::{
+    collections::HashSet,
     fmt,
     str::FromStr,
 };
@@ -23,27 +24,20 @@ use sha2::{
     Digest,
     Sha256,
 };
-use subtle::ConstantTimeEq;
+use subtle::{
+    Choice,
+    ConditionallySelectable,
+    ConstantTimeEq,
+};
 
 /// The fewest bytes a person secret may have: HMAC-SHA256's own block of
 /// strength.
 const MIN_SECRET_BYTES: usize = 32;
 
-/// The most key hashes a deployment lists: the key in use and the next.
-const MAX_KEYS: usize = 2;
-
-/// The SHA-256 of an API key, as configured: 64 hex digits. The key itself
-/// never reaches this process's configuration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct KeyHash(B256);
-
-impl FromStr for KeyHash {
-    type Err = AccessError;
-
-    fn from_str(hex: &str) -> Result<Self, AccessError> {
-        hex.parse().map(Self).map_err(|_| AccessError::KeyHash)
-    }
-}
+/// The SHA-256 of an API key: 64 hex digits. The key itself never reaches
+/// this process's configuration.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct KeyHash(B256);
 
 impl KeyHash {
     /// The hash of the key an `Authorization: Bearer <key>` header
@@ -53,6 +47,40 @@ impl KeyHash {
         let (scheme, key) = value.split_at_checked(7)?;
         (scheme.eq_ignore_ascii_case(b"bearer ") && !key.is_empty())
             .then(|| Self(B256::from(<[u8; 32]>::from(Sha256::digest(key)))))
+    }
+}
+
+/// One partner's key, as configured: `<partner>:<hex SHA-256>`. The name
+/// is what the route's log lines carry for its requests; the hash is never
+/// printed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PartnerKey {
+    partner: String,
+    hash: KeyHash,
+}
+
+impl FromStr for PartnerKey {
+    type Err = AccessError;
+
+    fn from_str(entry: &str) -> Result<Self, AccessError> {
+        let (partner, hex) = entry.split_once(':').ok_or(AccessError::PartnerKey)?;
+        let named = !partner.is_empty()
+            && partner
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        let hash = hex.parse().map_err(|_| AccessError::PartnerKey)?;
+        named
+            .then(|| Self {
+                partner: partner.to_owned(),
+                hash: KeyHash(hash),
+            })
+            .ok_or(AccessError::PartnerKey)
+    }
+}
+
+impl fmt::Debug for PartnerKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("PartnerKey").field(&self.partner).finish()
     }
 }
 
@@ -97,29 +125,43 @@ impl PersonSecret {
 /// A campaign configuration the route refuses to start with.
 #[derive(Debug, thiserror::Error)]
 pub enum AccessError {
-    /// A key hash that is not 64 hex digits.
-    #[error("a campaign key hash is the key's SHA-256 as 64 hex digits")]
-    KeyHash,
-    /// No key hash, or more than the key in use and the next.
-    #[error("list one or two campaign key hashes")]
-    KeyCount,
+    /// An entry that is not a name and the key's SHA-256.
+    #[error(
+        "a campaign partner key is `<partner>:<the key's SHA-256 as 64 hex digits>`, \
+         the partner named by letters, digits, `-` and `_`"
+    )]
+    PartnerKey,
+    /// No partner key.
+    #[error("list at least one campaign partner key")]
+    NoKey,
+    /// A partner, or a key hash, listed twice.
+    #[error("each campaign partner and each key hash is listed once")]
+    Duplicate,
     /// A person secret too short to key an HMAC.
     #[error("the campaign person secret needs at least {MIN_SECRET_BYTES} bytes")]
     ShortSecret,
 }
 
-/// The keys the route answers, and the person secret.
+/// The partners' keys the route answers, and the person secret.
 pub struct Access {
-    keys: Vec<KeyHash>,
+    keys: Vec<PartnerKey>,
     person: PersonSecret,
 }
 
 impl Access {
-    /// Access for one or two key hashes and a secret of at least
-    /// [`MIN_SECRET_BYTES`].
-    pub fn new(keys: Vec<KeyHash>, person: PersonSecret) -> Result<Self, AccessError> {
-        if keys.is_empty() || keys.len() > MAX_KEYS {
-            return Err(AccessError::KeyCount);
+    /// Access for partners each named and hashed once, and a secret of at
+    /// least [`MIN_SECRET_BYTES`].
+    pub fn new(keys: Vec<PartnerKey>, person: PersonSecret) -> Result<Self, AccessError> {
+        if keys.is_empty() {
+            return Err(AccessError::NoKey);
+        }
+        let mut partners = HashSet::new();
+        let mut hashes = HashSet::new();
+        if !keys
+            .iter()
+            .all(|key| partners.insert(&key.partner) && hashes.insert(key.hash))
+        {
+            return Err(AccessError::Duplicate);
         }
         if person.bytes < MIN_SECRET_BYTES {
             return Err(AccessError::ShortSecret);
@@ -127,19 +169,20 @@ impl Access {
         Ok(Self { keys, person })
     }
 
-    /// Whether the request's bearer key hashes to a listed hash. Every
-    /// listed hash is compared, in constant time, so the answer's timing
-    /// names neither.
-    pub(crate) fn admits(&self, headers: &HeaderMap) -> bool {
-        KeyHash::presented(headers).is_some_and(|presented| {
-            let listed = self
-                .keys
-                .iter()
-                .fold(subtle::Choice::from(0), |found, key| {
-                    found | key.0.as_slice().ct_eq(presented.0.as_slice())
-                });
-            bool::from(listed)
-        })
+    /// The partner whose key the request's bearer key is. Every listed hash
+    /// is compared, in constant time, so the answer's timing tells nothing
+    /// of any hash.
+    pub(crate) fn admit(&self, headers: &HeaderMap) -> Option<&str> {
+        let presented = KeyHash::presented(headers)?;
+        let (found, at) = (0u32..).zip(&self.keys).fold(
+            (Choice::from(0), 0u32),
+            |(found, at), (index, key)| {
+                let same = key.hash.0.as_slice().ct_eq(presented.0.as_slice());
+                (found | same, u32::conditional_select(&at, &index, same))
+            },
+        );
+        let key = self.keys.get(usize::try_from(at).ok()?)?;
+        bool::from(found).then_some(key.partner.as_str())
     }
 
     /// The sorted person key of each wallet.
@@ -154,8 +197,10 @@ impl Access {
 
 impl fmt::Debug for Access {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let partners: Vec<&str> =
+            self.keys.iter().map(|key| key.partner.as_str()).collect();
         f.debug_struct("Access")
-            .field("keys", &self.keys.len())
+            .field("partners", &partners)
             .finish_non_exhaustive()
     }
 }

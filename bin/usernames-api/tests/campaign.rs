@@ -100,10 +100,14 @@ const CHAIN: i64 = 31701;
 
 static SUITE: Mutex<()> = Mutex::const_new(());
 
-/// The key the suite calls with, and its SHA-256 as configured.
+/// The key the suite calls with, and its partner and SHA-256 as configured.
 const KEY: &str = "campaign-suite-key";
-const KEY_SHA256: &str =
-    "975e2e31703f4404cfe3c6a458d8231ad8e0d9cb7810d15e4cd402510ddf5eb8";
+const PARTNER_KEY: &str =
+    "campaign-suite:975e2e31703f4404cfe3c6a458d8231ad8e0d9cb7810d15e4cd402510ddf5eb8";
+/// A second partner's key, and its SHA-256.
+const OTHER_KEY: &str = "campaign-other-key";
+const OTHER_SHA256: &str =
+    "de081c868530a70b61fd6a2747b9abf0cd1dd6843e910e1fc5efc812bfe1b130";
 const SECRET: &str = "campaign-suite-person-secret-0123456789";
 
 const X: KnownPlatform = KnownPlatform::X;
@@ -140,6 +144,10 @@ const TO: &str = "2023-11-16T00:00:00Z";
 struct Ask {
     #[serde(skip_serializing_if = "Option::is_none")]
     entries: Option<Vec<Entry>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    wallets: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    x_ids: Option<Vec<String>>,
     from: String,
     to: String,
 }
@@ -153,7 +161,7 @@ impl Ask {
         }
     }
 
-    /// No entries yet, over the suite's period.
+    /// No list yet, over the suite's period.
     fn period() -> Self {
         Self {
             from: FROM.into(),
@@ -472,6 +480,39 @@ async fn each_row_answers_from_its_well_formed_identifiers() {
     suite.done();
 }
 
+#[tokio::test]
+async fn a_list_of_one_type_answers_a_row_per_identifier() {
+    let suite = journey().await;
+    let campaign = Campaign::over(suite.pool.clone());
+    let ask = Ask {
+        x_ids: Some(vec![ALICE_X_ID.into(), "12ab".into()]),
+        ..Ask::period()
+    };
+
+    let answer = campaign.ask(&ask).await.answer();
+
+    let by_id = |id: &str| Entry {
+        x_id: Some(id.into()),
+        ..Entry::default()
+    };
+    assert_eq!(
+        answer.rows,
+        vec![
+            Row {
+                asked: by_id(ALICE_X_ID),
+                person_keys: vec![ALICE_KEY],
+                activity: Some(alice_activity()),
+            },
+            Row {
+                asked: by_id("12ab"),
+                person_keys: vec![],
+                activity: None,
+            },
+        ]
+    );
+    suite.done();
+}
+
 /// With one batch slot, a second batch while the first reads is answered
 /// 503, and `/v1` still reads through the same pool.
 #[tokio::test]
@@ -630,10 +671,14 @@ async fn an_unreadable_body_is_refused_in_fixed_words() {
         from: leaked.into(),
         ..email()
     };
-    let no_entries = Ask::period();
+    let two_lists = Ask {
+        wallets: Some(vec![leaked.into()]),
+        ..email()
+    };
+    let no_list = Ask::period();
 
     let mut messages = Vec::new();
-    for body in [cut, bad_time.bytes(), no_entries.bytes()] {
+    for body in [cut, bad_time.bytes(), two_lists.bytes(), no_list.bytes()] {
         let (status, refused) = campaign.post(Some(KEY), body).await.refusal();
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(refused.error.code, ErrorCode::InvalidArgument);
@@ -673,7 +718,7 @@ fn config(extra: &[&str]) -> Config {
 /// The suite's key, secret and `CAMPAIGN_TOKENS`, and `batches` slots.
 fn settings(batches: usize) -> campaign::Config {
     let access = Access::new(
-        vec![KEY_SHA256.parse().expect("a key hash")],
+        vec![PARTNER_KEY.parse().expect("a partner key")],
         SECRET.parse().expect("a person secret"),
     )
     .expect("one key");
@@ -700,7 +745,10 @@ fn tokens() -> String {
 fn part_of_a_campaign_configuration_is_refused() {
     let tokens = tokens();
     let settings = [
-        ("CAMPAIGN_KEY_SHA256", ["--campaign-key-sha256", KEY_SHA256]),
+        (
+            "CAMPAIGN_KEY_SHA256",
+            ["--campaign-key-sha256", PARTNER_KEY],
+        ),
         (
             "CAMPAIGN_PERSON_SECRET",
             ["--campaign-person-secret", SECRET],
@@ -723,11 +771,13 @@ fn part_of_a_campaign_configuration_is_refused() {
     }
 }
 
-#[test]
-fn a_third_key_hash_is_refused() {
-    let keys = [KEY_SHA256; 3].join(",");
+/// Each listed partner's key is admitted: the body, refused after the key
+/// check, is what each call is refused for.
+#[tokio::test]
+async fn every_listed_partner_is_admitted() {
+    let keys = format!("{PARTNER_KEY},campaign-other:{OTHER_SHA256}");
     let tokens = tokens();
-    let refused = config(&[
+    let campaign = config(&[
         "--campaign-key-sha256",
         &keys,
         "--campaign-person-secret",
@@ -736,21 +786,63 @@ fn a_third_key_hash_is_refused() {
         &tokens,
     ])
     .campaign()
-    .expect_err("three keys");
-    assert!(refused.to_string().contains("one or two"), "{refused}");
+    .expect("two partners")
+    .expect("the route on");
+    let pool = PgPoolOptions::new()
+        .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
+        .expect("lazy pool");
+    let served = Campaign::serving(pool, campaign);
+    let mut cut = Ask::entries(vec![]).bytes();
+    cut.truncate(cut.len() - 2);
+
+    for key in [KEY, OTHER_KEY] {
+        let (status, refused) = served.post(Some(key), cut.clone()).await.refusal();
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{key}");
+        assert_eq!(refused.error.code, ErrorCode::InvalidArgument, "{key}");
+    }
+}
+
+/// A partner named twice, or one hash under two names, refuses start-up.
+#[test]
+fn a_partner_or_hash_listed_twice_is_refused() {
+    let tokens = tokens();
+    let twice = [
+        format!("{PARTNER_KEY},campaign-suite:{OTHER_SHA256}"),
+        format!("{PARTNER_KEY},campaign-other:{}", &PARTNER_KEY[15..]),
+    ];
+    for keys in twice {
+        let refused = config(&[
+            "--campaign-key-sha256",
+            &keys,
+            "--campaign-person-secret",
+            SECRET,
+            "--campaign-tokens",
+            &tokens,
+        ])
+        .campaign()
+        .expect_err("listed twice");
+        assert!(refused.to_string().contains("listed once"), "{refused}");
+    }
 }
 
 #[test]
-fn a_mangled_hash_does_not_parse() {
-    let mangled = &KEY_SHA256[..63];
-    let argv = [
-        "usernames-api",
-        "--database-url",
-        "postgres://u:p@h/db",
-        "--campaign-key-sha256",
-        mangled,
+fn a_mangled_partner_key_does_not_parse() {
+    let mangled = [
+        OTHER_SHA256.to_owned(),
+        format!("campaign-other:{}", &OTHER_SHA256[..63]),
+        format!(":{OTHER_SHA256}"),
+        format!("campaign other:{OTHER_SHA256}"),
     ];
-    assert!(Config::try_parse_from(argv).is_err());
+    for entry in mangled {
+        let argv = [
+            "usernames-api",
+            "--database-url",
+            "postgres://u:p@h/db",
+            "--campaign-key-sha256",
+            &entry,
+        ];
+        assert!(Config::try_parse_from(argv).is_err(), "{entry}");
+    }
 }
 
 /// A short secret parses, and is refused by a message that does not quote
@@ -761,7 +853,7 @@ fn a_short_secret_is_refused_without_its_value() {
     let tokens = tokens();
     let refused = config(&[
         "--campaign-key-sha256",
-        KEY_SHA256,
+        PARTNER_KEY,
         "--campaign-person-secret",
         short,
         "--campaign-tokens",
