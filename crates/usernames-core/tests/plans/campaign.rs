@@ -12,13 +12,7 @@ use sqlx::{
     PgConnection,
     Row,
 };
-use usernames_core::{
-    chain::NATIVE_COIN,
-    db::{
-        sql,
-        ListedAddress,
-    },
-};
+use usernames_core::db::sql;
 
 /// The campaign's reach and activity, planned.
 pub(crate) trait CampaignPlans {
@@ -61,40 +55,30 @@ impl CampaignPlans for PgConnection {
             ]),
             text: self.generic_plan(sql::CAMPAIGN_REACH).await,
         });
-        // The long history, the claimer of the deep round, and a wallet the
-        // volume holds nothing for, each its own entry; the coin and one
-        // token listed on chain 1, each with a minimum; a period over all of
-        // plan_campaign.sql's blocks.
-        let wallets = [0xCA, 0xCB, 2].map(|byte| Address::repeat_byte(byte).to_vec());
-        let entries = [0, 1, 2];
-        let (chains, tokens) = ListedAddress::columns(&[
-            ListedAddress {
-                chain_id: 1,
-                address: NATIVE_COIN,
-            },
-            ListedAddress {
-                chain_id: 1,
-                address: Address::repeat_byte(0xE5),
-            },
-        ]);
-        let minimums = ["10", "10"];
+        // The long history, the claimer of the deep round, a wallet the
+        // volume holds nothing for, and the sender behind 3000 forwards, each
+        // its own entry; a period over all of plan_campaign.sql's blocks.
+        let wallets =
+            [0xCA, 0xCB, 2, 0xC5].map(|byte| Address::repeat_byte(byte).to_vec());
+        let entries = [0, 1, 2, 3];
         let history: &[&str] = &[
             "address_events_history_idx:address,block_time",
             "events_pkey",
         ];
-        // Only `sent` limits its first-deposit seeks to the round's first:
-        // `received` reads each round's deposits by that index on purpose.
-        for (name, generic, statement, seeks, first_only) in [
+        // Only `received` reads a node's history, between a claimed round's
+        // first deposit and its claim; `paid` reaches a deposit's claim
+        // through the node's binds and the binders' own claims.
+        for (name, generic, statement, seeks, walks_nodes) in [
             (
-                "campaign sent",
-                "campaign sent, generic",
-                sql::CAMPAIGN_SENT,
+                "campaign paid",
+                "campaign paid, generic",
+                sql::CAMPAIGN_PAID,
                 &[
                     "address_events_history_idx:address,block_time",
                     "events_pkey",
-                    "events_first_deposit_idx:handle_node,chain_id,token,round",
+                    "events_binds_idx:handle_node,chain_id",
                 ][..],
-                true,
+                false,
             ),
             (
                 "campaign received",
@@ -106,7 +90,7 @@ impl CampaignPlans for PgConnection {
                     "events_first_deposit_idx:handle_node,chain_id,token,round",
                     "events_handle_history_idx:handle_node,block_time",
                 ][..],
-                false,
+                true,
             ),
             (
                 "campaign referrals",
@@ -119,14 +103,14 @@ impl CampaignPlans for PgConnection {
                     "events_binds_idx:handle_node,chain_id",
                     "events_first_deposit_idx:handle_node,chain_id,token,round",
                 ][..],
-                true,
+                false,
             ),
             (
                 "campaign acts",
                 "campaign acts, generic",
                 sql::CAMPAIGN_ACTS,
                 history,
-                true,
+                false,
             ),
         ] {
             let text = sqlx::query_scalar::<_, String>(&explain(statement))
@@ -134,9 +118,6 @@ impl CampaignPlans for PgConnection {
                 .bind(&wallets)
                 .bind(99_000_i64)
                 .bind(200_000_i64)
-                .bind(&chains)
-                .bind(&tokens)
-                .bind(minimums)
                 .fetch_all(&mut *self)
                 .await
                 .unwrap_or_else(|e| panic!("{name}: {e}"))
@@ -148,7 +129,8 @@ impl CampaignPlans for PgConnection {
                     text,
                 }
                 .reading_no_chain_index()
-                .reading_first_deposits_once(first_only),
+                .reading_first_deposits_once(!walks_nodes)
+                .reading_node_history(walks_nodes),
             );
             plans.push(
                 Plan {
@@ -157,7 +139,8 @@ impl CampaignPlans for PgConnection {
                     text: self.generic_plan(statement).await,
                 }
                 .reading_no_chain_index()
-                .reading_first_deposits_once(first_only),
+                .reading_first_deposits_once(!walks_nodes)
+                .reading_node_history(walks_nodes),
             );
         }
         plans
@@ -193,6 +176,11 @@ trait CampaignPlan: Sized {
     /// `events_first_deposit_idx` sits right under a `Limit`: the round's
     /// first deposit, not its whole deposit list for each wallet.
     fn reading_first_deposits_once(self, first_only: bool) -> Self;
+
+    /// Unless `walks_nodes`, panics if the plan seeks
+    /// `events_handle_history_idx`: a node's history grows with every
+    /// deposit anyone sends it.
+    fn reading_node_history(self, walks_nodes: bool) -> Self;
 }
 
 impl CampaignPlan for Plan {
@@ -223,6 +211,15 @@ impl CampaignPlan for Plan {
                 "{name} reads a round's deposits beyond its first:\n{text}"
             );
         }
+        self
+    }
+
+    fn reading_node_history(self, walks_nodes: bool) -> Self {
+        let Self { name, text, .. } = &self;
+        assert!(
+            walks_nodes || !text.contains("events_handle_history_idx"),
+            "{name} walks a node's history:\n{text}"
+        );
         self
     }
 }

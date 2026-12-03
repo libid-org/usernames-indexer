@@ -4,17 +4,13 @@
 //! so a set of wallets counts each act once.
 
 use std::{
-    collections::BTreeMap,
-    fmt,
     str::FromStr,
     time::Duration,
 };
 
 use alloy::primitives::{
-    ruint::ParseError,
     Address,
     B256,
-    U256,
 };
 use serde::{
     Deserialize,
@@ -29,22 +25,9 @@ use sqlx::{
 use super::{
     sql,
     stats::Deadline,
-    ListedAddress,
-    ListedAddressError,
     Store,
 };
 use crate::events::EventKind;
-
-/// A token the campaign counts on one chain, the chain's coin named by
-/// `NATIVE_COIN`, and the least payment that counts as one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ListedToken {
-    /// The chain and the token's address there.
-    pub token: ListedAddress,
-    /// A payment under it adds to amounts, but not to counts or
-    /// counterparties: anyone can send dust for gas alone.
-    pub minimum: U256,
-}
 
 /// How long one batch's statements may take together. The partner's client
 /// gives up after 30 s, and a statement it abandoned holds a connection of
@@ -71,55 +54,6 @@ impl From<sqlx::Error> for ActivityError {
             Some(code) if code == QUERY_CANCELED => Self::Deadline,
             _ => Self::Database(error),
         }
-    }
-}
-
-/// Why a listed token does not parse.
-#[derive(Debug, thiserror::Error)]
-pub enum ListedTokenError {
-    /// No `:` before the minimum.
-    #[error("{0:?} is not <chain id>:<address>:<minimum>")]
-    Shape(String),
-    /// The chain id or the address is not one.
-    #[error(transparent)]
-    Token(#[from] ListedAddressError),
-    /// The minimum is not a decimal amount.
-    #[error("minimum {0:?}: {1}")]
-    Minimum(String, ParseError),
-}
-
-impl FromStr for ListedToken {
-    type Err = ListedTokenError;
-
-    /// `<chain id>:<address>:<minimum>`, the minimum in the token's smallest
-    /// unit.
-    fn from_str(listed: &str) -> Result<Self, ListedTokenError> {
-        let (token, minimum) = listed
-            .rsplit_once(':')
-            .ok_or_else(|| ListedTokenError::Shape(listed.to_string()))?;
-        Ok(Self {
-            token: token.parse()?,
-            minimum: U256::from_str_radix(minimum, 10)
-                .map_err(|e| ListedTokenError::Minimum(minimum.to_string(), e))?,
-        })
-    }
-}
-
-impl fmt::Display for ListedToken {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}", self.token, self.minimum)
-    }
-}
-
-impl ListedToken {
-    /// The list as a statement's chain, token and minimum columns.
-    fn columns(listed: &[Self]) -> (Vec<i64>, Vec<Vec<u8>>, Vec<String>) {
-        let (tokens, minimums): (Vec<ListedAddress>, Vec<String>) = listed
-            .iter()
-            .map(|listed| (listed.token, listed.minimum.to_string()))
-            .unzip();
-        let (chains, tokens) = ListedAddress::columns(&tokens);
-        (chains, tokens, minimums)
     }
 }
 
@@ -190,83 +124,31 @@ impl Period {
     }
 }
 
-/// A count and the amount it moved in one token, in token units as Postgres
-/// prints a `numeric` sum.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TokenAmount {
-    /// The token; EIP-7528 `0xEeee…EEeE` is the chain's own coin.
-    pub token: Address,
-    /// The payments or refunds.
-    pub count: i64,
-    /// What they moved.
-    pub amount: String,
-}
-
-/// Payments one way on one chain.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Payments {
-    /// Per listed token.
-    pub tokens: Vec<TokenAmount>,
-    /// The distinct wallets on the other side, over every token.
-    pub counterparties: i64,
-}
-
-/// A count and the amount it moved in the chain's coin.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Tally {
-    /// How many.
-    pub count: i64,
-    /// What they moved, in the chain's coin.
-    pub amount: String,
-}
-
-impl Default for Tally {
-    fn default() -> Self {
-        Self {
-            count: 0,
-            amount: "0".to_string(),
-        }
-    }
-}
-
-/// What one set of wallets did on one chain in a period.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChainActivity {
-    /// The chain.
-    pub chain_id: i64,
-    /// Forwards it sent, and its deposits a claim delivered, at the claim.
-    pub sent: Payments,
-    /// Forwards paid to it as holder, and what its claims delivered.
-    pub received: Payments,
-    /// Identities bound on this chain, once per wallet and id node.
-    pub links: i64,
-    /// Paid referral shares: forwarded to it as the referrer node's holder at
-    /// the bind, or held and then claimed by it, at the claim.
-    pub referrals: Tally,
-    /// Refunds it took back, per token.
-    pub refunds: Vec<TokenAmount>,
-    /// The bind fees it paid.
-    pub bind_fees: Tally,
-    /// The names it published on this chain, once per wallet and handle
-    /// node.
-    pub published: i64,
-}
-
-/// What one set of wallets did in a period, by chain; no chain where it did
-/// nothing.
+/// What one set of wallets did in a period, as counts over every chain,
+/// token and amount.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Activity {
-    /// By chain id.
-    pub chains: Vec<ChainActivity>,
-    /// Identities bound on any chain, once per wallet and id node: one
-    /// identity bound on several chains is one link.
+    /// Forwards and deposits it sent, each at its block; a later refund
+    /// leaves one counted.
+    pub transfers: i64,
+    /// The distinct handles it deposited to while nobody held them.
+    pub new_people: i64,
+    /// The distinct identities whose holder claimed the round of one of
+    /// those deposits before the period's end; a renamed account is one.
+    pub joined: i64,
+    /// Of the joined, those whose claimer sent a payment of its own after
+    /// its claim and before the period's end.
+    pub active: i64,
+    /// Forwards paid to it as holder, and the deposits its claims delivered,
+    /// at the claim.
+    pub received: i64,
+    /// Paid referral shares: forwarded to it as the referrer node's holder at
+    /// the bind, or held and then claimed by it, at the claim.
+    pub referrals: i64,
+    /// Identities bound, once per wallet, id node and chain.
     pub links: i64,
-    /// Names published on any chain, once per wallet and handle node.
+    /// Names published, once per wallet, handle node and chain.
     pub published: i64,
 }
 
@@ -277,45 +159,29 @@ struct ReachRow {
     wallet: Address,
 }
 
-/// One entry's payments on a chain in a token, or with no token, the
-/// distinct wallets on the other side.
+/// One entry's payments.
 #[derive(FromRow)]
-struct PaymentRow {
+struct PaidRow {
     entry: i32,
-    chain_id: i64,
-    token: Option<Address>,
-    count: i64,
-    amount: String,
-    counterparties: i64,
+    transfers: i64,
+    new_people: i64,
+    joined: i64,
+    active: i64,
 }
 
-/// One entry's paid referrals on a chain.
+/// One entry's count of one statement.
 #[derive(FromRow)]
-struct ReferralRow {
+struct CountRow {
     entry: i32,
-    chain_id: i64,
     count: i64,
-    share: String,
 }
 
-/// One entry's acts of one kind on a chain, in a token where it moved one;
-/// with no chain, its links or published names across chains.
+/// One entry's links or published names.
 #[derive(FromRow)]
 struct ActRow {
     entry: i32,
-    chain_id: Option<i64>,
     kind: String,
-    token: Option<Address>,
     count: i64,
-    amount: String,
-}
-
-/// What a batch found for one entry: by chain, and across chains.
-#[derive(Default)]
-struct Found {
-    chains: BTreeMap<i64, ChainActivity>,
-    links: i64,
-    published: i64,
 }
 
 /// The entries of a batch as one statement's arrays, and the activity
@@ -323,30 +189,23 @@ struct Found {
 struct Batch {
     entries: Vec<i32>,
     wallets: Vec<Vec<u8>>,
-    chains: Vec<i64>,
-    tokens: Vec<Vec<u8>>,
-    minimums: Vec<String>,
     period: Period,
-    found: Vec<Found>,
+    found: Vec<Activity>,
 }
 
 impl Batch {
-    fn new(entries: &[Vec<Address>], period: Period, tokens: &[ListedToken]) -> Self {
+    fn new(entries: &[Vec<Address>], period: Period) -> Self {
         let (numbers, wallets) = (0..)
             .zip(entries)
             .flat_map(|(n, wallets)| {
                 wallets.iter().map(move |wallet| (n, wallet.to_vec()))
             })
             .unzip();
-        let (chains, tokens, minimums) = ListedToken::columns(tokens);
         Self {
             entries: numbers,
             wallets,
-            chains,
-            tokens,
-            minimums,
             period,
-            found: (0..entries.len()).map(|_| Found::default()).collect(),
+            found: vec![Activity::default(); entries.len()],
         }
     }
 
@@ -365,60 +224,30 @@ impl Batch {
             .bind(&self.wallets)
             .bind(self.period.from)
             .bind(self.period.to)
-            .bind(&self.chains)
-            .bind(&self.tokens)
-            .bind(&self.minimums)
             .fetch_all(conn)
             .await
     }
 
-    /// What the batch found for `entry`.
-    fn entry(&mut self, entry: i32) -> Option<&mut Found> {
+    /// The activity of `entry`.
+    fn entry(&mut self, entry: i32) -> Option<&mut Activity> {
         self.found.get_mut(usize::try_from(entry).ok()?)
     }
 
-    /// The chain's activity of `entry`, started when the first row names it.
-    fn chain(&mut self, entry: i32, chain_id: i64) -> Option<&mut ChainActivity> {
-        let found = self.entry(entry)?;
-        Some(
-            found
-                .chains
-                .entry(chain_id)
-                .or_insert_with(|| ChainActivity {
-                    chain_id,
-                    ..ChainActivity::default()
-                }),
-        )
-    }
-
-    fn payments(
-        &mut self,
-        rows: Vec<PaymentRow>,
-        way: fn(&mut ChainActivity) -> &mut Payments,
-    ) {
+    fn paid(&mut self, rows: Vec<PaidRow>) {
         for row in rows {
-            let Some(chain) = self.chain(row.entry, row.chain_id) else {
-                continue;
-            };
-            let payments = way(chain);
-            match row.token {
-                Some(token) => payments.tokens.push(TokenAmount {
-                    token,
-                    count: row.count,
-                    amount: row.amount,
-                }),
-                None => payments.counterparties = row.counterparties,
+            if let Some(found) = self.entry(row.entry) {
+                found.transfers = row.transfers;
+                found.new_people = row.new_people;
+                found.joined = row.joined;
+                found.active = row.active;
             }
         }
     }
 
-    fn referrals(&mut self, rows: Vec<ReferralRow>) {
+    fn counts(&mut self, rows: Vec<CountRow>, field: fn(&mut Activity) -> &mut i64) {
         for row in rows {
-            if let Some(chain) = self.chain(row.entry, row.chain_id) {
-                chain.referrals = Tally {
-                    count: row.count,
-                    amount: row.share,
-                };
+            if let Some(found) = self.entry(row.entry) {
+                *field(found) = row.count;
             }
         }
     }
@@ -427,49 +256,16 @@ impl Batch {
         for row in rows {
             let kind = EventKind::from_str(&row.kind)
                 .map_err(|e| sqlx::Error::Decode(e.into()))?;
-            let Some(chain_id) = row.chain_id else {
-                let Some(found) = self.entry(row.entry) else {
-                    continue;
-                };
-                match kind {
-                    EventKind::IdentityBound => found.links = row.count,
-                    EventKind::HandlePublished => found.published = row.count,
-                    _ => {}
-                }
+            let Some(found) = self.entry(row.entry) else {
                 continue;
             };
-            let Some(chain) = self.chain(row.entry, chain_id) else {
-                continue;
-            };
-            match (kind, row.token) {
-                (EventKind::IdentityBound, _) => chain.links += row.count,
-                (EventKind::HandlePublished, _) => chain.published += row.count,
-                (EventKind::BindFeePaid, _) => {
-                    chain.bind_fees = Tally {
-                        count: row.count,
-                        amount: row.amount,
-                    }
-                }
-                (EventKind::Refunded, Some(token)) => chain.refunds.push(TokenAmount {
-                    token,
-                    count: row.count,
-                    amount: row.amount,
-                }),
+            match kind {
+                EventKind::IdentityBound => found.links = row.count,
+                EventKind::HandlePublished => found.published = row.count,
                 _ => {}
             }
         }
         Ok(())
-    }
-
-    fn activity(self) -> Vec<Activity> {
-        self.found
-            .into_iter()
-            .map(|found| Activity {
-                chains: found.chains.into_values().collect(),
-                links: found.links,
-                published: found.published,
-            })
-            .collect()
     }
 }
 
@@ -503,22 +299,21 @@ impl Store {
 
     /// What each entry's wallets did in `period`, in the entries' order:
     /// each act credited to the one wallet its event names at its block, a
-    /// payment between two wallets of one entry not at all, amounts in
-    /// `tokens` only, and payments under a token's minimum in no count.
-    /// The statements read one snapshot and share [`CAMPAIGN_DEADLINE`].
+    /// payment, invite or claim between two wallets of one entry not at all,
+    /// and every token and amount counted. The statements read one snapshot
+    /// and share [`CAMPAIGN_DEADLINE`].
     pub async fn activity(
         &self,
         entries: &[Vec<Address>],
         period: Period,
-        tokens: &[ListedToken],
     ) -> Result<Vec<Activity>, ActivityError> {
-        let mut batch = Batch::new(entries, period, tokens);
+        let mut batch = Batch::new(entries, period);
         let deadline = Deadline::after(CAMPAIGN_DEADLINE);
         // One connection for the batch's statements, run in turn: the API's
         // pool is small, and a poll is not worth starving its other reads.
         let mut tx = self.pool.begin_with(sql::STATS_SNAPSHOT).await?;
-        let sent = batch
-            .rows(deadline.bound(&mut tx).await?, sql::CAMPAIGN_SENT)
+        let paid = batch
+            .rows(deadline.bound(&mut tx).await?, sql::CAMPAIGN_PAID)
             .await?;
         let received = batch
             .rows(deadline.bound(&mut tx).await?, sql::CAMPAIGN_RECEIVED)
@@ -530,10 +325,10 @@ impl Store {
             .rows(deadline.bound(&mut tx).await?, sql::CAMPAIGN_ACTS)
             .await?;
         tx.commit().await?;
-        batch.payments(sent, |chain| &mut chain.sent);
-        batch.payments(received, |chain| &mut chain.received);
-        batch.referrals(referrals);
+        batch.paid(paid);
+        batch.counts(received, |found| &mut found.received);
+        batch.counts(referrals, |found| &mut found.referrals);
         batch.acts(acts)?;
-        Ok(batch.activity())
+        Ok(batch.found)
     }
 }

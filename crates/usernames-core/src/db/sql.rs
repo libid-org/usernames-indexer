@@ -168,7 +168,7 @@ pub const REFERRAL_CODE_REFERRER: &str =
 /// An address's unclaimed totals per chain and named token.
 pub const ESCROW_TOTALS: &str = include_str!("../../sql/escrow_totals.sql");
 pub const CAMPAIGN_REACH: &str = include_str!("../../sql/campaign_reach.sql");
-pub const CAMPAIGN_SENT: &str = include_str!("../../sql/campaign_sent.sql");
+pub const CAMPAIGN_PAID: &str = include_str!("../../sql/campaign_paid.sql");
 pub const CAMPAIGN_RECEIVED: &str = include_str!("../../sql/campaign_received.sql");
 pub const CAMPAIGN_REFERRALS: &str = include_str!("../../sql/campaign_referrals.sql");
 pub const CAMPAIGN_ACTS: &str = include_str!("../../sql/campaign_acts.sql");
