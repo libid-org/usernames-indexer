@@ -1,10 +1,13 @@
--- What each entry's wallets received in [$3, $4), by entry, chain and token:
+-- What each entry's wallets received in [$3, $4), by entry, chain and listed
+-- token:
 -- a forward that paid the wallet as holder, at its block, for its amount,
 -- from its sender; and a claim the wallet made, at the claim's block, for
 -- what each sender still had booked in the claimed round (deposits less
 -- refunds), from that sender. A payment from a wallet of the same entry is
 -- the person paying itself, and a referral splitter's deposits and forwards
--- are paid referrals: neither counts. Every token and amount counts. A
+-- are paid referrals: neither counts. Every token and amount counts; a
+-- token the request lists ($5 chain ids, $6 addresses) gets its own row,
+-- and a chain's other tokens share one row with no token. A
 -- sender counts as a counterparty only once it held an identity (a `holder`
 -- row) in a second before the payment's block: throwaway wallets can pass
 -- one payment round through deposit and claim for gas alone, and a bind
@@ -18,6 +21,9 @@
 WITH e AS MATERIALIZED (
     SELECT DISTINCT entry, wallet
     FROM unnest($1::int[], $2::bytea[]) AS e (entry, wallet)
+), listed AS MATERIALIZED (
+    SELECT DISTINCT chain_id, token
+    FROM unnest($5::bigint[], $6::bytea[]) AS k (chain_id, token)
 ), splitters AS MATERIALIZED (
     SELECT referral_splitter AS wallet
     FROM names.chains
@@ -85,7 +91,11 @@ WITH e AS MATERIALIZED (
 )
 SELECT s.entry, s.chain_id, s.token, count(*) AS count,
        sum(s.amount)::text AS amount, 0::bigint AS counterparties
-FROM scored s
+FROM (
+    SELECT s.entry, s.chain_id, s.amount,
+           CASE WHEN (s.chain_id, s.token) IN (SELECT chain_id, token FROM listed)
+                THEN s.token END AS token
+    FROM scored s) s
 GROUP BY s.entry, s.chain_id, s.token
 UNION ALL
 -- A sender that held an identity before any of its payments held one before
@@ -101,4 +111,4 @@ FROM (
     FROM scored
     GROUP BY entry, counterparty) c
 GROUP BY c.entry
-ORDER BY 1, 2 NULLS FIRST, 3
+ORDER BY 1, 2 NULLS FIRST, 3 NULLS FIRST

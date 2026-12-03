@@ -22,9 +22,11 @@ use usernames_core::{
             ActivityError,
             ChainActivity,
             Identifier,
+            Payments,
             Period,
             Tally,
             TokenAmount,
+            TokenId,
         },
         stats::Deadline,
         Store,
@@ -83,20 +85,22 @@ fn proof(handle: Handle, id: &'static str, observed_at: u64) -> Proof {
 /// `counterparties` wallets on the other side.
 fn coin(count: i64, amount: u64, counterparties: i64) -> Paid {
     Paid {
-        tokens: vec![TokenAmount {
-            token: NATIVE_COIN,
+        payments: Payments {
             count,
-            amount: amount.to_string(),
-        }],
+            amounts: vec![TokenAmount {
+                token: NATIVE_COIN,
+                amount: amount.to_string(),
+            }],
+        },
         counterparties,
     }
 }
 
-/// Payments one way: per token on the test's chain, and the distinct
-/// wallets on the other side over every chain.
+/// Payments one way: on the test's chain, and the distinct wallets on the
+/// other side over every chain.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Paid {
-    tokens: Vec<TokenAmount>,
+    payments: Payments,
     counterparties: i64,
 }
 
@@ -122,11 +126,11 @@ impl Seen {
             .unwrap_or_default();
         Self {
             sent: Paid {
-                tokens: chain.sent,
+                payments: chain.sent,
                 counterparties: activity.sent_counterparties,
             },
             received: Paid {
-                tokens: chain.received,
+                payments: chain.received,
                 counterparties: activity.received_counterparties,
             },
             links: chain.links,
@@ -179,11 +183,27 @@ impl Campaign {
     }
 
     /// What each entry did in `[from, to)` on this chain, nothing where it
-    /// did nothing.
+    /// did nothing, with the amounts of the chain's coin.
     async fn activity(&self, entries: &[Vec<Address>], from: u64, to: u64) -> Vec<Seen> {
+        let coin = TokenId {
+            chain_id: self.chain_id(),
+            token: NATIVE_COIN,
+        };
+        self.listing(entries, from, to, &[coin]).await
+    }
+
+    /// What each entry did in `[from, to)` on this chain, with the amounts
+    /// of the `listed` tokens.
+    async fn listing(
+        &self,
+        entries: &[Vec<Address>],
+        from: u64,
+        to: u64,
+        listed: &[TokenId],
+    ) -> Vec<Seen> {
         let period = Period::new(from, to).expect("a period");
         self.store
-            .activity(entries, period)
+            .activity(entries, period, listed)
             .await
             .expect("the activity")
             .into_iter()
@@ -292,14 +312,7 @@ async fn the_worked_example_counts_each_act_once() {
             sent: coin(1, 30, 1),
             // P's forward, Q's claimed deposit and W2's forward; the
             // splitter's forward of the share is the referral below.
-            received: Paid {
-                tokens: vec![TokenAmount {
-                    token: NATIVE_COIN,
-                    count: 3,
-                    amount: "125".to_string(),
-                }],
-                counterparties: 2,
-            },
+            received: coin(3, 125, 2),
             links: 2,
             referrals: referral.clone(),
             published: 1,
@@ -599,7 +612,7 @@ async fn one_identity_on_two_chains_is_a_link_on_each() {
 
     let to = a.now().await.max(b.now().await) + 3600;
     let [activity] = Store::new(pool)
-        .activity(&[vec![w]], Period::new(0, to).expect("a period"))
+        .activity(&[vec![w]], Period::new(0, to).expect("a period"), &[])
         .await
         .expect("the activity")
         .try_into()
@@ -692,6 +705,62 @@ async fn only_identities_are_counterparties() {
     // P's payment and the loop's two; neither loop sender is a
     // counterparty.
     assert_eq!(looped.received, coin(3, 21, 1));
+
+    // The coin of another chain listed: every payment counts, and no amount
+    // is reported.
+    let elsewhere = TokenId {
+        chain_id: campaign.chain_id() + 1,
+        token: NATIVE_COIN,
+    };
+    let [payer, paid] = campaign
+        .listing(&[vec![p], vec![w]], 0, to, &[elsewhere])
+        .await
+        .try_into()
+        .expect("two entries");
+    assert_eq!(
+        payer.sent,
+        Paid {
+            payments: Payments {
+                count: 3,
+                amounts: Vec::new(),
+            },
+            counterparties: 2,
+        }
+    );
+    assert_eq!(
+        paid.received,
+        Paid {
+            payments: Payments {
+                count: 3,
+                amounts: Vec::new(),
+            },
+            counterparties: 1,
+        }
+    );
+}
+
+/// A token id reads `<chain id>:<address>` in any case and prints in
+/// lowercase; anything else is refused.
+#[test]
+fn a_token_id_reads_any_case_and_prints_lowercase() {
+    let id: TokenId = "8453:0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"
+        .parse()
+        .expect("a token id");
+    assert_eq!(id.chain_id, 8453);
+    assert_eq!(
+        id.to_string(),
+        "8453:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+    );
+    assert_eq!(id.to_string().parse(), Ok(id));
+    for refused in [
+        "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "-1:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "9223372036854775808:0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "8453:0x833589fcd6edb6e08f4c7c32d4f71b54bda029",
+        "8453:usdc",
+    ] {
+        assert!(refused.parse::<TokenId>().is_err(), "{refused}");
+    }
 }
 
 /// An activity reads back from the JSON it writes.
@@ -700,7 +769,7 @@ fn an_activity_reads_back_from_its_json() {
     let activity = Activity {
         chains: vec![ChainActivity {
             chain_id: 1,
-            received: coin(2, 21, 1).tokens,
+            received: coin(2, 21, 1).payments,
             links: 1,
             ..ChainActivity::default()
         }],
