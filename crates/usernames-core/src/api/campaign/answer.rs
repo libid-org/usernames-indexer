@@ -23,7 +23,9 @@ pub struct ActivityAnswer {
     /// Each chain the store holds: activity after its `lastIndexedBlock` is
     /// not in the answer yet. A period's answer is final once every chain
     /// answers `lagBlocks` of at most 32 and an `indexerReportedAt` at least
-    /// 600 seconds after `to`.
+    /// 600 seconds after `to`: each identifier reaches the wallet it was
+    /// linked to at `to`, so a later re-link changes nothing, and an identity
+    /// first linked after `to` is not found for that period.
     pub chains: Vec<ChainStatus>,
 }
 

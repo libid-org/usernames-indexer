@@ -272,7 +272,9 @@ chain's confirmed head, and `indexerReportedAt`.
 
 **Final figures.** A period's answer is final once every chain answers
 `lagBlocks` of at most 32 and an `indexerReportedAt` at least 600 seconds
-after `to`. At a report, a chain's index stops at most `CONFIRMATIONS` +
+after `to`. Each identifier reaches the wallet it was linked to at `to`, so a
+later re-link changes nothing, and an identity first linked after `to` is not
+found for that period. At a report, a chain's index stops at most `CONFIRMATIONS` +
 `lagBlocks` blocks short of the head its cycle read: on the slowest served
 chain, Ethereum at 12 seconds a block, (5 + 32) × 12 s = 444 s, under the
 600 s; every other served chain's tail is shorter.
@@ -371,8 +373,8 @@ through.
 
 **Data.** Every chain the store holds, each from its registry's deployment
 block to `last_indexed_block`. A wallet is reached through the identities it
-holds now: an identity re-bound to another wallet reaches only the new one,
-for every period. The service hashes identifiers into nodes itself and logs
+held at `to`: an identity re-bound to another wallet reaches the old one for
+a period before the re-link. The service hashes identifiers into nodes itself and logs
 no body, identifier, node, wallet or key.
 
 ## ENS gateway
