@@ -69,10 +69,13 @@ use super::{
     ApiError,
     AppState,
 };
-use crate::db::campaign::{
-    Identifier,
-    Period,
-    CAMPAIGN_DEADLINE,
+use crate::db::{
+    campaign::{
+        Identifier,
+        Period,
+        CAMPAIGN_DEADLINE,
+    },
+    stats::Deadline,
 };
 
 /// The route's path; its version moves when a definition does.
@@ -171,12 +174,11 @@ impl CampaignState {
         let batch_rows = entries.len();
         let asked: Vec<Vec<Identifier>> =
             entries.iter().map(Entry::identifiers).collect();
-        let wallets = self.reach(&asked, period).await?;
-        let activity = self
-            .api
-            .store
-            .activity(&wallets, period, CAMPAIGN_DEADLINE)
-            .await?;
+        // One budget for the batch's reads, so reach and activity together
+        // free the slot's connection within it.
+        let deadline = Deadline::after(CAMPAIGN_DEADLINE);
+        let wallets = self.reach(&asked, period, &deadline).await?;
+        let activity = self.api.store.activity(&wallets, period, &deadline).await?;
         // Read after the activity, so no chain's answer holds an event past
         // the block it reports.
         let chains = self.api.store.chain_statuses().await?;
@@ -203,9 +205,15 @@ impl CampaignState {
         &self,
         asked: &[Vec<Identifier>],
         period: Period,
+        deadline: &Deadline,
     ) -> Result<Vec<Vec<Address>>, ApiError> {
         let flat: Vec<Identifier> = asked.iter().flatten().copied().collect();
-        let mut reached = self.api.store.reach(&flat, period).await?.into_iter();
+        let mut reached = self
+            .api
+            .store
+            .reach(&flat, period, deadline)
+            .await?
+            .into_iter();
         Ok(asked
             .iter()
             .map(|identifiers| {
