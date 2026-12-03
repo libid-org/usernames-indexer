@@ -7,6 +7,7 @@ use std::{
     collections::BTreeMap,
     fmt,
     str::FromStr,
+    time::Duration,
 };
 
 use alloy::primitives::{
@@ -14,6 +15,10 @@ use alloy::primitives::{
     Address,
     B256,
     U256,
+};
+use serde::{
+    Deserialize,
+    Serialize,
 };
 use sqlx::{
     postgres::PgRow,
@@ -23,6 +28,7 @@ use sqlx::{
 
 use super::{
     sql,
+    stats::Deadline,
     ListedAddress,
     ListedAddressError,
     Store,
@@ -38,6 +44,34 @@ pub struct ListedToken {
     /// A payment under it adds to amounts, but not to counts or
     /// counterparties: anyone can send dust for gas alone.
     pub minimum: U256,
+}
+
+/// How long one batch's statements may take together. The partner's client
+/// gives up after 30 s, and a statement it abandoned holds a connection of
+/// the pool `/v1` and the ENS gateway read through until the deadline.
+pub const CAMPAIGN_DEADLINE: Duration = Duration::from_secs(20);
+
+/// Postgres' code for a statement its `statement_timeout` cancelled.
+const QUERY_CANCELED: &str = "57014";
+
+/// Why a batch's activity has no answer.
+#[derive(Debug, thiserror::Error)]
+pub enum ActivityError {
+    /// The batch's statements ran past [`CAMPAIGN_DEADLINE`].
+    #[error("the batch ran past its deadline of {CAMPAIGN_DEADLINE:?}")]
+    Deadline,
+    /// The database failed otherwise.
+    #[error(transparent)]
+    Database(sqlx::Error),
+}
+
+impl From<sqlx::Error> for ActivityError {
+    fn from(error: sqlx::Error) -> Self {
+        match error.as_database_error().and_then(|e| e.code()) {
+            Some(code) if code == QUERY_CANCELED => Self::Deadline,
+            _ => Self::Database(error),
+        }
+    }
 }
 
 /// Why a listed token does not parse.
@@ -158,7 +192,8 @@ impl Period {
 
 /// A count and the amount it moved in one token, in token units as Postgres
 /// prints a `numeric` sum.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TokenAmount {
     /// The token; EIP-7528 `0xEeee…EEeE` is the chain's own coin.
     pub token: Address,
@@ -169,7 +204,8 @@ pub struct TokenAmount {
 }
 
 /// Payments one way on one chain.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Payments {
     /// Per listed token.
     pub tokens: Vec<TokenAmount>,
@@ -178,7 +214,8 @@ pub struct Payments {
 }
 
 /// A count and the amount it moved in the chain's coin.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Tally {
     /// How many.
     pub count: i64,
@@ -196,7 +233,8 @@ impl Default for Tally {
 }
 
 /// What one set of wallets did on one chain in a period.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ChainActivity {
     /// The chain.
     pub chain_id: i64,
@@ -206,7 +244,8 @@ pub struct ChainActivity {
     pub received: Payments,
     /// Identities bound on this chain, once per wallet and id node.
     pub links: i64,
-    /// Paid referral shares forwarded to it as the referrer node's holder.
+    /// Paid referral shares: forwarded to it as the referrer node's holder at
+    /// the bind, or held and then claimed by it, at the claim.
     pub referrals: Tally,
     /// Refunds it took back, per token.
     pub refunds: Vec<TokenAmount>,
@@ -219,7 +258,8 @@ pub struct ChainActivity {
 
 /// What one set of wallets did in a period, by chain; no chain where it did
 /// nothing.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Activity {
     /// By chain id.
     pub chains: Vec<ChainActivity>,
@@ -465,21 +505,31 @@ impl Store {
     /// each act credited to the one wallet its event names at its block, a
     /// payment between two wallets of one entry not at all, amounts in
     /// `tokens` only, and payments under a token's minimum in no count.
+    /// The statements read one snapshot and share [`CAMPAIGN_DEADLINE`].
     pub async fn activity(
         &self,
         entries: &[Vec<Address>],
         period: Period,
         tokens: &[ListedToken],
-    ) -> Result<Vec<Activity>, sqlx::Error> {
+    ) -> Result<Vec<Activity>, ActivityError> {
         let mut batch = Batch::new(entries, period, tokens);
+        let deadline = Deadline::after(CAMPAIGN_DEADLINE);
         // One connection for the batch's statements, run in turn: the API's
         // pool is small, and a poll is not worth starving its other reads.
-        let mut conn = self.pool.acquire().await?;
-        let sent = batch.rows(&mut conn, sql::CAMPAIGN_SENT).await?;
-        let received = batch.rows(&mut conn, sql::CAMPAIGN_RECEIVED).await?;
-        let referrals = batch.rows(&mut conn, sql::CAMPAIGN_REFERRALS).await?;
-        let acts = batch.rows(&mut conn, sql::CAMPAIGN_ACTS).await?;
-        drop(conn);
+        let mut tx = self.pool.begin_with(sql::STATS_SNAPSHOT).await?;
+        let sent = batch
+            .rows(deadline.bound(&mut tx).await?, sql::CAMPAIGN_SENT)
+            .await?;
+        let received = batch
+            .rows(deadline.bound(&mut tx).await?, sql::CAMPAIGN_RECEIVED)
+            .await?;
+        let referrals = batch
+            .rows(deadline.bound(&mut tx).await?, sql::CAMPAIGN_REFERRALS)
+            .await?;
+        let acts = batch
+            .rows(deadline.bound(&mut tx).await?, sql::CAMPAIGN_ACTS)
+            .await?;
+        tx.commit().await?;
         batch.payments(sent, |chain| &mut chain.sent);
         batch.payments(received, |chain| &mut chain.received);
         batch.referrals(referrals);

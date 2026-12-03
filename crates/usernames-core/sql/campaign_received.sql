@@ -7,12 +7,16 @@
 -- are paid referrals: neither counts. Only the listed tokens count ($5, $6
 -- pairwise, the chain's coin among them); a payment under its token's
 -- minimum ($7) adds to the amount but not to the count or the
--- counterparties. A row with no token counts the distinct wallets paying on
--- that chain.
+-- counterparties. A sender counts as a counterparty only once it held an
+-- identity (a `holder` row) in a second before the payment's block:
+-- throwaway wallets can pass one minimum round through deposit and claim for
+-- gas alone, and a bind later in the payment's second came after it. A row
+-- with no token counts the distinct wallets paying on that chain.
 --
 -- Each wallet seeks its own history in the period; a claim reads its round's
 -- deposits by the round's key, and the refunds by the node's history between
--- the round's first deposit and the claim.
+-- the round's first deposit and the claim; each distinct sender seeks its
+-- first `holder` row in its own history once.
 WITH e AS MATERIALIZED (
     SELECT DISTINCT entry, wallet
     FROM unnest($1::int[], $2::bytea[]) AS e (entry, wallet)
@@ -45,11 +49,12 @@ WITH e AS MATERIALIZED (
     FROM paid p
     JOIN k ON k.chain_id = p.chain_id AND k.token = p.token
 ), moves AS (
-    SELECT p.entry, p.chain_id, p.token, p.minimum, p.amount, p.sender AS counterparty
+    SELECT p.entry, p.chain_id, p.token, p.minimum, p.block_time, p.amount,
+           p.sender AS counterparty
     FROM listed p
     WHERE p.kind = 'forwarded'
     UNION ALL
-    SELECT p.entry, p.chain_id, p.token, p.minimum, n.net, n.sender
+    SELECT p.entry, p.chain_id, p.token, p.minimum, p.block_time, n.net, n.sender
     FROM listed p
     CROSS JOIN LATERAL (
         SELECT f.block_time
@@ -81,15 +86,26 @@ WITH e AS MATERIALIZED (
         ) s
         GROUP BY s.sender) n
     WHERE p.kind = 'claimed'
+), scored AS MATERIALIZED (
+    -- Each payment's sender is tested on its own: a seek that stops at the
+    -- first identity it held in a second before the payment.
+    SELECT m.entry, m.chain_id, m.token, m.amount, m.minimum, m.counterparty,
+           EXISTS (
+               SELECT 1
+               FROM names.address_events h
+               WHERE h.address = m.counterparty AND h.block_time < m.block_time
+                 AND 'holder' = ANY (h.roles)) AS identified
+    FROM moves m
+    WHERE m.amount > 0
+      AND m.counterparty NOT IN (SELECT wallet FROM splitters)
+      AND NOT EXISTS (
+          SELECT 1 FROM e o WHERE o.entry = m.entry AND o.wallet = m.counterparty)
 )
-SELECT m.entry, m.chain_id, m.token,
-       count(*) FILTER (WHERE m.amount >= m.minimum) AS count,
-       sum(m.amount)::text AS amount,
-       count(DISTINCT m.counterparty) FILTER (WHERE m.amount >= m.minimum) AS counterparties
-FROM moves m
-WHERE m.amount > 0
-  AND m.counterparty NOT IN (SELECT wallet FROM splitters)
-  AND NOT EXISTS (
-      SELECT 1 FROM e o WHERE o.entry = m.entry AND o.wallet = m.counterparty)
-GROUP BY GROUPING SETS ((m.entry, m.chain_id, m.token), (m.entry, m.chain_id))
-ORDER BY m.entry, m.chain_id, m.token NULLS FIRST
+SELECT s.entry, s.chain_id, s.token,
+       count(*) FILTER (WHERE s.amount >= s.minimum) AS count,
+       sum(s.amount)::text AS amount,
+       count(DISTINCT s.counterparty) FILTER (WHERE s.amount >= s.minimum AND s.identified)
+           AS counterparties
+FROM scored s
+GROUP BY GROUPING SETS ((s.entry, s.chain_id, s.token), (s.entry, s.chain_id))
+ORDER BY s.entry, s.chain_id, s.token NULLS FIRST

@@ -118,4 +118,23 @@ impl IndexedChain {
             .expect("the clock moves");
         provider.anvil_mine(Some(1), None).await.expect("mine");
     }
+
+    /// Mines every block from here on at the latest block's time, until
+    /// [`IndexedChain::start_clock`].
+    pub async fn stop_clock(&self) {
+        self.node
+            .provider
+            .anvil_set_block_timestamp_interval(0)
+            .await
+            .expect("the clock stops");
+    }
+
+    /// Mines blocks at the wall clock's time again.
+    pub async fn start_clock(&self) {
+        self.node
+            .provider
+            .anvil_remove_block_timestamp_interval()
+            .await
+            .expect("the clock starts");
+    }
 }
