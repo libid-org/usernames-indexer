@@ -36,6 +36,5 @@ alloy = { workspace = true, features = ["signer-local", "node-bindings"] }
 futures-util.workspace = true
 http-body-util.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["test-util"] }
 tower = { workspace = true, features = ["util"] }
 url.workspace = true

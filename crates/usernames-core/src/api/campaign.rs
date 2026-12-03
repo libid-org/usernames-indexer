@@ -26,7 +26,6 @@ use axum::{
         DefaultBodyLimit,
         State,
     },
-    http::header::RETRY_AFTER,
     middleware::{
         self,
         Next,
@@ -44,12 +43,9 @@ use tokio::{
     time,
 };
 
-use self::{
-    access::Refusal,
-    request::{
-        Refused,
-        Request,
-    },
+use self::request::{
+    Refused,
+    Request,
 };
 pub use self::{
     access::{
@@ -141,16 +137,17 @@ impl AppState {
     }
 }
 
-/// The key, then its budget, checked from the headers before any extractor
-/// reads the body: a caller without a key costs no body read.
+/// The key, checked from the headers before any extractor reads the body:
+/// a caller without a key costs no body read.
 async fn admit(
     State(access): State<Arc<Access>>,
     request: extract::Request,
     next: Next,
 ) -> Response {
-    match access.admit(request.headers()) {
-        Ok(()) => next.run(request).await,
-        Err(refusal) => refusal.into_response(),
+    if access.admits(request.headers()) {
+        next.run(request).await
+    } else {
+        ApiError::unauthorized().into_response()
     }
 }
 
@@ -163,23 +160,6 @@ async fn activity(
     state.answer(body).await
 }
 
-/// A refused key: 401, or 429 with the whole seconds until it may call.
-impl IntoResponse for Refusal {
-    fn into_response(self) -> Response {
-        match self {
-            Self::Unauthorized => ApiError::unauthorized().into_response(),
-            Self::Limited(after) => {
-                let seconds = after.as_secs() + u64::from(after.subsec_nanos() > 0);
-                (
-                    [(RETRY_AFTER, seconds.to_string())],
-                    ApiError::rate_limited(),
-                )
-                    .into_response()
-            }
-        }
-    }
-}
-
 impl CampaignState {
     /// The answer to an admitted request.
     async fn answer(
@@ -190,7 +170,6 @@ impl CampaignState {
         let request: Request =
             serde_json::from_slice(&body).map_err(|_| ApiError::campaign_body())?;
         let (entries, period) = request.rows().map_err(|refused| match refused {
-            Refused::NotOneList => ApiError::campaign_body(),
             Refused::TooMany => ApiError::too_many_identifiers(),
             Refused::EmptyPeriod => ApiError::empty_period(),
         })?;
