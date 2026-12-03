@@ -21,7 +21,9 @@ pub struct ActivityAnswer {
     /// The records.
     pub data: Vec<Record>,
     /// Each chain the store holds: activity after its `lastIndexedBlock` is
-    /// not in the answer yet.
+    /// not in the answer yet. A period's answer is final once every chain
+    /// answers `lagBlocks` of at most 32 and an `indexerReportedAt` at least
+    /// 600 seconds after `to`.
     pub chains: Vec<ChainStatus>,
 }
 
