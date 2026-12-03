@@ -65,6 +65,8 @@ const TAKEN: u64 = 43217;
 const BACK: u64 = 43218;
 const SAME_SECOND_RETIRE: u64 = 43219;
 const TWO_TOKENS: u64 = 43220;
+const REACH_A: u64 = 43221;
+const REACH_B: u64 = 43222;
 
 /// What a proof reports for `handle` under user id `id`, read at `observed_at`.
 fn proof(handle: Handle, id: &'static str, observed_at: u64) -> Proof {
@@ -438,6 +440,9 @@ async fn a_claim_joins_the_claimers_identity_at_the_claim() {
         .bind(b, proof(h2, "7842", 3000), Disclose::Name, U256::ZERO)
         .await;
     chain.libid.claim(b, h2).await;
+    // A later second than the claims: the bind after them joins nobody
+    // because it follows them, not because it shares their second.
+    chain.wait(2).await;
     chain
         .libid
         .bind(b, proof(h1, "7843", 4000), Disclose::Name, U256::ZERO)
@@ -1050,6 +1055,64 @@ async fn one_identity_on_two_chains_is_a_link_on_each() {
         .try_into()
         .expect("one entry");
     assert_eq!((activity.links, activity.published), (2, 2));
+}
+
+/// Reach reads each chain apart: a rename on one chain retires the username
+/// there only, and a step back on the other chain sees only that chain's
+/// history of the username.
+#[tokio::test]
+async fn reach_reads_each_chain_apart() {
+    let pool = db::connect_and_migrate(&database_url())
+        .await
+        .expect("database");
+    // Both chains derive their accounts from one seed no other suite uses.
+    let mut a = IndexedChain::start_seeded(&pool, REACH_A, REACH_A).await;
+    let mut b = IndexedChain::start_seeded(&pool, REACH_B, REACH_A).await;
+    let &[_, wa, wb, wc, ..] = a.node.accounts() else {
+        panic!("anvil has fewer than four accounts");
+    };
+    let (hx, hy) = (
+        Handle(KnownPlatform::X, "apart_x"),
+        Handle(KnownPlatform::X, "apart_y"),
+    );
+    b.libid
+        .bind(wb, proof(hx, "7951", 1000), Disclose::Name, U256::ZERO)
+        .await;
+    a.libid
+        .bind(wa, proof(hx, "7951", 2000), Disclose::Name, U256::ZERO)
+        .await;
+    // Renamed on A: hx is retired there, after B's bind.
+    a.libid
+        .bind(wa, proof(hy, "7951", 3000), Disclose::Name, U256::ZERO)
+        .await;
+    let end = a.now().await.max(b.now().await) + 1;
+    // B's blocks pass A's, so A's retire falls between B's two binds by
+    // block as well as by time.
+    for _ in 0..20 {
+        b.wait(1).await;
+    }
+    // On B the identity takes hx again from another wallet after the end.
+    b.libid
+        .bind(wc, proof(hx, "7951", 4000), Disclose::Name, U256::ZERO)
+        .await;
+    a.index(&pool).await;
+    b.index(&pool).await;
+
+    let identifiers = [
+        Identifier::HandleNode(a.libid.node(hx).await),
+        Identifier::IdNode(KnownPlatform::X.id_node("7951")),
+    ];
+    let reached = Store::new(pool)
+        .reach(
+            &identifiers,
+            Period::new(0, end).expect("a period"),
+            &Deadline::after(CAMPAIGN_DEADLINE),
+        )
+        .await
+        .expect("reach");
+    let mut both = vec![wa, wb];
+    both.sort();
+    assert_eq!(reached, vec![vec![wb], both]);
 }
 
 /// Every payment counts, whatever its sender: a loop through wallets that
