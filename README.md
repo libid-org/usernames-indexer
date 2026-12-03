@@ -272,9 +272,9 @@ chain's confirmed head, and `indexerReportedAt`.
 
 **Final figures.** A period's answer is final once every chain answers
 `lagBlocks` of at most 32 and an `indexerReportedAt` at least 600 seconds
-after `to`. Each identifier reaches the wallet it was linked to at `to`, so a
-later re-link changes nothing, and an identity first linked after `to` is not
-found for that period. At a report, a chain's index stops at most `CONFIRMATIONS` +
+after `to`. Each identifier reaches the wallet it was linked to at `to`. An
+identity first linked after `to` is not found for that period, and so is one
+re-linked after `to` whose handle at `to` another identity has taken since. At a report, a chain's index stops at most `CONFIRMATIONS` +
 `lagBlocks` blocks short of the head its cycle read: on the slowest served
 chain, Ethereum at 12 seconds a block, (5 + 32) × 12 s = 444 s, under the
 600 s; every other served chain's tail is shorter.
@@ -371,12 +371,8 @@ read runs past 20 seconds. Send batches one or
 two at a time: the slots keep the connections `/v1` and the ENS gateway read
 through.
 
-**What lengthens a read.** Anyone can lengthen a batch's read at their own
-gas, by one row per payment, in every poll that asks the row it touches: a
-dust deposit into a round a row's wallet claimed (`received`); a payment sent
-to a claimer before its first own payment (`active`); and for an
-`x_username` or `email`, a payment to that handle since its last bind, which
-`reach` reads past to find the bind. A read past 20 seconds answers `busy`.
+**Read time** grows with the on-chain activity around the rows a batch asks.
+A batch answered `busy` at its 20 seconds answers when sent smaller.
 
 **Data.** Every chain the store holds, each from its registry's deployment
 block to `last_indexed_block`. A wallet is reached through the identities it

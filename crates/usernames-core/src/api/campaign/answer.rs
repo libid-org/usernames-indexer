@@ -24,8 +24,9 @@ pub struct ActivityAnswer {
     /// not in the answer yet. A period's answer is final once every chain
     /// answers `lagBlocks` of at most 32 and an `indexerReportedAt` at least
     /// 600 seconds after `to`: each identifier reaches the wallet it was
-    /// linked to at `to`, so a later re-link changes nothing, and an identity
-    /// first linked after `to` is not found for that period.
+    /// linked to at `to`. An identity first linked after `to` is not found
+    /// for that period, and so is one re-linked after `to` whose handle at
+    /// `to` another identity has taken since.
     pub chains: Vec<ChainStatus>,
 }
 
