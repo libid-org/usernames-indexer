@@ -31,6 +31,7 @@ use alloy::{
         TransactionRequest,
     },
     sol_types::{
+        SolCall,
         SolConstructor,
         SolValue,
     },
@@ -514,6 +515,39 @@ impl Libid {
         self.send(request.from(payer).value(amount)).await
     }
 
+    /// A second token for the escrow: an ERC-20 anybody mints and moves.
+    pub async fn deploy_token(&self) -> Address {
+        let code: Bytes = TEST_TOKEN.trim().parse().expect("the token's bytecode");
+        self.registry
+            .provider()
+            .mined(TransactionRequest::default().with_deploy_code(code))
+            .await
+            .contract_address
+            .expect("the token is deployed")
+    }
+
+    /// `payer` mints `amount` of `token` and sends it to a handle by its
+    /// node; the block the deposit landed in.
+    pub async fn deposit_token(
+        &self,
+        payer: Address,
+        handle: Handle,
+        token: Address,
+        amount: u64,
+    ) -> u64 {
+        let node = self.node(handle).await;
+        let amount = U256::from(amount);
+        let mint = TransactionRequest::default()
+            .to(token)
+            .with_input(token::mintCall { to: payer, amount }.abi_encode());
+        self.send(mint.from(payer)).await;
+        let request = self
+            .escrow
+            .deposit(handle.0.id(), node, token, amount)
+            .into_transaction_request();
+        self.send(request.from(payer)).await
+    }
+
     /// `holder` takes what waits for its handle.
     pub async fn claim(&self, holder: Address, handle: Handle) {
         self.claim_to(holder, handle, holder).await
@@ -583,6 +617,17 @@ impl Libid {
     /// Send `request`; the block it landed in.
     async fn send(&self, request: TransactionRequest) -> u64 {
         self.registry.provider().block_of(request).await
+    }
+}
+
+/// `contracts/TestToken.sol` built by `forge build` with solc 0.8.28: its
+/// `bytecode.object`.
+const TEST_TOKEN: &str = include_str!("../contracts/TestToken.bin");
+
+mod token {
+    alloy::sol! {
+        /// Credits `amount` to `to`; anybody may call it.
+        function mint(address to, uint256 amount) external;
     }
 }
 
