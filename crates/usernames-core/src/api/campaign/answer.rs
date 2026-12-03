@@ -25,8 +25,8 @@ pub struct ActivityAnswer {
     /// answers `lagBlocks` of at most 32 and an `indexerReportedAt` at least
     /// 600 seconds after `to`: each identifier reaches the wallet it was
     /// linked to at `to`. An identity first linked after `to` is not found
-    /// for that period, and so is one re-linked after `to` whose handle at
-    /// `to` another identity has taken since.
+    /// for that period, and so is one that, after `to`, re-linked away from a
+    /// username another account had taken.
     pub chains: Vec<ChainStatus>,
 }
 
