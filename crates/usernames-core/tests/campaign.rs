@@ -22,7 +22,6 @@ use usernames_core::{
             ActivityError,
             ChainActivity,
             Identifier,
-            Payments,
             Period,
             Tally,
             TokenAmount,
@@ -82,14 +81,58 @@ fn proof(handle: Handle, id: &'static str, observed_at: u64) -> Proof {
 
 /// Payments in the chain's coin: `count` of them moving `amount`, with
 /// `counterparties` wallets on the other side.
-fn coin(count: i64, amount: u64, counterparties: i64) -> Payments {
-    Payments {
+fn coin(count: i64, amount: u64, counterparties: i64) -> Paid {
+    Paid {
         tokens: vec![TokenAmount {
             token: NATIVE_COIN,
             count,
             amount: amount.to_string(),
         }],
         counterparties,
+    }
+}
+
+/// Payments one way: per token on the test's chain, and the distinct
+/// wallets on the other side over every chain.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Paid {
+    tokens: Vec<TokenAmount>,
+    counterparties: i64,
+}
+
+/// What one entry did, as the test's chain alone shows it: each test runs
+/// on accounts no other chain uses, so the counterparties over every chain
+/// are this chain's.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Seen {
+    sent: Paid,
+    received: Paid,
+    links: i64,
+    referrals: Tally,
+    published: i64,
+}
+
+impl Seen {
+    /// `activity` on `chain_id`, zeros where it did nothing there.
+    fn of(activity: Activity, chain_id: i64) -> Self {
+        let chain = activity
+            .chains
+            .into_iter()
+            .find(|chain| chain.chain_id == chain_id)
+            .unwrap_or_default();
+        Self {
+            sent: Paid {
+                tokens: chain.sent,
+                counterparties: activity.sent_counterparties,
+            },
+            received: Paid {
+                tokens: chain.received,
+                counterparties: activity.received_counterparties,
+            },
+            links: chain.links,
+            referrals: chain.referrals,
+            published: chain.published,
+        }
     }
 }
 
@@ -137,33 +180,19 @@ impl Campaign {
 
     /// What each entry did in `[from, to)` on this chain, nothing where it
     /// did nothing.
-    async fn activity(
-        &self,
-        entries: &[Vec<Address>],
-        from: u64,
-        to: u64,
-    ) -> Vec<ChainActivity> {
+    async fn activity(&self, entries: &[Vec<Address>], from: u64, to: u64) -> Vec<Seen> {
         let period = Period::new(from, to).expect("a period");
         self.store
             .activity(entries, period)
             .await
             .expect("the activity")
             .into_iter()
-            .map(|activity| {
-                activity
-                    .chains
-                    .into_iter()
-                    .find(|chain| chain.chain_id == self.chain_id())
-                    .unwrap_or(ChainActivity {
-                        chain_id: self.chain_id(),
-                        ..ChainActivity::default()
-                    })
-            })
+            .map(|activity| Seen::of(activity, self.chain_id()))
             .collect()
     }
 
     /// Everything this chain did so far, and up to an hour on.
-    async fn so_far(&self, entries: &[Vec<Address>]) -> Vec<ChainActivity> {
+    async fn so_far(&self, entries: &[Vec<Address>]) -> Vec<Seen> {
         let to = self.chain.now().await + 3600;
         self.activity(entries, 0, to).await
     }
@@ -259,12 +288,11 @@ async fn the_worked_example_counts_each_act_once() {
     };
     assert_eq!(
         alone,
-        ChainActivity {
-            chain_id: campaign.chain_id(),
+        Seen {
             sent: coin(1, 30, 1),
             // P's forward, Q's claimed deposit and W2's forward; the
             // splitter's forward of the share is the referral below.
-            received: Payments {
+            received: Paid {
                 tokens: vec![TokenAmount {
                     token: NATIVE_COIN,
                     count: 3,
@@ -275,48 +303,37 @@ async fn the_worked_example_counts_each_act_once() {
             links: 2,
             referrals: referral.clone(),
             published: 1,
-            ..ChainActivity::default()
         }
     );
     assert_eq!(
         second,
-        ChainActivity {
-            chain_id: campaign.chain_id(),
+        Seen {
             sent: coin(1, 5, 1),
             links: 1,
             published: 1,
-            ..ChainActivity::default()
+            ..Seen::default()
         }
     );
     assert_eq!(
         both,
-        ChainActivity {
-            chain_id: campaign.chain_id(),
+        Seen {
             sent: coin(1, 30, 1),
             // P's forward and Q's claimed deposit; Q is no counterparty.
             received: coin(2, 120, 1),
             links: 3,
             referrals: referral,
             published: 2,
-            ..ChainActivity::default()
         }
     );
     assert_eq!(
         binder,
-        ChainActivity {
-            chain_id: campaign.chain_id(),
+        Seen {
             links: 1,
-            bind_fees: Tally {
-                count: 1,
-                amount: BIND_FEE.to_string(),
-            },
-            ..ChainActivity::default()
+            ..Seen::default()
         }
     );
-    // The splitter's forward is the referral, never a send, and the fees
-    // it received are no fees it paid.
-    assert_eq!(splitting.sent, Payments::default());
-    assert_eq!(splitting.bind_fees, Tally::default());
+    // The splitter's forward is the referral, never a send.
+    assert_eq!(splitting.sent, Paid::default());
 }
 
 /// A wallet paying a handle it binds later, then claiming it, sends and
@@ -344,7 +361,7 @@ async fn a_self_payment_counts_nowhere() {
         .await
         .try_into()
         .expect("one entry");
-    assert_eq!(holder.sent, Payments::default());
+    assert_eq!(holder.sent, Paid::default());
     assert_eq!(holder.received, coin(1, 9, 1));
 }
 
@@ -379,14 +396,6 @@ async fn a_claim_delivers_what_the_sender_still_had_booked() {
         .try_into()
         .expect("two entries");
     assert_eq!(payer.sent, coin(1, 7, 1));
-    assert_eq!(
-        payer.refunds,
-        vec![TokenAmount {
-            token: NATIVE_COIN,
-            count: 1,
-            amount: "10".to_string(),
-        }]
-    );
     assert_eq!(holder.received, coin(2, 12, 2));
 
     // Before the claim, nothing was delivered.
@@ -395,7 +404,7 @@ async fn a_claim_delivers_what_the_sender_still_had_booked() {
         .await
         .try_into()
         .expect("one entry");
-    assert_eq!(payer.sent, Payments::default());
+    assert_eq!(payer.sent, Paid::default());
 }
 
 /// A username taken by another account keeps what it received before with
@@ -557,7 +566,7 @@ async fn a_held_share_counts_for_its_claimer_at_the_claim() {
     );
     // The share reached W through the splitter's deposit: a referral, not a
     // payment received.
-    assert_eq!(claimer.received, Payments::default());
+    assert_eq!(claimer.received, Paid::default());
 }
 
 /// One identity bound on two chains is a link on each, and a name
@@ -691,10 +700,12 @@ fn an_activity_reads_back_from_its_json() {
     let activity = Activity {
         chains: vec![ChainActivity {
             chain_id: 1,
-            received: coin(2, 21, 1),
+            received: coin(2, 21, 1).tokens,
             links: 1,
             ..ChainActivity::default()
         }],
+        sent_counterparties: 0,
+        received_counterparties: 1,
     };
     let json = serde_json::to_string(&activity).expect("an activity writes");
     let back: Activity = serde_json::from_str(&json).expect("an activity reads");
@@ -732,11 +743,10 @@ async fn each_act_counts_in_the_second_of_its_block() {
     };
     campaign.identify(&[p]).await;
     let chain = &mut campaign.chain;
-    let (hw, hn, hr, hq) = (
+    let (hw, hn, hr) = (
         Handle(KnownPlatform::X, "edges_w"),
         Handle(KnownPlatform::X, "edges_n"),
         Handle(KnownPlatform::X, "edges_r"),
-        Handle(KnownPlatform::X, "edges_q"),
     );
     chain
         .libid
@@ -756,7 +766,6 @@ async fn each_act_counts_in_the_second_of_its_block() {
         .libid
         .bind(w, proof(hr, "7103", 1000), Disclose::Text, U256::ZERO)
         .await;
-    chain.libid.deposit(p, hq, 9).await;
 
     chain.wait(10).await;
     chain.libid.deposit(p, hw, 50).await;
@@ -781,33 +790,25 @@ async fn each_act_counts_in_the_second_of_its_block() {
     chain.wait(10).await;
     chain.libid.claim(w, hr).await;
     let claimed = chain.now().await;
-    chain.libid.pass_refund_grace().await;
-    chain.wait(10).await;
-    chain.libid.refund(p, hq).await;
-    let refunded = chain.now().await;
     chain.wait(10).await;
     chain.index(&pool).await;
 
-    let window = async |from: u64| -> [ChainActivity; 2] {
+    let window = async |from: u64| -> [Seen; 2] {
         campaign
             .activity(&[vec![w], vec![p]], from, from + 1)
             .await
             .try_into()
             .expect("two entries")
     };
-    let nothing = ChainActivity {
-        chain_id: campaign.chain_id(),
-        ..ChainActivity::default()
-    };
     let referral = Tally {
         count: 1,
         amount: share().to_string(),
     };
-    for at in [forward, bound, referred, claimed, refunded] {
+    for at in [forward, bound, referred, claimed] {
         for beside in [at - 1, at + 1] {
             assert_eq!(
                 window(beside).await,
-                [nothing.clone(), nothing.clone()],
+                [Seen::default(), Seen::default()],
                 "{beside}"
             );
         }
@@ -821,15 +822,6 @@ async fn each_act_counts_in_the_second_of_its_block() {
     assert_eq!(holder.referrals, referral);
     let [holder, _] = window(claimed).await;
     assert_eq!(holder.referrals, referral);
-    let [_, payer] = window(refunded).await;
-    assert_eq!(
-        payer.refunds,
-        vec![TokenAmount {
-            token: NATIVE_COIN,
-            count: 1,
-            amount: "9".to_string(),
-        }]
-    );
 }
 
 /// One wallet reached by its X id, its email and itself is one wallet, and
