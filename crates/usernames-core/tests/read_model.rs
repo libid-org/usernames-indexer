@@ -1654,7 +1654,23 @@ async fn a_writer_whose_chain_was_prepared_again_writes_nothing() {
         .set_deploy_block(9)
         .await
         .expect("a write that lands nowhere");
-    assert_eq!(chains.store.state().await.unwrap(), before);
+    let after = chains.store.state().await.unwrap();
+    // `valid_for` counts down by the database's clock between the two reads;
+    // a stale touch would have cut it to 60 seconds.
+    assert!(
+        after.valid_for > Some(60) && after.valid_for <= before.valid_for,
+        "{after:?}"
+    );
+    assert_eq!(
+        ChainState {
+            valid_for: None,
+            ..after
+        },
+        ChainState {
+            valid_for: None,
+            ..before
+        }
+    );
 
     // The writer that prepared the chain last writes as before.
     current
