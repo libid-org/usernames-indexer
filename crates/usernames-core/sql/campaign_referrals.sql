@@ -1,5 +1,5 @@
--- The paid referrals each entry's wallets earned in [$3, $4), by entry and
--- chain, with the share in the chain's coin:
+-- How many paid referrals each entry's wallets earned in [$3, $4), one row
+-- per entry:
 -- - a share the escrow forwarded at the bind, credited to the wallet whose
 --   bind of the referrer node was the last before the `Referred` on that
 --   chain, at the `Referred`;
@@ -29,10 +29,10 @@ WITH e AS MATERIALIZED (
      AND x.log_index = a.log_index
      AND x.kind = 'identity_bound' AND x.holder = e.wallet
 ), forwarded AS (
-    SELECT n.entry, r.chain_id, r.share
+    SELECT n.entry
     FROM nodes n
     CROSS JOIN LATERAL (
-        SELECT r.chain_id, r.block_number, r.log_index, r.share
+        SELECT r.chain_id, r.block_number, r.log_index
         FROM names.referrals r
         WHERE r.referrer_node = n.handle_node
           AND r.block_time >= $3 AND r.block_time < $4
@@ -64,7 +64,7 @@ WITH e AS MATERIALIZED (
     -- A held share is deposited into the round it waits in, so it follows
     -- the round's first deposit; the claim settles every one of them. The
     -- round names it, not `delivery`, which the claim rewrites in place.
-    SELECT c.entry, c.chain_id, r.share
+    SELECT c.entry
     FROM claims c
     CROSS JOIN LATERAL (
         SELECT f.block_time
@@ -74,18 +74,18 @@ WITH e AS MATERIALIZED (
         ORDER BY f.block_number, f.log_index
         LIMIT 1) f
     CROSS JOIN LATERAL (
-        SELECT r.share
+        SELECT 1
         FROM names.referrals r
         WHERE r.referrer_node = c.handle_node
           AND r.block_time >= f.block_time AND r.block_time <= c.block_time
           AND r.chain_id = c.chain_id AND r.token = c.token AND r.round = c.round
           AND r.outcome = 'paid') r
 )
-SELECT p.entry, p.chain_id, count(*) AS count, sum(p.share)::text AS share
+SELECT p.entry, count(*) AS count
 FROM (
-    SELECT entry, chain_id, share FROM forwarded
+    SELECT entry FROM forwarded
     UNION ALL
-    SELECT entry, chain_id, share FROM held
+    SELECT entry FROM held
 ) p
-GROUP BY p.entry, p.chain_id
-ORDER BY p.entry, p.chain_id
+GROUP BY p.entry
+ORDER BY p.entry
