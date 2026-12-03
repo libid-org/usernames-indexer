@@ -55,35 +55,30 @@ impl CampaignPlans for PgConnection {
             ]),
             text: self.generic_plan(sql::CAMPAIGN_REACH).await,
         });
-        // The long history, the claimer of the deep round, and a wallet the
-        // volume holds nothing for, each its own entry; a period over all of
-        // plan_campaign.sql's blocks.
-        let wallets = [0xCA, 0xCB, 2].map(|byte| Address::repeat_byte(byte).to_vec());
-        let entries = [0, 1, 2];
-        // `sent` and `received` also take the listed tokens: the coin and a
-        // token nobody moved, on chain 1.
-        let listed_chains = [1_i64, 1];
-        let listed_tokens = [0xEE, 0xE5].map(|byte| Address::repeat_byte(byte).to_vec());
+        // The long history, the claimer of the deep round, a wallet the
+        // volume holds nothing for, and the sender behind 3000 forwards, each
+        // its own entry; a period over all of plan_campaign.sql's blocks.
+        let wallets =
+            [0xCA, 0xCB, 2, 0xC5].map(|byte| Address::repeat_byte(byte).to_vec());
+        let entries = [0, 1, 2, 3];
         let history: &[&str] = &[
             "address_events_history_idx:address,block_time",
             "events_pkey",
         ];
-        // Only `sent` limits its first-deposit seeks to the round's first:
-        // `received` reads each round's deposits by that index, to net them
-        // per sender. Only `received` checks its senders' identities.
-        for (name, generic, statement, seeks, first_only, senders, listing) in [
+        // Only `received` reads a node's history, between a claimed round's
+        // first deposit and its claim; `paid` reaches a deposit's claim
+        // through the node's binds and the binders' own claims.
+        for (name, generic, statement, seeks, walks_nodes) in [
             (
-                "campaign sent",
-                "campaign sent, generic",
-                sql::CAMPAIGN_SENT,
+                "campaign paid",
+                "campaign paid, generic",
+                sql::CAMPAIGN_PAID,
                 &[
                     "address_events_history_idx:address,block_time",
                     "events_pkey",
-                    "events_first_deposit_idx:handle_node,chain_id,token,round",
+                    "events_binds_idx:handle_node,chain_id",
                 ][..],
-                true,
                 false,
-                true,
             ),
             (
                 "campaign received",
@@ -95,8 +90,6 @@ impl CampaignPlans for PgConnection {
                     "events_first_deposit_idx:handle_node,chain_id,token,round",
                     "events_handle_history_idx:handle_node,block_time",
                 ][..],
-                false,
-                true,
                 true,
             ),
             (
@@ -110,8 +103,6 @@ impl CampaignPlans for PgConnection {
                     "events_binds_idx:handle_node,chain_id",
                     "events_first_deposit_idx:handle_node,chain_id,token,round",
                 ][..],
-                true,
-                false,
                 false,
             ),
             (
@@ -119,21 +110,14 @@ impl CampaignPlans for PgConnection {
                 "campaign acts, generic",
                 sql::CAMPAIGN_ACTS,
                 history,
-                true,
-                false,
                 false,
             ),
         ] {
-            let explained = explain(statement);
-            let mut query = sqlx::query_scalar::<_, String>(&explained)
+            let text = sqlx::query_scalar::<_, String>(&explain(statement))
                 .bind(entries)
                 .bind(&wallets)
                 .bind(99_000_i64)
-                .bind(200_000_i64);
-            if listing {
-                query = query.bind(listed_chains).bind(&listed_tokens);
-            }
-            let text = query
+                .bind(200_000_i64)
                 .fetch_all(&mut *self)
                 .await
                 .unwrap_or_else(|e| panic!("{name}: {e}"))
@@ -145,8 +129,8 @@ impl CampaignPlans for PgConnection {
                     text,
                 }
                 .reading_no_chain_index()
-                .reading_first_deposits_once(first_only)
-                .reading_senders_once(senders),
+                .reading_first_deposits_once(!walks_nodes)
+                .reading_node_history(walks_nodes),
             );
             plans.push(
                 Plan {
@@ -155,8 +139,8 @@ impl CampaignPlans for PgConnection {
                     text: self.generic_plan(statement).await,
                 }
                 .reading_no_chain_index()
-                .reading_first_deposits_once(first_only)
-                .reading_senders_once(senders),
+                .reading_first_deposits_once(!walks_nodes)
+                .reading_node_history(walks_nodes),
             );
         }
         plans
@@ -193,10 +177,10 @@ trait CampaignPlan: Sized {
     /// first deposit, not its whole deposit list for each wallet.
     fn reading_first_deposits_once(self, first_only: bool) -> Self;
 
-    /// When `senders`, panics unless the identity seek (`address_events h`)
-    /// is bound by each sender's last payment (`max(`): one seek per sender,
-    /// not one per payment.
-    fn reading_senders_once(self, senders: bool) -> Self;
+    /// Unless `walks_nodes`, panics if the plan seeks
+    /// `events_handle_history_idx`: a node's history grows with every
+    /// deposit anyone sends it.
+    fn reading_node_history(self, walks_nodes: bool) -> Self;
 }
 
 impl CampaignPlan for Plan {
@@ -230,23 +214,11 @@ impl CampaignPlan for Plan {
         self
     }
 
-    fn reading_senders_once(self, senders: bool) -> Self {
-        if !senders {
-            return self;
-        }
+    fn reading_node_history(self, walks_nodes: bool) -> Self {
         let Self { name, text, .. } = &self;
-        let mut lines = text
-            .lines()
-            .skip_while(|line| !line.contains("on address_events h "));
-        lines
-            .next()
-            .unwrap_or_else(|| panic!("{name} has no identity seek:\n{text}"));
-        let bound = lines
-            .find(|line| line.contains("Index Cond"))
-            .unwrap_or_else(|| panic!("{name}: an identity seek with no bound:\n{text}"));
         assert!(
-            bound.contains("max("),
-            "{name} seeks a sender's identity per payment:\n{text}"
+            walks_nodes || !text.contains("events_handle_history_idx"),
+            "{name} walks a node's history:\n{text}"
         );
         self
     }

@@ -4,7 +4,7 @@
 --   addresses; it bound 0x..'campaign referrer', which 10000 paid binds
 --   referred, every share forwarded; and it deposited and refunded once in
 --   the round below.
--- 0xcb..cb holds 'campaign round' and claimed its round 0, which 3000
+-- 0xcb..cb bound 'campaign round' and claimed its round 0, which 3000
 --   wallets deposited dust into, in the coin, and 500 of them refunded;
 --   the claim settled 5000 referral shares the round held; the node also
 --   holds 2000 tokens anyone could deposit.
@@ -51,6 +51,12 @@ FROM generate_series(0, 500) i,
                      END AS sender) s;
 INSERT INTO names.events
     (chain_id, block_number, log_index, tx_hash, block_time, kind, handle_node,
+     platform_id, holder, id_node)
+VALUES (1, 139999, 0, sha256('campaign round bind'::bytea), 139999, 'identity_bound',
+        sha256('campaign round'::bytea), decode(repeat('01', 32), 'hex'),
+        decode(repeat('cb', 20), 'hex'), sha256('campaign round id'::bytea));
+INSERT INTO names.events
+    (chain_id, block_number, log_index, tx_hash, block_time, kind, handle_node,
      token, claimer, recipient, round, released)
 VALUES (1, 140000, 0, sha256('campaign claim'::bytea), 140000, 'claimed',
         sha256('campaign round'::bytea), decode(repeat('ee', 20), 'hex'),
@@ -61,6 +67,7 @@ VALUES (1, decode(repeat('ca', 20), 'hex'), 130000, 0, 130000, ARRAY['sender']),
        (1, decode(repeat('ca', 20), 'hex'), 136000, 0, 136000,
         ARRAY['sender', 'recipient']),
        (1, decode(repeat('ca', 20), 'hex'), 140000, 0, 140000, ARRAY['sender']),
+       (1, decode(repeat('cb', 20), 'hex'), 139999, 0, 139999, ARRAY['holder']),
        (1, decode(repeat('cb', 20), 'hex'), 140000, 0, 140000,
         ARRAY['claimer', 'recipient']);
 -- 0xca..ca's bind, and the 10000 referrals of its node.
