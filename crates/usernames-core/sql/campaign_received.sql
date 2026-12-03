@@ -8,8 +8,8 @@
 -- sender counts as a counterparty only once it held an identity (a `holder`
 -- row) in a second before the payment's block: throwaway wallets can pass
 -- one payment round through deposit and claim for gas alone, and a bind
--- later in the payment's second came after it. A row with no token counts
--- the distinct wallets paying on that chain.
+-- later in the payment's second came after it. A row with no chain counts
+-- the distinct wallets paying over every chain.
 --
 -- Each wallet seeks its own history in the period; a claim reads its round's
 -- deposits by the round's key, and the refunds by the node's history between
@@ -95,5 +95,5 @@ SELECT s.entry, s.chain_id, s.token,
        sum(s.amount)::text AS amount,
        count(DISTINCT s.counterparty) FILTER (WHERE s.identified) AS counterparties
 FROM scored s
-GROUP BY GROUPING SETS ((s.entry, s.chain_id, s.token), (s.entry, s.chain_id))
-ORDER BY s.entry, s.chain_id, s.token NULLS FIRST
+GROUP BY GROUPING SETS ((s.entry, s.chain_id, s.token), (s.entry))
+ORDER BY s.entry, s.chain_id NULLS FIRST, s.token
