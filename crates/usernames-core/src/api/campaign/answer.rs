@@ -37,7 +37,8 @@ pub struct ActivityAnswer {
 #[serde(rename_all = "camelCase")]
 pub struct Record {
     /// The identifiers, echoed under the keys they were sent by, malformed
-    /// ones included.
+    /// ones included: snake_case as the request spells them, beside the
+    /// camelCase counts.
     #[serde(flatten)]
     pub asked: Entry,
     /// The sorted person key of each wallet the row reaches; empty when it
