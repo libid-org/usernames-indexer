@@ -263,11 +263,12 @@ async fn a_paid_handle_joins_and_turns_active() {
     let &[_, w1, w2, a, b, z, ..] = chain.node.accounts() else {
         panic!("anvil has fewer than six accounts");
     };
-    let (alice, bob, carol, zed) = (
+    let (alice, bob, carol, zed, nobody) = (
         Handle(KnownPlatform::X, "new_alice"),
         Handle(KnownPlatform::X, "new_bob"),
         Handle(KnownPlatform::X, "new_carol"),
         Handle(KnownPlatform::X, "new_zed"),
+        Handle(KnownPlatform::X, "new_nobody"),
     );
     chain
         .libid
@@ -291,17 +292,20 @@ async fn a_paid_handle_joins_and_turns_active() {
         .bind(w2, proof(carol, "7813", 1000), Disclose::Name, U256::ZERO)
         .await;
     chain.libid.claim(w2, carol).await;
-    chain.wait(10).await;
-    let before_claim = chain.now().await + 1;
-    chain.wait(10).await;
-    // 3. B pays Zed before its claim, which makes it no more active; it
-    // binds Bob and claims; later it pays Zed again.
-    chain.libid.deposit(b, zed, 1).await;
+    // 3. B pays a handle nobody holds before its claim, which makes it no
+    // more active; it binds Bob, and claims after `before_claim`; it takes
+    // its first payment back, which is no payment; later it pays Zed.
+    chain.libid.deposit(b, nobody, 1).await;
     chain
         .libid
         .bind(b, proof(bob, "7814", 1000), Disclose::Name, U256::ZERO)
         .await;
+    chain.wait(10).await;
+    let before_claim = chain.now().await + 1;
+    chain.wait(10).await;
     chain.libid.claim(b, bob).await;
+    chain.libid.pass_refund_grace().await;
+    chain.libid.refund(b, nobody).await;
     chain.wait(10).await;
     let before_paying = chain.now().await + 1;
     chain.wait(10).await;
@@ -326,8 +330,8 @@ async fn a_paid_handle_joins_and_turns_active() {
             .await
             .try_into()
             .expect("one entry");
-        // Carol's bind falls in every period; Bob's claim and payment only
-        // in the later ones.
+        // Carol's bind falls in every period; Bob's claim and B's payment
+        // only in the later ones.
         assert_eq!(person, paid(joined, active), "to {to}");
     }
 }
