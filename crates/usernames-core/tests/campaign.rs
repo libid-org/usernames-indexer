@@ -64,6 +64,7 @@ const REACH_AT: u64 = 43216;
 const TAKEN: u64 = 43217;
 const BACK: u64 = 43218;
 const SAME_SECOND_RETIRE: u64 = 43219;
+const TWO_TOKENS: u64 = 43220;
 
 /// What a proof reports for `handle` under user id `id`, read at `observed_at`.
 fn proof(handle: Handle, id: &'static str, observed_at: u64) -> Proof {
@@ -490,6 +491,50 @@ async fn a_claim_in_the_deposit_second_joins() {
             transfers: 1,
             new_people: 1,
             joined: 1,
+            ..Activity::default()
+        }
+    );
+}
+
+/// A claim in one token closes that token's round only: the payer of a
+/// token the holder never claimed did not get anyone to join.
+#[tokio::test]
+async fn a_claim_joins_only_its_tokens_payer() {
+    let (mut campaign, pool) = Campaign::open(TWO_TOKENS).await;
+    let chain = &mut campaign.chain;
+    let &[_, w, p, q, ..] = chain.node.accounts() else {
+        panic!("anvil has fewer than four accounts");
+    };
+    let hx = Handle(KnownPlatform::X, "two_tokens");
+    let token = chain.libid.deploy_token().await;
+    chain.libid.deposit(p, hx, 10).await;
+    chain.libid.deposit_token(q, hx, token, 10).await;
+    chain
+        .libid
+        .bind(w, proof(hx, "7901", 1000), Disclose::Name, U256::ZERO)
+        .await;
+    chain.libid.claim(w, hx).await;
+    chain.index(&pool).await;
+
+    let [coin, other] = campaign
+        .so_far(&[vec![p], vec![q]])
+        .await
+        .try_into()
+        .expect("two entries");
+    assert_eq!(
+        coin,
+        Activity {
+            transfers: 1,
+            new_people: 1,
+            joined: 1,
+            ..Activity::default()
+        }
+    );
+    assert_eq!(
+        other,
+        Activity {
+            transfers: 1,
+            new_people: 1,
             ..Activity::default()
         }
     );
