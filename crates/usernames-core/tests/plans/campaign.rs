@@ -66,8 +66,8 @@ impl CampaignPlans for PgConnection {
         ];
         // Only `sent` limits its first-deposit seeks to the round's first:
         // `received` reads each round's deposits by that index, to net them
-        // per sender.
-        for (name, generic, statement, seeks, first_only) in [
+        // per sender. Only `received` checks its senders' identities.
+        for (name, generic, statement, seeks, first_only, senders) in [
             (
                 "campaign sent",
                 "campaign sent, generic",
@@ -78,6 +78,7 @@ impl CampaignPlans for PgConnection {
                     "events_first_deposit_idx:handle_node,chain_id,token,round",
                 ][..],
                 true,
+                false,
             ),
             (
                 "campaign received",
@@ -90,6 +91,7 @@ impl CampaignPlans for PgConnection {
                     "events_handle_history_idx:handle_node,block_time",
                 ][..],
                 false,
+                true,
             ),
             (
                 "campaign referrals",
@@ -103,6 +105,7 @@ impl CampaignPlans for PgConnection {
                     "events_first_deposit_idx:handle_node,chain_id,token,round",
                 ][..],
                 true,
+                false,
             ),
             (
                 "campaign acts",
@@ -110,6 +113,7 @@ impl CampaignPlans for PgConnection {
                 sql::CAMPAIGN_ACTS,
                 history,
                 true,
+                false,
             ),
         ] {
             let text = sqlx::query_scalar::<_, String>(&explain(statement))
@@ -128,7 +132,8 @@ impl CampaignPlans for PgConnection {
                     text,
                 }
                 .reading_no_chain_index()
-                .reading_first_deposits_once(first_only),
+                .reading_first_deposits_once(first_only)
+                .reading_senders_once(senders),
             );
             plans.push(
                 Plan {
@@ -137,7 +142,8 @@ impl CampaignPlans for PgConnection {
                     text: self.generic_plan(statement).await,
                 }
                 .reading_no_chain_index()
-                .reading_first_deposits_once(first_only),
+                .reading_first_deposits_once(first_only)
+                .reading_senders_once(senders),
             );
         }
         plans
@@ -173,6 +179,11 @@ trait CampaignPlan: Sized {
     /// `events_first_deposit_idx` sits right under a `Limit`: the round's
     /// first deposit, not its whole deposit list for each wallet.
     fn reading_first_deposits_once(self, first_only: bool) -> Self;
+
+    /// When `senders`, panics unless the identity seek (`address_events h`)
+    /// is bound by each sender's last payment (`max(`): one seek per sender,
+    /// not one per payment.
+    fn reading_senders_once(self, senders: bool) -> Self;
 }
 
 impl CampaignPlan for Plan {
@@ -203,6 +214,27 @@ impl CampaignPlan for Plan {
                 "{name} reads a round's deposits beyond its first:\n{text}"
             );
         }
+        self
+    }
+
+    fn reading_senders_once(self, senders: bool) -> Self {
+        if !senders {
+            return self;
+        }
+        let Self { name, text, .. } = &self;
+        let mut lines = text
+            .lines()
+            .skip_while(|line| !line.contains("on address_events h "));
+        lines
+            .next()
+            .unwrap_or_else(|| panic!("{name} has no identity seek:\n{text}"));
+        let bound = lines
+            .find(|line| line.contains("Index Cond"))
+            .unwrap_or_else(|| panic!("{name}: an identity seek with no bound:\n{text}"));
+        assert!(
+            bound.contains("max("),
+            "{name} seeks a sender's identity per payment:\n{text}"
+        );
         self
     }
 }
