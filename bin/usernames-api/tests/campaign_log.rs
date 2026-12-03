@@ -74,6 +74,8 @@ const X_ID: &str = "7700000011";
 const HANDLE: &str = "campaign_logged";
 const SUB: &str = "7700000012";
 const EMAIL: &str = "campaign.logged@example.com";
+const TELEGRAM_ID: &str = "7700000013";
+const TELEGRAM_HANDLE: &str = "campaign_logged_tg";
 
 /// Every line a subscriber writes, kept to read back.
 #[derive(Clone, Default)]
@@ -139,6 +141,14 @@ async fn the_campaign_log_holds_no_identifier_node_wallet_or_secret() {
         1,
         false,
     ));
+    tx.extend(NamesEvent::bind(
+        HOLDER,
+        KnownPlatform::Telegram,
+        TELEGRAM_ID,
+        TELEGRAM_HANDLE,
+        1,
+        false,
+    ));
     suite.apply_tx(10, tx).await;
 
     let log = Log::default();
@@ -177,6 +187,7 @@ async fn the_campaign_log_holds_no_identifier_node_wallet_or_secret() {
             x_id: Some(X_ID.into()),
             x_username: Some(HANDLE.into()),
             email: Some(EMAIL.into()),
+            telegram_id: Some(TELEGRAM_ID.into()),
         }],
         from: "2023-11-14T00:00:00Z",
         to: "2023-11-16T00:00:00Z",
@@ -211,6 +222,7 @@ async fn the_campaign_log_holds_no_identifier_node_wallet_or_secret() {
         X_ID.to_owned(),
         HANDLE.to_owned(),
         EMAIL.to_owned(),
+        TELEGRAM_ID.to_owned(),
         SECRET.to_owned(),
         KEY.to_owned(),
         KEY_SHA256.to_owned(),
@@ -218,6 +230,7 @@ async fn the_campaign_log_holds_no_identifier_node_wallet_or_secret() {
         hex(x.id_node(X_ID).as_slice()),
         hex(x.handle_node(HANDLE).expect("a handle").as_slice()),
         hex(google.handle_node(EMAIL).expect("an email").as_slice()),
+        hex(KnownPlatform::Telegram.id_node(TELEGRAM_ID).as_slice()),
         hex(answer.data[0].person_keys[0].as_slice()),
     ];
     for needle in needles {
