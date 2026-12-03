@@ -1,12 +1,9 @@
-//! The campaign read: the wallets a batch of identifiers reaches now, and
-//! what each set of wallets did in a period. A person is a holder wallet,
+//! The campaign read: the wallets a batch of identifiers reached at a
+//! period's end, and what each set of wallets did in the period. A person is a holder wallet,
 //! and every act is credited to the one wallet its event names at its block,
 //! so a set of wallets counts each act once.
 
-use std::{
-    str::FromStr,
-    time::Duration,
-};
+use std::time::Duration;
 
 use alloy::primitives::{
     Address,
@@ -27,7 +24,6 @@ use super::{
     stats::Deadline,
     Store,
 };
-use crate::events::EventKind;
 
 /// How long one batch's statements may take together. The partner's client
 /// gives up after 30 s, and a statement it abandoned holds a connection of
@@ -40,8 +36,8 @@ const QUERY_CANCELED: &str = "57014";
 /// Why a batch's activity has no answer.
 #[derive(Debug, thiserror::Error)]
 pub enum ActivityError {
-    /// The batch's statements ran past [`CAMPAIGN_DEADLINE`].
-    #[error("the batch ran past its deadline of {CAMPAIGN_DEADLINE:?}")]
+    /// The batch's statements ran past their budget.
+    #[error("the batch ran past its deadline")]
     Deadline,
     /// The database failed otherwise.
     #[error(transparent)]
@@ -61,11 +57,12 @@ impl From<sqlx::Error> for ActivityError {
 /// an email hashes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Identifier {
-    /// The wallet itself, once any event named it.
+    /// The wallet itself, once it acted as holder, sender or claimer.
     Wallet(Address),
-    /// An identity's id node: its holder on each chain.
+    /// An identity's id node: the holder of its last bind on each chain.
     IdNode(B256),
-    /// A handle's node: its holder on each chain, none once retired.
+    /// A handle's node: the holder of its last bind on each chain, none once
+    /// retired.
     HandleNode(B256),
 }
 
@@ -176,12 +173,12 @@ struct CountRow {
     count: i64,
 }
 
-/// One entry's links or published names.
+/// One entry's links and published names.
 #[derive(FromRow)]
-struct ActRow {
+struct ActsRow {
     entry: i32,
-    kind: String,
-    count: i64,
+    links: i64,
+    published: i64,
 }
 
 /// The entries of a batch as one statement's arrays, and the activity
@@ -252,29 +249,24 @@ impl Batch {
         }
     }
 
-    fn acts(&mut self, rows: Vec<ActRow>) -> Result<(), sqlx::Error> {
+    fn acts(&mut self, rows: Vec<ActsRow>) {
         for row in rows {
-            let kind = EventKind::from_str(&row.kind)
-                .map_err(|e| sqlx::Error::Decode(e.into()))?;
-            let Some(found) = self.entry(row.entry) else {
-                continue;
-            };
-            match kind {
-                EventKind::IdentityBound => found.links = row.count,
-                EventKind::HandlePublished => found.published = row.count,
-                _ => {}
+            if let Some(found) = self.entry(row.entry) {
+                found.links = row.links;
+                found.published = row.published;
             }
         }
-        Ok(())
     }
 }
 
 impl Store {
-    /// The wallets each identifier reaches now, in the identifiers' order:
-    /// none where it reaches nobody.
+    /// The wallets each identifier reached before `period`'s end, in the
+    /// identifiers' order: none where it reached nobody. A re-link after the
+    /// end changes no answer for the period.
     pub async fn reach(
         &self,
         identifiers: &[Identifier],
+        period: Period,
     ) -> Result<Vec<Vec<Address>>, sqlx::Error> {
         let numbers: Vec<i32> = (0..).take(identifiers.len()).collect();
         let kinds: Vec<&str> = identifiers.iter().map(Identifier::kind).collect();
@@ -283,6 +275,7 @@ impl Store {
             .bind(numbers)
             .bind(kinds)
             .bind(keys)
+            .bind(period.to)
             .fetch_all(&self.pool)
             .await?;
         let mut reached = vec![Vec::new(); identifiers.len()];
@@ -301,14 +294,15 @@ impl Store {
     /// each act credited to the one wallet its event names at its block, a
     /// payment, invite or claim between two wallets of one entry not at all,
     /// and every token and amount counted. The statements read one snapshot
-    /// and share [`CAMPAIGN_DEADLINE`].
+    /// and share `budget`, [`CAMPAIGN_DEADLINE`] for a partner's poll.
     pub async fn activity(
         &self,
         entries: &[Vec<Address>],
         period: Period,
+        budget: Duration,
     ) -> Result<Vec<Activity>, ActivityError> {
         let mut batch = Batch::new(entries, period);
-        let deadline = Deadline::after(CAMPAIGN_DEADLINE);
+        let deadline = Deadline::after(budget);
         // One connection for the batch's statements, run in turn: the API's
         // pool is small, and a poll is not worth starving its other reads.
         let mut tx = self.pool.begin_with(sql::STATS_SNAPSHOT).await?;
@@ -328,7 +322,7 @@ impl Store {
         batch.paid(paid);
         batch.counts(received, |found| &mut found.received);
         batch.counts(referrals, |found| &mut found.referrals);
-        batch.acts(acts)?;
+        batch.acts(acts);
         Ok(batch.found)
     }
 }

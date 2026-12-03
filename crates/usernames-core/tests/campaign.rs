@@ -6,7 +6,10 @@
 //! Runs against the Postgres at `DATABASE_URL` and `anvil` on PATH, and
 //! fails without either.
 
-use std::time::Duration;
+use std::time::{
+    Duration,
+    Instant,
+};
 
 use alloy::primitives::{
     Address,
@@ -21,6 +24,7 @@ use usernames_core::{
             ActivityError,
             Identifier,
             Period,
+            CAMPAIGN_DEADLINE,
         },
         stats::Deadline,
         Store,
@@ -55,6 +59,8 @@ const EDGES: u64 = 43211;
 const NEW_PEOPLE: u64 = 43212;
 const SAME_SECOND: u64 = 43213;
 const RENAMED: u64 = 43214;
+const TWO_BINDS: u64 = 43215;
+const REACH_AT: u64 = 43216;
 
 /// What a proof reports for `handle` under user id `id`, read at `observed_at`.
 fn proof(handle: Handle, id: &'static str, observed_at: u64) -> Proof {
@@ -94,7 +100,7 @@ impl Campaign {
     ) -> Vec<Activity> {
         let period = Period::new(from, to).expect("a period");
         self.store
-            .activity(entries, period)
+            .activity(entries, period, CAMPAIGN_DEADLINE)
             .await
             .expect("the activity")
     }
@@ -172,10 +178,13 @@ async fn the_worked_example_counts_each_act_once() {
 
     let reached = campaign
         .store
-        .reach(&[
-            Identifier::HandleNode(chain.libid.node(hg).await),
-            Identifier::IdNode(KnownPlatform::X.id_node("7001")),
-        ])
+        .reach(
+            &[
+                Identifier::HandleNode(chain.libid.node(hg).await),
+                Identifier::IdNode(KnownPlatform::X.id_node("7001")),
+            ],
+            Period::new(0, chain.now().await + 3600).expect("a period"),
+        )
         .await
         .expect("reach");
     assert_eq!(reached, vec![vec![w], vec![w]]);
@@ -253,7 +262,7 @@ async fn the_worked_example_counts_each_act_once() {
     );
 }
 
-/// The worked example of P-0057: one person's two wallets pay, invite and
+/// A worked example: one person's two wallets pay, invite and
 /// claim; only what reached other people counts, and a joined handle is
 /// active once its claimer pays on.
 #[tokio::test]
@@ -382,6 +391,58 @@ async fn a_renamed_account_joins_once() {
     );
 }
 
+/// A claim joins the identity its claimer bound last before it: the bind
+/// it replaced, and any bind after the claim, join nobody.
+#[tokio::test]
+async fn a_claim_joins_the_claimers_identity_at_the_claim() {
+    let (mut campaign, pool) = Campaign::open(TWO_BINDS).await;
+    let chain = &mut campaign.chain;
+    let &[_, p, b, ..] = chain.node.accounts() else {
+        panic!("anvil has fewer than three accounts");
+    };
+    let (h1, h2) = (
+        Handle(KnownPlatform::X, "two_binds_1"),
+        Handle(KnownPlatform::X, "two_binds_2"),
+    );
+    chain.libid.deposit(p, h1, 10).await;
+    chain.libid.deposit(p, h2, 10).await;
+    chain
+        .libid
+        .bind(b, proof(h1, "7841", 1000), Disclose::Name, U256::ZERO)
+        .await;
+    chain
+        .libid
+        .bind(b, proof(h1, "7842", 2000), Disclose::Name, U256::ZERO)
+        .await;
+    chain.libid.claim(b, h1).await;
+    // The same account under a second username: one identity claimed both.
+    chain
+        .libid
+        .bind(b, proof(h2, "7842", 3000), Disclose::Name, U256::ZERO)
+        .await;
+    chain.libid.claim(b, h2).await;
+    chain
+        .libid
+        .bind(b, proof(h1, "7843", 4000), Disclose::Name, U256::ZERO)
+        .await;
+    chain.index(&pool).await;
+
+    let [payer] = campaign
+        .so_far(&[vec![p]])
+        .await
+        .try_into()
+        .expect("one entry");
+    assert_eq!(
+        payer,
+        Activity {
+            transfers: 2,
+            new_people: 2,
+            joined: 1,
+            ..Activity::default()
+        }
+    );
+}
+
 /// A holder that binds and claims in the very second of the deposit claimed
 /// its round: binds are ordered by block, not by second.
 #[tokio::test]
@@ -420,6 +481,7 @@ async fn a_claim_in_the_deposit_second_joins() {
 
 /// A wallet paying a handle it binds later, then claiming it, sends and
 /// receives nothing; the escrow refuses a holder paying a handle it holds.
+/// Its payment into the handle's next round, which nobody claimed, counts.
 #[tokio::test]
 async fn a_self_payment_counts_nowhere() {
     let (mut campaign, pool) = Campaign::open(SELF_PAY).await;
@@ -435,6 +497,17 @@ async fn a_self_payment_counts_nowhere() {
         .bind(w, proof(hx, "7101", 1000), Disclose::Name, U256::ZERO)
         .await;
     chain.libid.claim(w, hx).await;
+    // Renamed: the old handle is retired, and W pays it in its next round.
+    chain
+        .libid
+        .bind(
+            w,
+            proof(Handle(KnownPlatform::X, "self_w2"), "7101", 2000),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    chain.libid.deposit(w, hx, 3).await;
     chain.index(&pool).await;
 
     let [holder] = campaign
@@ -445,9 +518,11 @@ async fn a_self_payment_counts_nowhere() {
     assert_eq!(
         holder,
         Activity {
+            transfers: 1,
+            new_people: 1,
             received: 1,
             links: 1,
-            published: 1,
+            published: 2,
             ..Activity::default()
         }
     );
@@ -534,10 +609,13 @@ async fn a_rebound_username_keeps_its_receipts_with_the_old_holder() {
 
     let reached = campaign
         .store
-        .reach(&[
-            Identifier::HandleNode(chain.libid.node(hx).await),
-            Identifier::IdNode(KnownPlatform::X.id_node("7301")),
-        ])
+        .reach(
+            &[
+                Identifier::HandleNode(chain.libid.node(hx).await),
+                Identifier::IdNode(KnownPlatform::X.id_node("7301")),
+            ],
+            Period::new(0, chain.now().await + 3600).expect("a period"),
+        )
         .await
         .expect("reach");
     assert_eq!(reached, vec![vec![v], vec![w]]);
@@ -549,6 +627,85 @@ async fn a_rebound_username_keeps_its_receipts_with_the_old_holder() {
         .expect("two entries");
     assert_eq!(old.received, 1);
     assert_eq!(new.received, 1);
+}
+
+/// Each identifier reaches what it reached at the period's end: an identity
+/// re-linked or renamed later still reaches its wallet then, a handle retired
+/// before the end reaches nobody, and nothing bound or active only after the
+/// end is found.
+#[tokio::test]
+async fn reach_answers_as_of_the_period_end() {
+    let (mut campaign, pool) = Campaign::open(REACH_AT).await;
+    let chain = &mut campaign.chain;
+    let &[_, w, v, ..] = chain.node.accounts() else {
+        panic!("anvil has fewer than three accounts");
+    };
+    let (hx, hy) = (
+        Handle(KnownPlatform::X, "reach_at_x"),
+        Handle(KnownPlatform::X, "reach_at_y"),
+    );
+    chain.wait(10).await;
+    let before = chain.now().await + 1;
+    chain.wait(10).await;
+    chain
+        .libid
+        .bind(w, proof(hx, "7861", 1000), Disclose::Name, U256::ZERO)
+        .await;
+    chain.wait(10).await;
+    let linked = chain.now().await + 1;
+    chain.wait(10).await;
+    // The same account re-linked to another wallet.
+    chain
+        .libid
+        .bind(v, proof(hx, "7861", 2000), Disclose::Name, U256::ZERO)
+        .await;
+    chain.wait(10).await;
+    let relinked = chain.now().await + 1;
+    chain.wait(10).await;
+    // Renamed: the new username retires the old one.
+    chain
+        .libid
+        .bind(v, proof(hy, "7861", 3000), Disclose::Name, U256::ZERO)
+        .await;
+    chain.wait(10).await;
+    let renamed = chain.now().await + 1;
+    chain.index(&pool).await;
+
+    let identifiers = [
+        Identifier::IdNode(KnownPlatform::X.id_node("7861")),
+        Identifier::HandleNode(chain.libid.node(hx).await),
+        Identifier::HandleNode(chain.libid.node(hy).await),
+        Identifier::Wallet(w),
+        Identifier::Wallet(v),
+    ];
+    for (to, reached) in [
+        (before, [vec![], vec![], vec![], vec![], vec![]]),
+        (linked, [vec![w], vec![w], vec![], vec![w], vec![]]),
+        (relinked, [vec![v], vec![v], vec![], vec![w], vec![v]]),
+        (renamed, [vec![v], vec![], vec![v], vec![w], vec![v]]),
+    ] {
+        let period = Period::new(0, to).expect("a period");
+        let answer = campaign
+            .store
+            .reach(&identifiers, period)
+            .await
+            .expect("reach");
+        assert_eq!(answer, reached, "to {to}");
+    }
+    // W's link stays W's in its period, though the account moved on since.
+    let [linker] = campaign
+        .activity(&[vec![w]], 0, linked)
+        .await
+        .try_into()
+        .expect("one entry");
+    assert_eq!(
+        linker,
+        Activity {
+            links: 1,
+            published: 1,
+            ..Activity::default()
+        }
+    );
 }
 
 /// A referral stays with the wallet that held the referrer node at the bind,
@@ -691,7 +848,11 @@ async fn one_identity_on_two_chains_is_a_link_on_each() {
 
     let to = a.now().await.max(b.now().await) + 3600;
     let [activity] = Store::new(pool)
-        .activity(&[vec![w]], Period::new(0, to).expect("a period"))
+        .activity(
+            &[vec![w]],
+            Period::new(0, to).expect("a period"),
+            CAMPAIGN_DEADLINE,
+        )
         .await
         .expect("the activity")
         .try_into()
@@ -796,6 +957,40 @@ async fn a_cancelled_statement_is_the_deadline() {
         ActivityError::from(sqlx::Error::RowNotFound),
         ActivityError::Database(_)
     ));
+}
+
+/// A batch past its budget fails as the deadline: every statement of it is
+/// bounded, so it frees its connection once the budget is spent.
+#[tokio::test]
+async fn a_batch_past_its_budget_is_the_deadline() {
+    let pool = PgPool::connect(&database_url()).await.expect("connect");
+    db::MIGRATOR.run(&pool).await.expect("migrations");
+    let budget = Duration::from_secs(1);
+    // Another session holds the wallets' histories every statement reads.
+    let mut holder = pool.begin().await.expect("transaction");
+    sqlx::query("LOCK TABLE names.address_events IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *holder)
+        .await
+        .expect("the histories locked");
+    let period = Period::new(0, 1).expect("a period");
+    let started = Instant::now();
+    let read = tokio::time::timeout(
+        2 * budget,
+        Store::new(pool.clone()).activity(
+            &[vec![Address::repeat_byte(0x7b)]],
+            period,
+            budget,
+        ),
+    )
+    .await
+    .expect("the batch stops at its budget");
+    let waited = started.elapsed();
+    holder.rollback().await.expect("the histories free");
+    assert!(
+        matches!(read, Err(ActivityError::Deadline)),
+        "a batch past its budget: {read:?}"
+    );
+    assert!(waited >= budget, "stopped after {waited:?}");
 }
 
 /// Each act counts in `[T, T + 1)` at its block time `T`, and in neither
@@ -938,15 +1133,18 @@ async fn one_wallet_reached_three_ways_counts_once() {
     let retired = chain.libid.node(hx).await;
     let reached = campaign
         .store
-        .reach(&[
-            Identifier::HandleNode(retired),
-            Identifier::Wallet(w),
-            Identifier::IdNode(KnownPlatform::X.id_node("7501")),
-            Identifier::HandleNode(chain.libid.node(hg).await),
-            Identifier::IdNode(KnownPlatform::X.id_node("7599")),
-            Identifier::Wallet(Address::repeat_byte(0x7a)),
-            Identifier::Wallet(FEE_RECEIVER),
-        ])
+        .reach(
+            &[
+                Identifier::HandleNode(retired),
+                Identifier::Wallet(w),
+                Identifier::IdNode(KnownPlatform::X.id_node("7501")),
+                Identifier::HandleNode(chain.libid.node(hg).await),
+                Identifier::IdNode(KnownPlatform::X.id_node("7599")),
+                Identifier::Wallet(Address::repeat_byte(0x7a)),
+                Identifier::Wallet(FEE_RECEIVER),
+            ],
+            Period::new(0, chain.now().await + 3600).expect("a period"),
+        )
         .await
         .expect("reach");
     assert_eq!(
