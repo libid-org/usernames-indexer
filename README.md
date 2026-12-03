@@ -223,7 +223,7 @@ is a server holding a key, never a browser.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CAMPAIGN_KEY_SHA256` | unset | The partners the route answers, comma-separated `<partner>:<SHA-256 of its API key, 64 hex digits>`, each hash once; the partner is a name of letters, digits, `-` and `_`, and names the lines its requests log. A key rotates by listing `<partner>:<new hash>` beside `<partner>:<old hash>`, then dropping the old: the partner's person keys stay the same. The key itself never reaches the service |
+| `CAMPAIGN_KEY_SHA256` | unset | The partners the route answers, comma-separated `<partner>:<SHA-256 of its API key, 64 hex digits>`, each hash once; the partner is a name of letters, digits, `-` and `_`, names the lines its requests log, and is part of its person keys: renaming a partner changes them, as a new secret does, so keep the name for a campaign. A key rotates by listing `<partner>:<new hash>` beside `<partner>:<old hash>`, then dropping the old: the partner's person keys stay the same. The key itself never reaches the service |
 | `CAMPAIGN_PERSON_SECRET` | unset | The HMAC-SHA256 secret person keys are made with, at least 32 bytes. Each partner gets its own person key for a wallet, so two partners' lists do not join on them. A new secret gives every wallet a new person key, so a new campaign with a new secret is unlinkable to the last |
 
 **Request.** `Authorization: Bearer <key>` and a JSON body with exactly one
