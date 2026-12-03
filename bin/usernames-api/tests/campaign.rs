@@ -98,6 +98,10 @@ static SUITE: Mutex<()> = Mutex::const_new(());
 const KEY: &str = "campaign-suite-key";
 const PARTNER_KEY: &str =
     "campaign-suite:975e2e31703f4404cfe3c6a458d8231ad8e0d9cb7810d15e4cd402510ddf5eb8";
+/// The suite partner's next key during a rotation, and its SHA-256.
+const ROTATED_KEY: &str = "campaign-rotated-key";
+const ROTATED_SHA256: &str =
+    "e22b868aead5f51b2ac560725ba77cd391d3ad7ffceaa4ae159b275da032de22";
 /// A second partner's key, and its SHA-256.
 const OTHER_KEY: &str = "campaign-other-key";
 const OTHER_SHA256: &str =
@@ -136,11 +140,15 @@ const ERIN_X_ID: &str = "7700000007";
 /// first and carol the second.
 const NEW_HANDLES: [&str; 3] = ["campaign_bob", "campaign_carol", "campaign_nobody"];
 
-/// `HMAC-SHA256(SECRET, wallet)`, pinned.
+/// `HMAC-SHA256(SECRET, partner || wallet)` for the suite's partner,
+/// `campaign-suite`, pinned.
 const ALICE_KEY: B256 =
-    b256!("b5add11dc30081e7095c8478e49708183d52378d08bc9c9111e188848eb01266");
+    b256!("0b9da8601e0483dbaf7c2b781d03b172bc237929fe3a7ffc7a3d247604a43e36");
 const SENDER_KEY: B256 =
-    b256!("03c02a2e9593539e451da3c6cc6e7c265ec488a13541de9519098264b9c8d8b6");
+    b256!("766fb058fc19950e5ec0b232242785570e67cf6dd22bc02f4e412b4fe70905ba");
+/// The same for the second partner, `campaign-other`, and alice's wallet.
+const ALICE_OTHER_KEY: B256 =
+    b256!("ffc7da6e89216977c43f521f25cef474c35ec278c8adf2253d873fdff26d5d72");
 
 /// Block `n` is written at unix second `1_700_000_000 + n`: `IN` falls on
 /// 2023-11-14 UTC, inside the period asked, `AFTER` on 2023-11-17, past it.
@@ -907,11 +915,50 @@ async fn every_listed_partner_is_admitted() {
     }
 }
 
-/// A partner named twice, or one hash under two names, refuses start-up.
+/// A wallet's person key is per partner: one partner gets the same key on
+/// every call and through each of its keys while one rotates, another
+/// partner a different one, so two partners' lists do not join on it.
+#[tokio::test]
+async fn a_wallets_person_key_is_per_partner() {
+    let suite = journey().await;
+    let keys = format!(
+        "{PARTNER_KEY},campaign-suite:{ROTATED_SHA256},campaign-other:{OTHER_SHA256}"
+    );
+    let two_partners = config(&[
+        "--campaign-key-sha256",
+        &keys,
+        "--campaign-person-secret",
+        SECRET,
+    ])
+    .campaign()
+    .expect("two partners")
+    .expect("the route on");
+    let campaign = Campaign::serving(suite.pool.clone(), two_partners);
+    let alice = Ask::entries(vec![by_wallet(ALICE)]).bytes();
+
+    let mut answered = Vec::new();
+    for key in [KEY, KEY, ROTATED_KEY, OTHER_KEY] {
+        let answer = campaign.post(Some(key), alice.clone()).await.answer();
+        answered.push(answer.data[0].person_keys.clone());
+    }
+
+    assert_eq!(
+        answered,
+        [
+            vec![ALICE_KEY],
+            vec![ALICE_KEY],
+            vec![ALICE_KEY],
+            vec![ALICE_OTHER_KEY]
+        ]
+    );
+    suite.done();
+}
+
+/// A hash listed twice, under one name or two, refuses start-up.
 #[test]
-fn a_partner_or_hash_listed_twice_is_refused() {
+fn a_hash_listed_twice_is_refused() {
     let twice = [
-        format!("{PARTNER_KEY},campaign-suite:{OTHER_SHA256}"),
+        format!("{PARTNER_KEY},{PARTNER_KEY}"),
         format!("{PARTNER_KEY},campaign-other:{}", &PARTNER_KEY[15..]),
     ];
     for keys in twice {
