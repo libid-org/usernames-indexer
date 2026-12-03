@@ -84,6 +84,12 @@ INSERT INTO names.address_events
 SELECT 1, substring(sha256(('address' || i % 1000)::bytea) FROM 1 FOR 20),
        i, 0, i, ARRAY['sender']
 FROM generate_series(1, 5000) i;
+-- The claimer's row of each claim, as the indexer writes it.
+INSERT INTO names.address_events
+    (chain_id, address, block_number, log_index, block_time, roles)
+SELECT 1, substring(sha256(('address' || i % 1000)::bytea) FROM 1 FOR 20),
+       5000 + i, 0, 5000 + i, ARRAY['claimer', 'recipient']
+FROM generate_series(1, 1000) i;
 INSERT INTO names.handle_nodes (chain_id, handle_node, platform_id, handle)
 SELECT 1, handle_node, platform_id, md5(handle_node::text)
 FROM names.handles WHERE chain_id = 1;

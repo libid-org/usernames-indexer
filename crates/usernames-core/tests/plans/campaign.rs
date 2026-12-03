@@ -14,6 +14,16 @@ use sqlx::{
 };
 use usernames_core::db::sql;
 
+/// What `reach` seeks: a wallet's own history, an identity's or a handle's
+/// rows, each bind by its handle, and a rename's retire by its block.
+const REACH_SEEKS: &[&str] = &[
+    "address_events_history_idx:address,block_time",
+    "ids_node_chain_idx|ids_pkey",
+    "handles_node_chain_idx|handles_pkey",
+    "events_binds_idx:handle_node,chain_id",
+    "events_pkey:chain_id,block_number",
+];
+
 /// The campaign's reach and activity, planned.
 pub(crate) trait CampaignPlans {
     /// The reach of each kind of identifier, and each activity statement
@@ -33,28 +43,29 @@ impl CampaignPlans for PgConnection {
                 B256::repeat_byte(3).to_vec(),
                 B256::repeat_byte(3).to_vec(),
             ])
+            .bind(200_000_i64)
             .fetch_all(&mut *self)
             .await
             .unwrap_or_else(|e| panic!("campaign reach: {e}"))
             .join("\n");
-        plans.push(Plan {
-            name: "campaign reach",
-            seeks: Some(&[
-                "address_events_history_idx:address",
-                "ids_node_chain_idx|ids_pkey",
-                "handles_node_chain_idx|handles_pkey",
-            ]),
-            text: reach,
-        });
-        plans.push(Plan {
-            name: "campaign reach, generic",
-            seeks: Some(&[
-                "address_events_history_idx:address",
-                "ids_node_chain_idx|ids_pkey",
-                "handles_node_chain_idx|handles_pkey",
-            ]),
-            text: self.generic_plan(sql::CAMPAIGN_REACH).await,
-        });
+        plans.push(
+            Plan {
+                name: "campaign reach",
+                seeks: Some(REACH_SEEKS),
+                text: reach,
+            }
+            .reading_no_chain_index()
+            .reading_node_history(false),
+        );
+        plans.push(
+            Plan {
+                name: "campaign reach, generic",
+                seeks: Some(REACH_SEEKS),
+                text: self.generic_plan(sql::CAMPAIGN_REACH).await,
+            }
+            .reading_no_chain_index()
+            .reading_node_history(false),
+        );
         // The long history, the claimer of the deep round, a wallet the
         // volume holds nothing for, and the sender behind 3000 forwards, each
         // its own entry; a period over all of plan_campaign.sql's blocks.
