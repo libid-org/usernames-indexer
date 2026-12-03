@@ -57,14 +57,10 @@ pub use self::{
     },
     answer::{
         ActivityAnswer,
-        ChainFigures,
-        CountAmount,
-        Indexed,
         PaymentFigures,
-        Row,
-        RowActivity,
-        TokenFigures,
-        Totals,
+        Record,
+        ReferralFigures,
+        TokenKey,
     },
     request::{
         Entry,
@@ -72,6 +68,7 @@ pub use self::{
     },
 };
 use super::{
+    model::ChainStatus,
     ApiError,
     AppState,
 };
@@ -199,19 +196,23 @@ impl CampaignState {
         // the block it reports.
         let chains = self.api.store.chain_statuses().await?;
         drop(batch);
-        let rows = entries
+        let data = entries
             .into_iter()
             .zip(wallets)
             .zip(activity)
-            .map(|((asked, wallets), activity)| Row {
-                person_keys: self.access.person_keys(&wallets),
-                activity: (!wallets.is_empty()).then(|| activity.into()),
-                asked,
+            .map(|((asked, wallets), activity)| match wallets.as_slice() {
+                [] => Record::not_found(asked),
+                reached => Record::found(
+                    asked,
+                    self.access.person_keys(reached),
+                    &activity,
+                    &self.tokens,
+                ),
             })
             .collect();
-        let chains = chains.into_iter().map(Indexed::from).collect();
+        let chains = chains.into_iter().map(ChainStatus::of).collect();
         tracing::info!(rows = batch_rows, "campaign batch answered");
-        Ok(Json(ActivityAnswer { rows, chains }))
+        Ok(Json(ActivityAnswer { data, chains }))
     }
 
     /// The distinct wallets each entry's identifiers reach, in one read.
