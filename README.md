@@ -223,12 +223,12 @@ is a server holding a key, never a browser.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CAMPAIGN_KEY_SHA256` | unset | The SHA-256 of each API key the route answers, 64 hex digits; one, or two comma-separated while a key is replaced. The key itself never reaches the service |
+| `CAMPAIGN_KEY_SHA256` | unset | The partners the route answers, comma-separated `<partner>:<SHA-256 of its API key, 64 hex digits>`, each partner and hash once; the partner is a name of letters, digits, `-` and `_`, and names the lines its requests log. A key is replaced by listing the new hash under a second name, then dropping the first. The key itself never reaches the service |
 | `CAMPAIGN_PERSON_SECRET` | unset | The HMAC-SHA256 secret person keys are made with, at least 32 bytes. A new secret gives every wallet a new person key, so a new campaign with a new secret is unlinkable to the last |
 | `CAMPAIGN_TOKENS` | unset | The coins and tokens the route counts, comma-separated `<chain id>:<address>:<minimum>`, a chain's coin named by `0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE` and the minimum in the token's smallest unit. Fix it for a campaign: changing it changes every period's figures |
 
-**Request.** `Authorization: Bearer <key>` and a JSON body with `entries`
-and the period `[from, to)` in RFC 3339:
+**Request.** `Authorization: Bearer <key>` and a JSON body with exactly one
+identifier list and the period `[from, to)` in RFC 3339:
 
 ```json
 {
@@ -241,8 +241,10 @@ and the period `[from, to)` in RFC 3339:
 }
 ```
 
-Each entry is one person, by any of `wallet`, `x_id`, `x_username` and
-`email`. Rows are answered in the order sent.
+`wallets`, `x_ids`, `x_usernames` or `emails`, a list of one type, make one
+row per identifier, as in `{"emails": ["alice@example.com"], "from": …, "to": …}`;
+in `entries`, each entry is one person, by any of `wallet`, `x_id`,
+`x_username` and `email`. Rows are answered in the order sent.
 
 | Identifier | Well formed when | Reaches |
 |---|---|---|
@@ -341,7 +343,7 @@ the chain alone.
 **Refusals**, in the API's error envelope, each in fixed words that never
 quote the body: `unauthorized` (401) for a missing or unknown key;
 `invalid_argument` with 413 past 128 KiB, unread, and with 400 past 1,000
-identifiers across entries, for a body that is not `entries` and a period,
+identifiers across rows, for a body that is not one list and a period,
 and when `from` is not before `to`; `busy` (503)
 when a replica's two batch slots stay taken for a second. Send batches one or
 two at a time: the slots keep the connections `/v1` and the ENS gateway read

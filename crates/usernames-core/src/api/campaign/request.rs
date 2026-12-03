@@ -1,4 +1,4 @@
-//! The campaign request: a batch of entries and a period, and each
+//! The campaign request: a batch of identifiers and a period, and each
 //! identifier turned into what the chain keys by.
 
 use alloy::primitives::{
@@ -54,12 +54,22 @@ pub struct Entry {
     pub email: Option<String>,
 }
 
-/// The body: the entries and the period `[from, to)`.
+/// The body: exactly one of the entry list or a list of one identifier type,
+/// and the period `[from, to)`.
 #[serde_as]
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Request {
-    entries: Vec<Entry>,
+    #[serde(default)]
+    entries: Option<Vec<Entry>>,
+    #[serde(default)]
+    wallets: Option<Vec<String>>,
+    #[serde(default)]
+    x_ids: Option<Vec<String>>,
+    #[serde(default)]
+    x_usernames: Option<Vec<String>>,
+    #[serde(default)]
+    emails: Option<Vec<String>>,
     #[serde_as(as = "DisplayFromStr")]
     from: DateTime<FixedOffset>,
     #[serde_as(as = "DisplayFromStr")]
@@ -69,6 +79,8 @@ pub(crate) struct Request {
 /// Why a parsed body is still refused.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Refused {
+    /// None, or more than one, of the five lists.
+    NotOneList,
     /// More than [`MAX_IDENTIFIERS`] identifiers.
     TooMany,
     /// `from` is not before `to`.
@@ -78,12 +90,46 @@ pub(crate) enum Refused {
 impl Request {
     /// The rows to answer, in the order sent, and the period.
     pub(crate) fn rows(self) -> Result<(Vec<Entry>, Period), Refused> {
-        let Self { entries, from, to } = self;
+        let Self {
+            entries,
+            wallets,
+            x_ids,
+            x_usernames,
+            emails,
+            from,
+            to,
+        } = self;
         let seconds = |time: DateTime<FixedOffset>| u64::try_from(time.timestamp()).ok();
         let period = seconds(from)
             .zip(seconds(to))
             .and_then(|(from, to)| Period::new(from, to).ok())
             .ok_or(Refused::EmptyPeriod)?;
+        let typed = |list: Option<Vec<String>>, entry: fn(String) -> Entry| {
+            list.map(|list| list.into_iter().map(entry).collect())
+        };
+        let lists = [
+            entries,
+            typed(wallets, |wallet| Entry {
+                wallet: Some(wallet),
+                ..Entry::default()
+            }),
+            typed(x_ids, |x_id| Entry {
+                x_id: Some(x_id),
+                ..Entry::default()
+            }),
+            typed(x_usernames, |x_username| Entry {
+                x_username: Some(x_username),
+                ..Entry::default()
+            }),
+            typed(emails, |email| Entry {
+                email: Some(email),
+                ..Entry::default()
+            }),
+        ];
+        let mut sent = lists.into_iter().flatten();
+        let (Some(entries), None) = (sent.next(), sent.next()) else {
+            return Err(Refused::NotOneList);
+        };
         if entries.iter().map(Entry::count).sum::<usize>() > MAX_IDENTIFIERS {
             return Err(Refused::TooMany);
         }
