@@ -22,14 +22,12 @@ use usernames_core::{
             ActivityError,
             ChainActivity,
             Identifier,
-            ListedToken,
             Payments,
             Period,
             Tally,
             TokenAmount,
         },
         stats::Deadline,
-        ListedAddress,
         Store,
     },
     nodes::KnownPlatform,
@@ -58,7 +56,7 @@ const THREE_WAYS: u64 = 43206;
 const HELD_SHARE: u64 = 43207;
 const ACROSS_A: u64 = 43208;
 const ACROSS_B: u64 = 43209;
-const DUST: u64 = 43210;
+const COUNTERPARTIES: u64 = 43210;
 const EDGES: u64 = 43211;
 
 /// The X accounts [`Campaign::identify`] gives payers, one per payer.
@@ -79,28 +77,6 @@ fn proof(handle: Handle, id: &'static str, observed_at: u64) -> Proof {
         handle,
         id,
         observed_at,
-    }
-}
-
-/// The chain's coin, listed with `minimum`.
-fn coin_of(chain_id: i64, minimum: U256) -> ListedToken {
-    ListedToken {
-        token: ListedAddress {
-            chain_id,
-            address: NATIVE_COIN,
-        },
-        minimum,
-    }
-}
-
-/// A token on `chain_id` that no test pays in.
-fn other_token(chain_id: i64) -> ListedToken {
-    ListedToken {
-        token: ListedAddress {
-            chain_id,
-            address: Address::repeat_byte(0xE5),
-        },
-        minimum: U256::from(1),
     }
 }
 
@@ -160,40 +136,16 @@ impl Campaign {
     }
 
     /// What each entry did in `[from, to)` on this chain, nothing where it
-    /// did nothing, with every payment of the coin counted.
+    /// did nothing.
     async fn activity(
         &self,
         entries: &[Vec<Address>],
         from: u64,
         to: u64,
     ) -> Vec<ChainActivity> {
-        self.counting_from(entries, from, to, U256::from(1)).await
-    }
-
-    /// As [`Campaign::activity`], counting payments of the coin from
-    /// `minimum` on.
-    async fn counting_from(
-        &self,
-        entries: &[Vec<Address>],
-        from: u64,
-        to: u64,
-        minimum: U256,
-    ) -> Vec<ChainActivity> {
-        self.listing(entries, from, to, &[coin_of(self.chain_id(), minimum)])
-            .await
-    }
-
-    /// What each entry did in `[from, to)` on this chain in `tokens`.
-    async fn listing(
-        &self,
-        entries: &[Vec<Address>],
-        from: u64,
-        to: u64,
-        tokens: &[ListedToken],
-    ) -> Vec<ChainActivity> {
         let period = Period::new(from, to).expect("a period");
         self.store
-            .activity(entries, period, tokens)
+            .activity(entries, period)
             .await
             .expect("the activity")
             .into_iter()
@@ -436,18 +388,6 @@ async fn a_claim_delivers_what_the_sender_still_had_booked() {
         }]
     );
     assert_eq!(holder.received, coin(2, 12, 2));
-    // A list without the coin takes no refund of it.
-    let [payer] = campaign
-        .listing(
-            &[vec![p]],
-            0,
-            campaign.chain.now().await + 3600,
-            &[other_token(campaign.chain_id())],
-        )
-        .await
-        .try_into()
-        .expect("one entry");
-    assert_eq!(payer.refunds, Vec::new());
 
     // Before the claim, nothing was delivered.
     let [payer] = campaign
@@ -620,15 +560,16 @@ async fn a_held_share_counts_for_its_claimer_at_the_claim() {
     assert_eq!(claimer.received, Payments::default());
 }
 
-/// One identity bound on two chains is one link across them, and a name
-/// published again after an unpublish is one published name.
+/// One identity bound on two chains is a link on each, and a name
+/// published again on one chain after an unpublish is one published name
+/// there.
 #[tokio::test]
-async fn one_identity_on_two_chains_is_one_link() {
+async fn one_identity_on_two_chains_is_a_link_on_each() {
     let pool = db::connect_and_migrate(&database_url())
         .await
         .expect("database");
     // Both chains derive their accounts from one seed no other suite uses, so
-    // the totals across chains hold this test's acts alone.
+    // both chains' rows hold this test's acts alone.
     let mut a = IndexedChain::start_seeded(&pool, ACROSS_A, ACROSS_A).await;
     let mut b = IndexedChain::start_seeded(&pool, ACROSS_B, ACROSS_A).await;
     let w = a.node.accounts()[1];
@@ -648,9 +589,8 @@ async fn one_identity_on_two_chains_is_one_link() {
     b.index(&pool).await;
 
     let to = a.now().await.max(b.now().await) + 3600;
-    let coins = [ACROSS_A, ACROSS_B].map(|id| coin_of(id as i64, U256::from(1)));
     let [activity] = Store::new(pool)
-        .activity(&[vec![w]], Period::new(0, to).expect("a period"), &coins)
+        .activity(&[vec![w]], Period::new(0, to).expect("a period"))
         .await
         .expect("the activity")
         .try_into()
@@ -664,29 +604,27 @@ async fn one_identity_on_two_chains_is_one_link() {
         per_chain,
         [(ACROSS_A as i64, 1, 1), (ACROSS_B as i64, 1, 1)]
     );
-    assert_eq!((activity.links, activity.published), (1, 1));
 }
 
-/// Payments under the token's minimum add to the amount, and to no count
-/// or counterparty; a sender that never held an identity is no
-/// counterparty.
+/// Every payment counts, whatever its amount; a sender counts as a
+/// counterparty only once it held an identity before paying.
 #[tokio::test]
-async fn dust_moves_amounts_and_counts_nothing() {
-    let (mut campaign, pool) = Campaign::open(DUST).await;
+async fn only_identities_are_counterparties() {
+    let (mut campaign, pool) = Campaign::open(COUNTERPARTIES).await;
     let chain = &mut campaign.chain;
     let &[_, w, v, p, u1, u2, u3, ..] = chain.node.accounts() else {
         panic!("anvil has fewer than seven accounts");
     };
     let (hw, hv, hu) = (
-        Handle(KnownPlatform::X, "dust_w"),
-        Handle(KnownPlatform::X, "dust_v"),
-        Handle(KnownPlatform::Google, "dust.v@gmail.com"),
+        Handle(KnownPlatform::X, "party_w"),
+        Handle(KnownPlatform::X, "party_v"),
+        Handle(KnownPlatform::Google, "party.v@gmail.com"),
     );
     chain
         .libid
         .bind(
             p,
-            proof(Handle(KnownPlatform::X, "dust_p"), "7803", 1000),
+            proof(Handle(KnownPlatform::X, "party_p"), "7803", 1000),
             Disclose::Name,
             U256::ZERO,
         )
@@ -703,7 +641,7 @@ async fn dust_moves_amounts_and_counts_nothing() {
     chain.libid.deposit(p, hw, 1).await;
     chain.libid.deposit(p, hv, 1).await;
     chain.libid.deposit(p, hw, 10).await;
-    // One minimum loops through wallets that never bound: U1 pays V's
+    // One payment loops through wallets that never bound: U1 pays V's
     // unbound handle, V binds it and claims to U2, U2 pays it again.
     chain.libid.deposit(u1, hu, 10).await;
     chain
@@ -725,7 +663,7 @@ async fn dust_moves_amounts_and_counts_nothing() {
         .libid
         .bind(
             u3,
-            proof(Handle(KnownPlatform::X, "dust_u3"), "7804", 1000),
+            proof(Handle(KnownPlatform::X, "party_u3"), "7804", 1000),
             Disclose::Name,
             U256::ZERO,
         )
@@ -734,37 +672,17 @@ async fn dust_moves_amounts_and_counts_nothing() {
     chain.index(&pool).await;
 
     let to = chain.now().await + 3600;
-    let [payer, paid, dusted] = campaign
-        .counting_from(&[vec![p], vec![w], vec![v]], 0, to, U256::from(10))
+    let [payer, paid, looped] = campaign
+        .activity(&[vec![p], vec![w], vec![v]], 0, to)
         .await
         .try_into()
         .expect("three entries");
-    assert_eq!(payer.sent, coin(1, 12, 1));
-    assert_eq!(paid.received, coin(2, 21, 1));
-    // The loop's two payments count; neither sender is a counterparty.
-    assert_eq!(dusted.received, coin(2, 21, 0));
-
-    // A list without the coin counts none of it.
-    let other = other_token(campaign.chain_id());
-    let [payer, paid] = campaign
-        .store
-        .activity(
-            &[vec![p], vec![w]],
-            Period::new(0, to).expect("a period"),
-            &[other],
-        )
-        .await
-        .expect("the activity")
-        .try_into()
-        .expect("two entries");
-    assert!(payer
-        .chains
-        .iter()
-        .all(|chain| chain.sent == Payments::default()));
-    assert!(paid
-        .chains
-        .iter()
-        .all(|chain| chain.received == Payments::default()));
+    assert_eq!(payer.sent, coin(3, 12, 2));
+    // P's two payments and U3's; U3 bound after paying.
+    assert_eq!(paid.received, coin(3, 21, 1));
+    // P's payment and the loop's two; neither loop sender is a
+    // counterparty.
+    assert_eq!(looped.received, coin(3, 21, 1));
 }
 
 /// An activity reads back from the JSON it writes.
@@ -777,8 +695,6 @@ fn an_activity_reads_back_from_its_json() {
             links: 1,
             ..ChainActivity::default()
         }],
-        links: 1,
-        published: 0,
     };
     let json = serde_json::to_string(&activity).expect("an activity writes");
     let back: Activity = serde_json::from_str(&json).expect("an activity reads");
@@ -804,33 +720,6 @@ async fn a_cancelled_statement_is_the_deadline() {
         ActivityError::from(sqlx::Error::RowNotFound),
         ActivityError::Database(_)
     ));
-}
-
-/// A listed token reads from its `<chain id>:<address>:<minimum>` text and
-/// prints back to it; anything else is refused.
-#[test]
-fn a_listed_token_parses_from_its_text() {
-    let text = "8453:0xE5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5:1000000";
-    let listed: ListedToken = text.parse().expect("a listed token");
-    assert_eq!(
-        listed,
-        ListedToken {
-            token: ListedAddress {
-                chain_id: 8453,
-                address: Address::repeat_byte(0xE5),
-            },
-            minimum: U256::from(1_000_000),
-        }
-    );
-    assert_eq!(listed.to_string().to_lowercase(), text.to_lowercase());
-    for refused in [
-        "8453:0xE5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5",
-        "8453:0xE5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5:0x10",
-        "8453:0xE5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5:-1",
-        "base:0xE5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5E5:1",
-    ] {
-        assert!(refused.parse::<ListedToken>().is_err(), "{refused}");
-    }
 }
 
 /// Each act counts in `[T, T + 1)` at its block time `T`, and in neither

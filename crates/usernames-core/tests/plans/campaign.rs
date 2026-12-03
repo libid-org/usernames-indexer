@@ -12,13 +12,7 @@ use sqlx::{
     PgConnection,
     Row,
 };
-use usernames_core::{
-    chain::NATIVE_COIN,
-    db::{
-        sql,
-        ListedAddress,
-    },
-};
+use usernames_core::db::sql;
 
 /// The campaign's reach and activity, planned.
 pub(crate) trait CampaignPlans {
@@ -62,28 +56,17 @@ impl CampaignPlans for PgConnection {
             text: self.generic_plan(sql::CAMPAIGN_REACH).await,
         });
         // The long history, the claimer of the deep round, and a wallet the
-        // volume holds nothing for, each its own entry; the coin and one
-        // token listed on chain 1, each with a minimum; a period over all of
+        // volume holds nothing for, each its own entry; a period over all of
         // plan_campaign.sql's blocks.
         let wallets = [0xCA, 0xCB, 2].map(|byte| Address::repeat_byte(byte).to_vec());
         let entries = [0, 1, 2];
-        let (chains, tokens) = ListedAddress::columns(&[
-            ListedAddress {
-                chain_id: 1,
-                address: NATIVE_COIN,
-            },
-            ListedAddress {
-                chain_id: 1,
-                address: Address::repeat_byte(0xE5),
-            },
-        ]);
-        let minimums = ["10", "10"];
         let history: &[&str] = &[
             "address_events_history_idx:address,block_time",
             "events_pkey",
         ];
         // Only `sent` limits its first-deposit seeks to the round's first:
-        // `received` reads each round's deposits by that index on purpose.
+        // `received` reads each round's deposits by that index, to net them
+        // per sender.
         for (name, generic, statement, seeks, first_only) in [
             (
                 "campaign sent",
@@ -134,9 +117,6 @@ impl CampaignPlans for PgConnection {
                 .bind(&wallets)
                 .bind(99_000_i64)
                 .bind(200_000_i64)
-                .bind(&chains)
-                .bind(&tokens)
-                .bind(minimums)
                 .fetch_all(&mut *self)
                 .await
                 .unwrap_or_else(|e| panic!("{name}: {e}"))
