@@ -42,7 +42,6 @@ use sqlx::{
     PgPool,
 };
 use std::{
-    collections::BTreeMap,
     io,
     time::Duration,
 };
@@ -63,10 +62,7 @@ use usernames_core::{
             Access,
             ActivityAnswer,
             Entry,
-            PaymentFigures,
             Record,
-            ReferralFigures,
-            TokenKey,
             BATCHES,
             MAX_BODY_BYTES,
             ROUTE,
@@ -78,10 +74,7 @@ use usernames_core::{
         AppState,
     },
     chain::NATIVE_COIN,
-    db::{
-        campaign::ListedToken,
-        Store,
-    },
+    db::Store,
     events::{
         EscrowEvent,
         NamesEvent,
@@ -110,19 +103,25 @@ const SECRET: &str = "campaign-suite-person-secret-0123456789";
 
 const X: KnownPlatform = KnownPlatform::X;
 const GOOGLE: KnownPlatform = KnownPlatform::Google;
-/// A token `CAMPAIGN_TOKENS` lists on the suite's chain, and one it does
-/// not: a payment in it counts nowhere.
-const LISTED: Address = Address::repeat_byte(0x3E);
-const UNLISTED: Address = Address::repeat_byte(0x3F);
+/// Two tokens besides the chain's coin: a payment in any token counts.
+const TOKEN: Address = Address::repeat_byte(0x3E);
+const OTHER_TOKEN: Address = Address::repeat_byte(0x3F);
 
 /// Wallets on no other suite's chains: the route reads every chain.
 const ALICE: Address = Address::repeat_byte(0x3A);
 const SENDER: Address = Address::repeat_byte(0x3B);
 const NOBODY: Address = Address::repeat_byte(0x3C);
+const BOB: Address = Address::repeat_byte(0x34);
+const CAROL: Address = Address::repeat_byte(0x35);
 const ALICE_X_ID: &str = "7700000001";
 const ALICE_HANDLE: &str = "campaign_alice";
 const ALICE_SUB: &str = "7700000002";
 const ALICE_EMAIL: &str = "campaign.alice@example.com";
+const BOB_X_ID: &str = "7700000004";
+const CAROL_X_ID: &str = "7700000005";
+/// Three X handles nobody holds when the sender pays them: bob binds the
+/// first and carol the second.
+const NEW_HANDLES: [&str; 3] = ["campaign_bob", "campaign_carol", "campaign_nobody"];
 
 /// `HMAC-SHA256(SECRET, wallet)`, pinned.
 const ALICE_KEY: B256 =
@@ -148,6 +147,9 @@ struct Ask {
     x_ids: Option<Vec<String>>,
     from: String,
     to: String,
+    /// A field the route does not take.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tokens: Option<Vec<String>>,
 }
 
 impl Ask {
@@ -228,8 +230,7 @@ impl Campaign {
         Self::over(pool)
     }
 
-    /// Over `pool`, counting the coin and the listed token from one unit,
-    /// with the binary's batch slots.
+    /// Over `pool`, with the binary's batch slots.
     fn over(pool: PgPool) -> Self {
         Self::serving(pool, settings(BATCHES))
     }
@@ -292,10 +293,14 @@ impl Campaign {
     }
 }
 
-/// The suite's chain with the journey written: alice links an X account
-/// and publishes its handle, links a Google account, and is paid by the
-/// sender inside the period in the coin, a listed and an unlisted token,
-/// and again after it.
+/// The suite's chain with the journey written, inside the period but for
+/// the last payment:
+/// - alice links an X account and publishes its handle, and links a Google
+///   account;
+/// - the sender forwards to alice's handle in the coin and two tokens, and
+///   again after the period;
+/// - the sender deposits to the three new handles; bob and carol bind and
+///   claim theirs, and bob then pays the third.
 async fn journey() -> Suite {
     let suite = Suite::open(&SUITE, CHAIN).await;
     let mut tx = NamesEvent::bind(ALICE, X, ALICE_X_ID, ALICE_HANDLE, 1, true);
@@ -309,8 +314,24 @@ async fn journey() -> Suite {
     ));
     suite.apply_tx(IN, tx).await;
     suite.apply(IN + 1, forward(NATIVE_COIN, 5)).await;
-    suite.apply(IN + 2, forward(LISTED, 9)).await;
-    suite.apply(IN + 3, forward(UNLISTED, 11)).await;
+    suite.apply(IN + 2, forward(TOKEN, 9)).await;
+    suite.apply(IN + 3, forward(OTHER_TOKEN, 11)).await;
+    for (block, handle) in (IN + 4..).zip(NEW_HANDLES) {
+        suite.apply(block, deposit(SENDER, handle)).await;
+    }
+    let [bobs, carols, unheld] = NEW_HANDLES;
+    suite
+        .apply_tx(IN + 7, NamesEvent::bind(BOB, X, BOB_X_ID, bobs, 1, false))
+        .await;
+    suite.apply(IN + 8, claim(BOB, bobs)).await;
+    suite
+        .apply_tx(
+            IN + 9,
+            NamesEvent::bind(CAROL, X, CAROL_X_ID, carols, 1, false),
+        )
+        .await;
+    suite.apply(IN + 10, claim(CAROL, carols)).await;
+    suite.apply(IN + 11, deposit(BOB, unheld)).await;
     suite.apply(AFTER, forward(NATIVE_COIN, 7)).await;
     suite
 }
@@ -327,83 +348,75 @@ fn forward(token: Address, amount: u64) -> NamesEvent {
     })
 }
 
-/// An amount for each listed token: the chain's coin and the listed one.
-fn amounts(coin: &str, listed: &str) -> BTreeMap<TokenKey, String> {
-    let key = |token| TokenKey {
-        chain_id: CHAIN,
-        token,
-    };
-    BTreeMap::from([
-        (key(NATIVE_COIN), coin.into()),
-        (key(LISTED), listed.into()),
-    ])
+/// `sender` pays 3 of the coin to the X `handle` nobody holds: the escrow
+/// keeps it in the handle's first round.
+fn deposit(sender: Address, handle: &str) -> NamesEvent {
+    NamesEvent::Escrow(EscrowEvent::Deposited {
+        handle_node: X.handle_node(handle).expect("an X handle"),
+        token: NATIVE_COIN,
+        sender,
+        round: U256::ZERO,
+        amount: U256::from(3),
+        refundable_at: 1_800_000_000,
+    })
 }
 
-/// The period's payments between alice and the sender, one way: 5 of the
-/// chain's coin and 9 of the listed token, the unlisted token uncounted.
-fn paid(counterparties: i64) -> PaymentFigures {
-    PaymentFigures {
-        count: 2,
-        counterparties,
-        amounts: amounts("5", "9"),
-    }
+/// `claimer`, holding the X `handle`, takes its first round's coin.
+fn claim(claimer: Address, handle: &str) -> NamesEvent {
+    NamesEvent::Escrow(EscrowEvent::Claimed {
+        handle_node: X.handle_node(handle).expect("an X handle"),
+        token: NATIVE_COIN,
+        claimer,
+        recipient: claimer,
+        round: U256::ZERO,
+        released: U256::from(3),
+        received: U256::from(3),
+    })
 }
 
-fn no_payments() -> PaymentFigures {
-    PaymentFigures {
-        count: 0,
-        counterparties: 0,
-        amounts: amounts("0", "0"),
-    }
-}
-
-fn no_referrals() -> ReferralFigures {
-    ReferralFigures {
-        count: 0,
-        amounts: BTreeMap::from([(
-            TokenKey {
-                chain_id: CHAIN,
-                token: NATIVE_COIN,
-            },
-            "0".into(),
-        )]),
-    }
-}
-
-/// Alice asked by `asked`: two links, her name, two payments in from a
-/// sender that held no identity, so no counterparty.
+/// Alice asked by `asked`: two links, her name, and the sender's three
+/// forwards in the period.
 fn alice(asked: Entry) -> Record {
     Record {
         asked,
         person_keys: vec![ALICE_KEY],
-        sent: Some(no_payments()),
-        received: Some(paid(0)),
-        referrals: Some(no_referrals()),
+        transfers: Some(0),
+        new_people: Some(0),
+        joined: Some(0),
+        active: Some(0),
+        received: Some(3),
+        referrals: Some(0),
         links: Some(2),
         published: Some(1),
     }
 }
 
-/// The sender asked by `asked`: two payments out to alice, who holds an
-/// identity.
+/// The sender asked by `asked`: three forwards to alice and three deposits
+/// to new handles, two of them claimed and one claimer paying on.
 fn sender(asked: Entry) -> Record {
     Record {
         asked,
         person_keys: vec![SENDER_KEY],
-        sent: Some(paid(1)),
-        received: Some(no_payments()),
-        referrals: Some(no_referrals()),
+        transfers: Some(6),
+        new_people: Some(3),
+        joined: Some(2),
+        active: Some(1),
+        received: Some(0),
+        referrals: Some(0),
         links: Some(0),
         published: Some(0),
     }
 }
 
-/// A row that reaches nobody: its echo, every figure null.
+/// A row that reaches nobody: its echo, every count null.
 fn not_found(asked: Entry) -> Record {
     Record {
         asked,
         person_keys: vec![],
-        sent: None,
+        transfers: None,
+        new_people: None,
+        joined: None,
+        active: None,
         received: None,
         referrals: None,
         links: None,
@@ -494,18 +507,6 @@ async fn a_list_of_one_type_answers_a_row_per_identifier() {
     suite.done();
 }
 
-/// An `amounts` key spells its token one way, in lowercase, whatever case
-/// the address carries elsewhere.
-#[test]
-fn an_amount_key_names_its_token_in_lowercase() {
-    let key = TokenKey {
-        chain_id: CHAIN,
-        token: Address::repeat_byte(0xEA),
-    };
-
-    assert_eq!(key.to_string(), format!("{CHAIN}:0x{}", "ea".repeat(20)));
-}
-
 /// With one batch slot, a second batch while the first reads is answered
 /// 503, and `/v1` still reads through the same pool.
 #[tokio::test]
@@ -566,7 +567,7 @@ async fn a_thousand_identifiers_are_answered() {
     let answer = campaign.ask(&ask).await.answer();
 
     assert_eq!(answer.data.len(), 1000);
-    assert!(answer.data.iter().all(|record| record.sent.is_none()));
+    assert!(answer.data.iter().all(|record| record.transfers.is_none()));
     suite.done();
 }
 
@@ -669,9 +670,19 @@ async fn an_unreadable_body_is_refused_in_fixed_words() {
         ..email()
     };
     let no_list = Ask::period();
+    let unknown_field = Ask {
+        tokens: Some(vec![leaked.into()]),
+        ..email()
+    };
 
     let mut messages = Vec::new();
-    for body in [cut, bad_time.bytes(), two_lists.bytes(), no_list.bytes()] {
+    for body in [
+        cut,
+        bad_time.bytes(),
+        two_lists.bytes(),
+        no_list.bytes(),
+        unknown_field.bytes(),
+    ] {
         let (status, refused) = campaign.post(Some(KEY), body).await.refusal();
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(refused.error.code, ErrorCode::InvalidArgument);
@@ -708,35 +719,19 @@ fn config(extra: &[&str]) -> Config {
     Config::try_parse_from(argv).expect("parse")
 }
 
-/// The suite's key, secret and `CAMPAIGN_TOKENS`, and `batches` slots.
+/// The suite's key and secret, and `batches` slots.
 fn settings(batches: usize) -> campaign::Config {
     let access = Access::new(
         vec![PARTNER_KEY.parse().expect("a partner key")],
         SECRET.parse().expect("a person secret"),
     )
     .expect("one key");
-    let tokens = tokens()
-        .split(',')
-        .map(|token| token.parse::<ListedToken>().expect("a listed token"))
-        .collect();
-    campaign::Config {
-        access,
-        tokens,
-        batches,
-    }
+    campaign::Config { access, batches }
 }
 
-/// The suite's `CAMPAIGN_TOKENS`: the chain's coin and the listed token,
-/// each from one unit.
-fn tokens() -> String {
-    format!("{CHAIN}:{NATIVE_COIN}:1,{CHAIN}:{LISTED}:1")
-}
-
-/// One or two of the three settings, in each combination, is refused by a
-/// message naming each one missing.
+/// One of the two settings alone is refused by a message naming the other.
 #[test]
 fn part_of_a_campaign_configuration_is_refused() {
-    let tokens = tokens();
     let settings = [
         (
             "CAMPAIGN_KEY_SHA256",
@@ -746,7 +741,6 @@ fn part_of_a_campaign_configuration_is_refused() {
             "CAMPAIGN_PERSON_SECRET",
             ["--campaign-person-secret", SECRET],
         ),
-        ("CAMPAIGN_TOKENS", ["--campaign-tokens", tokens.as_str()]),
     ];
     for set in 1..(1 << settings.len()) - 1 {
         let chosen = |i: usize| set & (1 << i) != 0;
@@ -759,7 +753,7 @@ fn part_of_a_campaign_configuration_is_refused() {
             .expect_err("part of a configuration");
         let message = refused.to_string();
         for (i, (name, _)) in settings.iter().enumerate() {
-            assert_eq!(message.contains(name), !chosen(i), "{set:03b}: {message}");
+            assert_eq!(message.contains(name), !chosen(i), "{set:02b}: {message}");
         }
     }
 }
@@ -769,14 +763,11 @@ fn part_of_a_campaign_configuration_is_refused() {
 #[tokio::test]
 async fn every_listed_partner_is_admitted() {
     let keys = format!("{PARTNER_KEY},campaign-other:{OTHER_SHA256}");
-    let tokens = tokens();
     let campaign = config(&[
         "--campaign-key-sha256",
         &keys,
         "--campaign-person-secret",
         SECRET,
-        "--campaign-tokens",
-        &tokens,
     ])
     .campaign()
     .expect("two partners")
@@ -798,7 +789,6 @@ async fn every_listed_partner_is_admitted() {
 /// A partner named twice, or one hash under two names, refuses start-up.
 #[test]
 fn a_partner_or_hash_listed_twice_is_refused() {
-    let tokens = tokens();
     let twice = [
         format!("{PARTNER_KEY},campaign-suite:{OTHER_SHA256}"),
         format!("{PARTNER_KEY},campaign-other:{}", &PARTNER_KEY[15..]),
@@ -809,8 +799,6 @@ fn a_partner_or_hash_listed_twice_is_refused() {
             &keys,
             "--campaign-person-secret",
             SECRET,
-            "--campaign-tokens",
-            &tokens,
         ])
         .campaign()
         .expect_err("listed twice");
@@ -843,14 +831,11 @@ fn a_mangled_partner_key_does_not_parse() {
 #[test]
 fn a_short_secret_is_refused_without_its_value() {
     let short = &SECRET[..31];
-    let tokens = tokens();
     let refused = config(&[
         "--campaign-key-sha256",
         PARTNER_KEY,
         "--campaign-person-secret",
         short,
-        "--campaign-tokens",
-        &tokens,
     ])
     .campaign()
     .expect_err("a 31-byte secret");
@@ -859,7 +844,7 @@ fn a_short_secret_is_refused_without_its_value() {
     assert!(!message.contains(short), "{message}");
 }
 
-/// With none of the three settings the route is absent: a 404, not an
+/// With neither setting the route is absent: a 404, not an
 /// error at start.
 #[tokio::test]
 async fn without_the_settings_the_route_is_not_served() {
