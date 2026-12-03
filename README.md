@@ -371,6 +371,13 @@ read runs past 20 seconds. Send batches one or
 two at a time: the slots keep the connections `/v1` and the ENS gateway read
 through.
 
+**What lengthens a read.** Anyone can lengthen a batch's read at their own
+gas, by one row per payment, in every poll that asks the row it touches: a
+dust deposit into a round a row's wallet claimed (`received`); a payment sent
+to a claimer before its first own payment (`active`); and for an
+`x_username` or `email`, a payment to that handle since its last bind, which
+`reach` reads past to find the bind. A read past 20 seconds answers `busy`.
+
 **Data.** Every chain the store holds, each from its registry's deployment
 block to `last_indexed_block`. A wallet is reached through the identities it
 held at `to`: an identity re-bound to another wallet reaches the old one for
