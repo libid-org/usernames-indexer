@@ -69,7 +69,11 @@ use super::{
     ApiError,
     AppState,
 };
-use crate::db::campaign::Identifier;
+use crate::db::campaign::{
+    Identifier,
+    Period,
+    CAMPAIGN_DEADLINE,
+};
 
 /// The route's path; its version moves when a definition does.
 pub const ROUTE: &str = "/campaign/v1/activity";
@@ -167,8 +171,12 @@ impl CampaignState {
         let batch_rows = entries.len();
         let asked: Vec<Vec<Identifier>> =
             entries.iter().map(Entry::identifiers).collect();
-        let wallets = self.reach(&asked).await?;
-        let activity = self.api.store.activity(&wallets, period).await?;
+        let wallets = self.reach(&asked, period).await?;
+        let activity = self
+            .api
+            .store
+            .activity(&wallets, period, CAMPAIGN_DEADLINE)
+            .await?;
         // Read after the activity, so no chain's answer holds an event past
         // the block it reports.
         let chains = self.api.store.chain_statuses().await?;
@@ -189,13 +197,15 @@ impl CampaignState {
         Ok(Json(ActivityAnswer { data, chains }))
     }
 
-    /// The distinct wallets each entry's identifiers reach, in one read.
+    /// The distinct wallets each entry's identifiers reached at the end of
+    /// `period`, in one read.
     async fn reach(
         &self,
         asked: &[Vec<Identifier>],
+        period: Period,
     ) -> Result<Vec<Vec<Address>>, ApiError> {
         let flat: Vec<Identifier> = asked.iter().flatten().copied().collect();
-        let mut reached = self.api.store.reach(&flat).await?.into_iter();
+        let mut reached = self.api.store.reach(&flat, period).await?.into_iter();
         Ok(asked
             .iter()
             .map(|identifiers| {

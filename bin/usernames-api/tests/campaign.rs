@@ -113,6 +113,11 @@ const SENDER: Address = Address::repeat_byte(0x3B);
 const NOBODY: Address = Address::repeat_byte(0x3C);
 const BOB: Address = Address::repeat_byte(0x34);
 const CAROL: Address = Address::repeat_byte(0x35);
+/// Dana's X account, linked in the period, where Dana pays once, and moved
+/// to another wallet after it; and Erin's, first linked after the period.
+const DANA: Address = Address::repeat_byte(0x36);
+const DANA_LATER: Address = Address::repeat_byte(0x37);
+const ERIN: Address = Address::repeat_byte(0x38);
 const ALICE_X_ID: &str = "7700000001";
 const ALICE_HANDLE: &str = "campaign_alice";
 const ALICE_SUB: &str = "7700000002";
@@ -121,6 +126,9 @@ const ALICE_TELEGRAM_ID: &str = "7700000003";
 const ALICE_TELEGRAM_HANDLE: &str = "campaign_alice_tg";
 const BOB_X_ID: &str = "7700000004";
 const CAROL_X_ID: &str = "7700000005";
+const DANA_X_ID: &str = "7700000006";
+const DANA_HANDLE: &str = "campaign_dana";
+const ERIN_X_ID: &str = "7700000007";
 /// Three X handles nobody holds when the sender pays them: bob binds the
 /// first and carol the second.
 const NEW_HANDLES: [&str; 3] = ["campaign_bob", "campaign_carol", "campaign_nobody"];
@@ -516,6 +524,55 @@ async fn a_list_of_one_type_answers_a_row_per_identifier() {
         answer.data,
         vec![alice(by_id(ALICE_X_ID)), not_found(by_id("12ab"))]
     );
+    suite.done();
+}
+
+/// A row reaches the wallet its identifier was linked to at `to`: a move to
+/// another wallet after the period changes nothing, and an account first
+/// linked after it is not found.
+#[tokio::test]
+async fn an_identifier_reaches_the_wallet_it_was_linked_to_at_to() {
+    let suite = journey().await;
+    suite
+        .apply_tx(
+            IN + 12,
+            NamesEvent::bind(DANA, X, DANA_X_ID, DANA_HANDLE, 1, false),
+        )
+        .await;
+    suite.apply(IN + 13, deposit(DANA, NEW_HANDLES[2])).await;
+    suite
+        .apply_tx(
+            AFTER + 1,
+            NamesEvent::bind(DANA_LATER, X, DANA_X_ID, DANA_HANDLE, 1, false),
+        )
+        .await;
+    suite
+        .apply_tx(
+            AFTER + 2,
+            NamesEvent::bind(ERIN, X, ERIN_X_ID, "campaign_erin", 1, false),
+        )
+        .await;
+    let campaign = Campaign::over(suite.pool.clone());
+    let by_x_id = |id: &str| Entry {
+        x_id: Some(id.into()),
+        ..Entry::default()
+    };
+    let asked = vec![by_x_id(DANA_X_ID), by_wallet(DANA), by_x_id(ERIN_X_ID)];
+
+    let answer = campaign.ask(&Ask::entries(asked.clone())).await.answer();
+
+    let [by_id, by_old_wallet, late] = &answer.data[..] else {
+        panic!("{:?}", answer.data);
+    };
+    assert_eq!(
+        Record {
+            asked: asked[1].clone(),
+            ..by_id.clone()
+        },
+        *by_old_wallet
+    );
+    assert_eq!((by_id.transfers, by_id.links), (Some(1), Some(1)));
+    assert_eq!(*late, not_found(asked[2].clone()));
     suite.done();
 }
 
