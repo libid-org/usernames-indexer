@@ -31,7 +31,6 @@ use axum::{
         Request,
         StatusCode,
     },
-    response::IntoResponse,
     Router,
 };
 use clap::Parser;
@@ -68,7 +67,6 @@ use usernames_core::{
             MAX_BODY_BYTES,
             ROUTE,
         },
-        error::ApiError,
         model::{
             ErrorBody,
             ErrorCode,
@@ -77,7 +75,7 @@ use usernames_core::{
     },
     chain::NATIVE_COIN,
     db::{
-        campaign::ActivityError,
+        campaign::CAMPAIGN_DEADLINE,
         Store,
     },
     events::{
@@ -789,22 +787,31 @@ async fn an_unreadable_body_is_refused_in_fixed_words() {
     assert!(!messages[0].contains("leaked"), "{}", messages[0]);
 }
 
-/// A batch whose read outlives its deadline answers 503 `busy`, as a batch
-/// past the slots does: the caller retries either.
+/// A batch whose wallets' reach outlives the batch's deadline answers 503
+/// `busy`, as a batch past the slots does: the caller retries either. It
+/// waits the whole deadline, 20 seconds.
 #[tokio::test]
 async fn a_campaign_read_past_its_deadline_is_busy() {
-    let response = ApiError::from(ActivityError::Deadline).into_response();
-
-    let status = response.status();
-    let body = response
-        .into_body()
-        .collect()
+    let suite = journey().await;
+    let campaign = Campaign::over(suite.pool.clone());
+    let mut hold = suite.pool.begin().await.expect("a transaction");
+    sqlx::query(include_str!("sql/lock_address_events.sql"))
+        .execute(&mut *hold)
         .await
-        .expect("body")
-        .to_bytes();
-    let refused: ErrorBody = serde_json::from_slice(&body).expect("the error shape");
+        .expect("the address events are held");
+
+    let served = time::timeout(
+        CAMPAIGN_DEADLINE + Duration::from_secs(5),
+        campaign.ask(&Ask::entries(vec![by_wallet(ALICE)])),
+    )
+    .await
+    .expect("answered at the deadline");
+    hold.rollback().await.expect("the hold ends");
+
+    let (status, refused) = served.refusal();
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(refused.error.code, ErrorCode::Busy);
+    suite.done();
 }
 
 #[tokio::test]
