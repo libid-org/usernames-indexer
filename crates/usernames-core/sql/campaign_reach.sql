@@ -1,5 +1,6 @@
 -- The wallets each identifier reached as of $4 (`to`), as (identifier,
--- wallet) rows, so a re-link after `to` moves no past period:
+-- wallet) rows, so a re-link after `to` moves no past period, but for the
+-- walk's end below:
 -- - a wallet, once it acted as holder, sender or claimer before $4 (a fee
 --   receiver or a recipient is named by whoever sends);
 -- - an id node, on each chain, the holder of its last bind before $4;
