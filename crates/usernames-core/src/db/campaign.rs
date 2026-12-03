@@ -5,6 +5,7 @@
 
 use std::{
     collections::BTreeMap,
+    fmt,
     str::FromStr,
     time::Duration,
 };
@@ -17,10 +18,19 @@ use serde::{
     Deserialize,
     Serialize,
 };
+use serde_with::{
+    DeserializeFromStr,
+    SerializeDisplay,
+};
 use sqlx::{
-    postgres::PgRow,
+    postgres::{
+        PgArguments,
+        PgRow,
+    },
+    query::QueryAs,
     FromRow,
     PgConnection,
+    Postgres,
 };
 
 use super::{
@@ -125,17 +135,74 @@ impl Period {
     }
 }
 
-/// A count and the amount it moved in one token, in token units as Postgres
-/// prints a `numeric` sum.
+/// A token on a chain, as a request names it: `<chain id>:<address>`, the
+/// address in any case; it prints in lowercase.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    SerializeDisplay,
+    DeserializeFromStr,
+)]
+pub struct TokenId {
+    /// The chain.
+    pub chain_id: i64,
+    /// The token; EIP-7528 `0xEeee…EEeE` is the chain's own coin.
+    pub token: Address,
+}
+
+/// Why a token id is refused.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[error("a token id is `<chain id>:<address>`, not {0:?}")]
+pub struct TokenIdError(String);
+
+impl FromStr for TokenId {
+    type Err = TokenIdError;
+
+    fn from_str(id: &str) -> Result<Self, Self::Err> {
+        let refused = || TokenIdError(id.to_string());
+        let (chain_id, token) = id.split_once(':').ok_or_else(refused)?;
+        let chain_id = chain_id
+            .parse::<u64>()
+            .ok()
+            .and_then(|chain_id| i64::try_from(chain_id).ok())
+            .ok_or_else(refused)?;
+        let token = Address::from_str(token).map_err(|_| refused())?;
+        Ok(Self { chain_id, token })
+    }
+}
+
+impl fmt::Display for TokenId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{:#x}", self.chain_id, self.token)
+    }
+}
+
+/// The amount one listed token moved, in token units as Postgres prints a
+/// `numeric` sum.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenAmount {
     /// The token; EIP-7528 `0xEeee…EEeE` is the chain's own coin.
     pub token: Address,
-    /// The payments.
-    pub count: i64,
-    /// What they moved.
+    /// What it moved.
     pub amount: String,
+}
+
+/// Payments one way on one chain.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Payments {
+    /// Every payment, whatever its token and amount.
+    pub count: i64,
+    /// What each token the request listed moved; none where it moved
+    /// nothing.
+    pub amounts: Vec<TokenAmount>,
 }
 
 /// A count and the amount it moved in the chain's coin.
@@ -163,12 +230,10 @@ impl Default for Tally {
 pub struct ChainActivity {
     /// The chain.
     pub chain_id: i64,
-    /// Forwards it sent, and its deposits a claim delivered, at the claim,
-    /// per token.
-    pub sent: Vec<TokenAmount>,
-    /// Forwards paid to it as holder, and what its claims delivered, per
-    /// token.
-    pub received: Vec<TokenAmount>,
+    /// Forwards it sent, and its deposits a claim delivered, at the claim.
+    pub sent: Payments,
+    /// Forwards paid to it as holder, and what its claims delivered.
+    pub received: Payments,
     /// Identities bound on this chain, once per wallet and id node.
     pub links: i64,
     /// Paid referral shares: forwarded to it as the referrer node's holder at
@@ -201,8 +266,16 @@ enum Way {
 }
 
 impl Way {
+    /// The statement that reads payments this way.
+    fn statement(self) -> &'static str {
+        match self {
+            Self::Sent => sql::CAMPAIGN_SENT,
+            Self::Received => sql::CAMPAIGN_RECEIVED,
+        }
+    }
+
     /// The chain's payments this way.
-    fn tokens(self, chain: &mut ChainActivity) -> &mut Vec<TokenAmount> {
+    fn payments(self, chain: &mut ChainActivity) -> &mut Payments {
         match self {
             Self::Sent => &mut chain.sent,
             Self::Received => &mut chain.received,
@@ -225,8 +298,9 @@ struct ReachRow {
     wallet: Address,
 }
 
-/// One entry's payments on a chain in a token, or with neither, the
-/// distinct wallets on the other side over every chain.
+/// One entry's payments on a chain in a listed token, or in the chain's
+/// other tokens with no token; with neither, the distinct wallets on the
+/// other side over every chain.
 #[derive(FromRow)]
 struct PaymentRow {
     entry: i32,
@@ -262,33 +336,52 @@ struct Found {
     activity: Activity,
 }
 
-/// The entries of a batch as one statement's arrays, and the activity
-/// gathered for each.
+/// The entries of a batch and its listed tokens as one statement's arrays,
+/// and the activity gathered for each entry.
 struct Batch {
     entries: Vec<i32>,
     wallets: Vec<Vec<u8>>,
     period: Period,
+    chain_ids: Vec<i64>,
+    tokens: Vec<Vec<u8>>,
     found: Vec<Found>,
 }
 
 impl Batch {
-    fn new(entries: &[Vec<Address>], period: Period) -> Self {
+    fn new(entries: &[Vec<Address>], period: Period, listed: &[TokenId]) -> Self {
         let (numbers, wallets) = (0..)
             .zip(entries)
             .flat_map(|(n, wallets)| {
                 wallets.iter().map(move |wallet| (n, wallet.to_vec()))
             })
             .unzip();
+        let (chain_ids, tokens) = listed
+            .iter()
+            .map(|id| (id.chain_id, id.token.to_vec()))
+            .unzip();
         Self {
             entries: numbers,
             wallets,
             period,
+            chain_ids,
+            tokens,
             found: (0..entries.len()).map(|_| Found::default()).collect(),
         }
     }
 
-    /// `statement` over the batch, with its parameters in the order every
-    /// campaign activity statement takes them.
+    /// `statement` over the batch, with the parameters every campaign
+    /// activity statement takes first.
+    fn query<'q, T>(&'q self, statement: &'q str) -> QueryAs<'q, Postgres, T, PgArguments>
+    where
+        T: for<'r> FromRow<'r, PgRow>,
+    {
+        sqlx::query_as(statement)
+            .bind(&self.entries)
+            .bind(&self.wallets)
+            .bind(self.period.from)
+            .bind(self.period.to)
+    }
+
     async fn rows<T>(
         &self,
         conn: &mut PgConnection,
@@ -297,11 +390,18 @@ impl Batch {
     where
         T: for<'r> FromRow<'r, PgRow> + Send + Unpin,
     {
-        sqlx::query_as(statement)
-            .bind(&self.entries)
-            .bind(&self.wallets)
-            .bind(self.period.from)
-            .bind(self.period.to)
+        self.query(statement).fetch_all(conn).await
+    }
+
+    /// The payment rows `way`, which also take the listed tokens.
+    async fn payment_rows(
+        &self,
+        conn: &mut PgConnection,
+        way: Way,
+    ) -> Result<Vec<PaymentRow>, sqlx::Error> {
+        self.query(way.statement())
+            .bind(&self.chain_ids)
+            .bind(&self.tokens)
             .fetch_all(conn)
             .await
     }
@@ -326,22 +426,22 @@ impl Batch {
 
     fn payments(&mut self, rows: Vec<PaymentRow>, way: Way) {
         for row in rows {
-            match (row.chain_id, row.token) {
-                (Some(chain_id), Some(token)) => {
-                    if let Some(chain) = self.chain(row.entry, chain_id) {
-                        way.tokens(chain).push(TokenAmount {
-                            token,
-                            count: row.count,
-                            amount: row.amount,
-                        });
-                    }
+            let Some(chain_id) = row.chain_id else {
+                if let Some(found) = self.entry(row.entry) {
+                    *way.counterparties(&mut found.activity) = row.counterparties;
                 }
-                (None, _) => {
-                    if let Some(found) = self.entry(row.entry) {
-                        *way.counterparties(&mut found.activity) = row.counterparties;
-                    }
-                }
-                (Some(_), None) => {}
+                continue;
+            };
+            let Some(chain) = self.chain(row.entry, chain_id) else {
+                continue;
+            };
+            let payments = way.payments(chain);
+            payments.count += row.count;
+            if let Some(token) = row.token {
+                payments.amounts.push(TokenAmount {
+                    token,
+                    amount: row.amount,
+                });
             }
         }
     }
@@ -415,23 +515,24 @@ impl Store {
     /// What each entry's wallets did in `period`, in the entries' order:
     /// each act credited to the one wallet its event names at its block, a
     /// payment between two wallets of one entry not at all, and every token
-    /// and amount counted. The statements read one snapshot and share
-    /// [`CAMPAIGN_DEADLINE`].
+    /// and amount counted, with the amounts of the `listed` tokens. The
+    /// statements read one snapshot and share [`CAMPAIGN_DEADLINE`].
     pub async fn activity(
         &self,
         entries: &[Vec<Address>],
         period: Period,
+        listed: &[TokenId],
     ) -> Result<Vec<Activity>, ActivityError> {
-        let mut batch = Batch::new(entries, period);
+        let mut batch = Batch::new(entries, period, listed);
         let deadline = Deadline::after(CAMPAIGN_DEADLINE);
         // One connection for the batch's statements, run in turn: the API's
         // pool is small, and a poll is not worth starving its other reads.
         let mut tx = self.pool.begin_with(sql::STATS_SNAPSHOT).await?;
         let sent = batch
-            .rows(deadline.bound(&mut tx).await?, sql::CAMPAIGN_SENT)
+            .payment_rows(deadline.bound(&mut tx).await?, Way::Sent)
             .await?;
         let received = batch
-            .rows(deadline.bound(&mut tx).await?, sql::CAMPAIGN_RECEIVED)
+            .payment_rows(deadline.bound(&mut tx).await?, Way::Received)
             .await?;
         let referrals = batch
             .rows(deadline.bound(&mut tx).await?, sql::CAMPAIGN_REFERRALS)

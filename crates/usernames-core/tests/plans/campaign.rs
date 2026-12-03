@@ -60,6 +60,10 @@ impl CampaignPlans for PgConnection {
         // plan_campaign.sql's blocks.
         let wallets = [0xCA, 0xCB, 2].map(|byte| Address::repeat_byte(byte).to_vec());
         let entries = [0, 1, 2];
+        // `sent` and `received` also take the listed tokens: the coin and a
+        // token nobody moved, on chain 1.
+        let listed_chains = [1_i64, 1];
+        let listed_tokens = [0xEE, 0xE5].map(|byte| Address::repeat_byte(byte).to_vec());
         let history: &[&str] = &[
             "address_events_history_idx:address,block_time",
             "events_pkey",
@@ -67,7 +71,7 @@ impl CampaignPlans for PgConnection {
         // Only `sent` limits its first-deposit seeks to the round's first:
         // `received` reads each round's deposits by that index, to net them
         // per sender. Only `received` checks its senders' identities.
-        for (name, generic, statement, seeks, first_only, senders) in [
+        for (name, generic, statement, seeks, first_only, senders, listing) in [
             (
                 "campaign sent",
                 "campaign sent, generic",
@@ -79,6 +83,7 @@ impl CampaignPlans for PgConnection {
                 ][..],
                 true,
                 false,
+                true,
             ),
             (
                 "campaign received",
@@ -91,6 +96,7 @@ impl CampaignPlans for PgConnection {
                     "events_handle_history_idx:handle_node,block_time",
                 ][..],
                 false,
+                true,
                 true,
             ),
             (
@@ -106,6 +112,7 @@ impl CampaignPlans for PgConnection {
                 ][..],
                 true,
                 false,
+                false,
             ),
             (
                 "campaign acts",
@@ -114,13 +121,19 @@ impl CampaignPlans for PgConnection {
                 history,
                 true,
                 false,
+                false,
             ),
         ] {
-            let text = sqlx::query_scalar::<_, String>(&explain(statement))
+            let explained = explain(statement);
+            let mut query = sqlx::query_scalar::<_, String>(&explained)
                 .bind(entries)
                 .bind(&wallets)
                 .bind(99_000_i64)
-                .bind(200_000_i64)
+                .bind(200_000_i64);
+            if listing {
+                query = query.bind(listed_chains).bind(&listed_tokens);
+            }
+            let text = query
                 .fetch_all(&mut *self)
                 .await
                 .unwrap_or_else(|e| panic!("{name}: {e}"))

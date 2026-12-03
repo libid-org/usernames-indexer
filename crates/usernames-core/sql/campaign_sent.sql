@@ -1,11 +1,14 @@
--- What each entry's wallets sent in [$3, $4), by entry, chain and token:
+-- What each entry's wallets sent in [$3, $4), by entry, chain and listed
+-- token:
 -- a forward, at its block, for its amount, to the holder it paid; and a
 -- wallet's deposits a claim released, at the claim's block, for what the
 -- wallet still had booked in that round (its deposits less its refunds), to
 -- the claimer. A payment to a wallet of the same entry is the person paying
 -- itself, and a referral splitter's sends are paid referrals: neither counts.
--- Every token and amount counts. A row with no chain counts the distinct
--- wallets paid over every chain.
+-- Every token and amount counts; a token the request lists ($5 chain ids,
+-- $6 addresses) gets its own row, and a chain's other tokens share one row
+-- with no token, so tokens nobody listed add no rows. A row with no chain
+-- counts the distinct wallets paid over every chain.
 --
 -- Each wallet seeks its own history in the period; a claim seeks the
 -- round's first deposit, then the wallet's deposits and refunds in that
@@ -13,6 +16,9 @@
 WITH e AS MATERIALIZED (
     SELECT DISTINCT entry, wallet
     FROM unnest($1::int[], $2::bytea[]) AS e (entry, wallet)
+), listed AS MATERIALIZED (
+    SELECT DISTINCT chain_id, token
+    FROM unnest($5::bigint[], $6::bytea[]) AS k (chain_id, token)
 ), splitters AS MATERIALIZED (
     SELECT referral_splitter AS wallet
     FROM names.chains
@@ -78,9 +84,13 @@ SELECT m.entry, m.chain_id, m.token,
        count(*) AS count,
        sum(m.amount)::text AS amount,
        count(DISTINCT m.counterparty) AS counterparties
-FROM moves m
+FROM (
+    SELECT m.entry, m.chain_id, m.amount, m.counterparty,
+           CASE WHEN (m.chain_id, m.token) IN (SELECT chain_id, token FROM listed)
+                THEN m.token END AS token
+    FROM moves m) m
 WHERE m.amount > 0
   AND NOT EXISTS (
       SELECT 1 FROM e o WHERE o.entry = m.entry AND o.wallet = m.counterparty)
 GROUP BY GROUPING SETS ((m.entry, m.chain_id, m.token), (m.entry))
-ORDER BY m.entry, m.chain_id NULLS FIRST, m.token
+ORDER BY m.entry, m.chain_id NULLS FIRST, m.token NULLS FIRST
