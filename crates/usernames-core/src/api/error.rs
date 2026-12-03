@@ -33,7 +33,10 @@ use super::model::{
     ErrorDetail,
 };
 use crate::{
-    db::InvalidCursor,
+    db::{
+        campaign::ActivityError,
+        InvalidCursor,
+    },
     lag::Staleness,
     referral::InvalidCode,
 };
@@ -124,6 +127,15 @@ impl ApiError {
             StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::Busy,
             "the route is answering other batches; send one or two at a time and retry",
+        )
+    }
+
+    /// A campaign batch whose read ran past its deadline.
+    pub(crate) fn campaign_deadline() -> Self {
+        Self::refusal(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::Busy,
+            "the batch took longer than the route allows; retry it, or send fewer identifiers",
         )
     }
 
@@ -251,6 +263,15 @@ impl From<InvalidCode> for ApiError {
     }
 }
 
+impl From<ActivityError> for ApiError {
+    fn from(error: ActivityError) -> Self {
+        match error {
+            ActivityError::Deadline => Self::campaign_deadline(),
+            ActivityError::Database(error) => error.into(),
+        }
+    }
+}
+
 impl From<sqlx::Error> for ApiError {
     // A pure conversion: the logging happens where the error is handled
     // (IntoResponse), not as a side effect of the type change.
@@ -308,5 +329,19 @@ where
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
         let Query(value) = Query::<T>::from_request_parts(parts, state).await?;
         Ok(Self(value))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_campaign_read_past_its_deadline_is_busy() {
+        let refused = ApiError::from(ActivityError::Deadline);
+
+        assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(refused.code, ErrorCode::Busy);
+        assert!(refused.source.is_none());
     }
 }

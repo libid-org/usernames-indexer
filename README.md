@@ -257,79 +257,115 @@ A malformed identifier costs only itself: its row answers from the
 row's other identifiers and still echoes it. A row is `null` when none of
 its identifiers is well formed and reaches a wallet.
 
-**Answer.** One row per row asked: `asked`, the identifiers as sent;
-`person_keys`, the sorted `HMAC-SHA256(CAMPAIGN_PERSON_SECRET, wallet)` of
-each wallet the row reaches; `activity`, what those wallets did together in
-the period, or `null`. Two rows sharing a person key reach the same wallet.
-`chains` gives every indexed chain's `last_indexed_block`, events after which
-are not in the answer yet, `lag_blocks`, how far that trails the chain's
-confirmed head, and `indexer_reported_at`.
+**Answer.** `data`, one record per row asked, in order, and `chains`. A
+record is flat: the identifiers as sent, under the keys they were sent by;
+`personKeys`, the sorted `HMAC-SHA256(CAMPAIGN_PERSON_SECRET, wallet)` of
+each wallet the row reaches; then `sent`, `received`, `referrals`, `links`
+and `published`, what those wallets did together in the period. A row that
+reaches no wallet keeps its identifiers, `personKeys: []` and every other
+field `null`; a wallet that did nothing answers zeros. Two records sharing a
+person key reach the same wallet. `chains` holds each chain's `/v1/status`
+entry: `lastIndexedBlock`, events after which are not in the answer yet,
+`lagBlocks`, how far that trails the chain's confirmed head, and
+`indexerReportedAt`.
+
+Every number sits at a fixed path: `links`, `published`, `sent.count`,
+`sent.counterparties`, `received.count`, `received.counterparties`,
+`referrals.count`, and an amount under `sent.amounts`, `received.amounts` or
+`referrals.amounts`, keyed `<chain id>:<token address in lowercase>`. Each
+`amounts` holds every pair `CAMPAIGN_TOKENS` lists, `"0"` where nothing moved;
+`referrals.amounts` holds the listed chain coins.
 
 **Final figures.** A period's answer is final once every chain answers
-`lag_blocks` of at most 32 and an `indexer_reported_at` at least 600 seconds
+`lagBlocks` of at most 32 and an `indexerReportedAt` at least 600 seconds
 after `to`. At a report, a chain's index stops at most `CONFIRMATIONS` +
-`lag_blocks` blocks short of the head its cycle read: on the slowest served
+`lagBlocks` blocks short of the head its cycle read: on the slowest served
 chain, Ethereum at 12 seconds a block, (5 + 32) × 12 s = 444 s, under the
 600 s; every other served chain's tail is shorter.
 
-Two rows of the fixture in `bin/usernames-api/tests/campaign.rs`, one asked
-by an email and an X id, one by a wallet nobody used:
+Two records of the fixture in `bin/usernames-api/tests/campaign.rs`, one
+asked by an email and an X id, one by a wallet nobody used:
 
 ```json
 {
-  "rows": [
+  "data": [
     {
-      "asked": { "x_id": "7700000001", "email": "campaign.alice@example.com" },
-      "person_keys": ["0xb5add11dc30081e7095c8478e49708183d52378d08bc9c9111e188848eb01266"],
-      "activity": {
-        "totals": { "sent": 0, "received": 2, "links": 2, "referrals": 0, "published": 1 },
-        "chains": [
-          {
-            "chain_id": 31701,
-            "sent": { "tokens": [], "counterparties": 0 },
-            "received": {
-              "tokens": [
-                { "token": "0x3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e", "count": 1, "amount": "9" },
-                { "token": "0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "count": 1, "amount": "5" }
-              ],
-              "counterparties": 1
-            },
-            "links": 2,
-            "referrals": { "count": 0, "amount": "0" },
-            "refunds": [],
-            "bind_fees": { "count": 0, "amount": "0" },
-            "published": 1
-          }
-        ]
-      }
+      "x_id": "7700000001",
+      "email": "campaign.alice@example.com",
+      "personKeys": ["0xb5add11dc30081e7095c8478e49708183d52378d08bc9c9111e188848eb01266"],
+      "sent": {
+        "count": 0,
+        "counterparties": 0,
+        "amounts": {
+          "31701:0x3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e": "0",
+          "31701:0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": "0"
+        }
+      },
+      "received": {
+        "count": 2,
+        "counterparties": 0,
+        "amounts": {
+          "31701:0x3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e": "9",
+          "31701:0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": "5"
+        }
+      },
+      "referrals": {
+        "count": 0,
+        "amounts": { "31701:0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": "0" }
+      },
+      "links": 2,
+      "published": 1
     },
     {
-      "asked": { "wallet": "0x3C3C3C3C3c3C3c3C3C3C3C3C3c3c3c3c3c3c3c3C" },
-      "person_keys": [],
-      "activity": null
+      "wallet": "0x3C3C3C3C3c3C3c3C3C3C3C3C3c3c3c3c3c3c3c3C",
+      "personKeys": [],
+      "sent": null,
+      "received": null,
+      "referrals": null,
+      "links": null,
+      "published": null
     }
   ],
   "chains": [
-    { "chain_id": 31701, "last_indexed_block": 200000, "lag_blocks": 0, "indexer_reported_at": 1796250553 }
+    {
+      "chainId": 31701,
+      "names": [],
+      "contract": "0x1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d",
+      "escrow": "0xe5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+      "referralSplitter": "0x5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b",
+      "lastIndexedBlock": 200000,
+      "chainHeadBlock": null,
+      "lagBlocks": 0,
+      "indexerReportedAt": 1796257382,
+      "reportValidFor": 120,
+      "lastWindowError": null,
+      "proofVerifier": null,
+      "bindFee": null,
+      "protocolBlock": null,
+      "operationDomain": null,
+      "nodeKeyed": null,
+      "shareBps": null,
+      "platforms": []
+    }
   ]
 }
 ```
 
+The sender paid alice 5 of the coin and 9 of the listed token, and held no
+identity, so alice's `received.counterparties` is 0.
+
 **Activity.** Each act counts once for the set of wallets, credited to the
 wallet its event names at its block, and in the period by its block's time.
-Amounts are decimal strings in the token's smallest unit, per chain and
-token only. `totals` adds counts across chains and tokens, except `links`
-and `published`, which count each identity and name once across chains.
+Counts add up over every chain and token; amounts are decimal strings in the
+token's smallest unit, one per chain and token.
 
 | Field | Counts |
 |---|---|
-| `sent` | Payments the wallets made through the escrow: a forward to a handle's holder, at its block, and a deposit a claim delivered, at the claim, for what was still booked (deposits less refunds). Per token, with `counterparties`, the distinct wallets paid |
-| `received` | Payments the wallets took: a forward that paid them as holder, and what their claims delivered from each sender. Per token, with `counterparties`, the distinct wallets paying |
-| `links` | Identities linked, however often re-bound: per chain, one per wallet and identity; in `totals`, once across chains |
-| `referrals` | Referral shares paid to the wallet for another's bind, with the sum in the chain's coin: a share the escrow forwarded, at the bind; a share it held, at the claim that releases it, for the wallet that claims it |
-| `refunds` | Deposits the wallets took back, per token, with the amount released |
-| `bind_fees` | Bind fees the wallets paid, with the sum in the chain's coin |
-| `published` | Names the wallets published: per chain, once per wallet and name; in `totals`, once across chains |
+| `sent` | Payments the wallets made through the escrow: a forward to a handle's holder, at its block, and a deposit a claim delivered, at the claim, for what was still booked (deposits less refunds). `counterparties`: the distinct wallets paid |
+| `received` | Payments the wallets took: a forward that paid them as holder, and what their claims delivered from each sender. `counterparties`: the distinct wallets paying that held an identity a second before the payment, so `count` grows with gas and `counterparties` only with identities |
+| `referrals` | Referral shares paid to the wallet for another's bind, in the chain's coin: a share the escrow forwarded, at the bind; a share it held, at the claim that releases it, for the wallet that claims it |
+| `links` | Identities linked, once per wallet and identity across chains, however often re-bound |
+| `published` | Names the wallets published, once per wallet and name across chains |
 
 A payment between two wallets of one row is the person paying itself and
 does not count; neither do a referral splitter's deposits and forwards, which
@@ -345,7 +381,8 @@ quote the body: `unauthorized` (401) for a missing or unknown key;
 `invalid_argument` with 413 past 128 KiB, unread, and with 400 past 1,000
 identifiers across rows, for a body that is not one list and a period,
 and when `from` is not before `to`; `busy` (503)
-when a replica's two batch slots stay taken for a second. Send batches one or
+when a replica's two batch slots stay taken for a second, or when a batch's
+read runs past 20 seconds. Send batches one or
 two at a time: the slots keep the connections `/v1` and the ENS gateway read
 through.
 
