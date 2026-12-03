@@ -1,13 +1,10 @@
-//! Who may call the campaign route, and how often: a bearer key checked
-//! against its configured SHA-256, a token bucket per key, and the secret
-//! that turns a wallet into an opaque person key.
+//! Who may call the campaign route: a bearer key checked against its
+//! configured SHA-256, and the secret that turns a wallet into an opaque
+//! person key.
 
 use std::{
-    collections::HashMap,
     fmt,
     str::FromStr,
-    sync::Mutex,
-    time::Duration,
 };
 
 use alloy::primitives::{
@@ -27,7 +24,6 @@ use sha2::{
     Sha256,
 };
 use subtle::ConstantTimeEq;
-use tokio::time::Instant;
 
 /// The fewest bytes a person secret may have: HMAC-SHA256's own block of
 /// strength.
@@ -36,13 +32,9 @@ const MIN_SECRET_BYTES: usize = 32;
 /// The most key hashes a deployment lists: the key in use and the next.
 const MAX_KEYS: usize = 2;
 
-/// Requests a key may make per minute, and its burst: fifty batches of a
-/// thousand per hourly poll fit with room for retries.
-const REQUESTS_PER_MINUTE: u32 = 120;
-
 /// The SHA-256 of an API key, as configured: 64 hex digits. The key itself
 /// never reaches this process's configuration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyHash(B256);
 
 impl FromStr for KeyHash {
@@ -116,19 +108,10 @@ pub enum AccessError {
     ShortSecret,
 }
 
-/// Why a request does not reach the route.
-pub(crate) enum Refusal {
-    /// No key, or one no listed hash matches.
-    Unauthorized,
-    /// The key spent its budget; it may call again after this long.
-    Limited(Duration),
-}
-
-/// The keys the route answers, each key's budget, and the person secret.
+/// The keys the route answers, and the person secret.
 pub struct Access {
     keys: Vec<KeyHash>,
     person: PersonSecret,
-    buckets: Mutex<HashMap<KeyHash, Bucket>>,
 }
 
 impl Access {
@@ -141,34 +124,22 @@ impl Access {
         if person.bytes < MIN_SECRET_BYTES {
             return Err(AccessError::ShortSecret);
         }
-        Ok(Self {
-            keys,
-            person,
-            buckets: Mutex::default(),
-        })
+        Ok(Self { keys, person })
     }
 
-    /// Let a request through when its bearer key hashes to a listed hash
-    /// and that key has budget left. Every listed hash is compared, in
-    /// constant time, so the answer's timing names neither.
-    pub(crate) fn admit(&self, headers: &HeaderMap) -> Result<(), Refusal> {
-        let presented = KeyHash::presented(headers).ok_or(Refusal::Unauthorized)?;
-        let listed = self
-            .keys
-            .iter()
-            .fold(subtle::Choice::from(0), |found, key| {
-                found | key.0.as_slice().ct_eq(presented.0.as_slice())
-            });
-        if !bool::from(listed) {
-            return Err(Refusal::Unauthorized);
-        }
-        let mut buckets = self
-            .buckets
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let taken = buckets.entry(presented).or_insert_with(Bucket::full).take();
-        drop(buckets);
-        taken.map_err(Refusal::Limited)
+    /// Whether the request's bearer key hashes to a listed hash. Every
+    /// listed hash is compared, in constant time, so the answer's timing
+    /// names neither.
+    pub(crate) fn admits(&self, headers: &HeaderMap) -> bool {
+        KeyHash::presented(headers).is_some_and(|presented| {
+            let listed = self
+                .keys
+                .iter()
+                .fold(subtle::Choice::from(0), |found, key| {
+                    found | key.0.as_slice().ct_eq(presented.0.as_slice())
+                });
+            bool::from(listed)
+        })
     }
 
     /// The sorted person key of each wallet.
@@ -186,35 +157,5 @@ impl fmt::Debug for Access {
         f.debug_struct("Access")
             .field("keys", &self.keys.len())
             .finish_non_exhaustive()
-    }
-}
-
-/// One key's budget: up to a minute's requests, refilled evenly.
-struct Bucket {
-    tokens: f64,
-    at: Instant,
-}
-
-impl Bucket {
-    fn full() -> Self {
-        Self {
-            tokens: f64::from(REQUESTS_PER_MINUTE),
-            at: Instant::now(),
-        }
-    }
-
-    /// Spend one request, or say how long until one is free.
-    fn take(&mut self) -> Result<(), Duration> {
-        let per_second = f64::from(REQUESTS_PER_MINUTE) / 60.0;
-        let now = Instant::now();
-        let refilled =
-            self.tokens + now.duration_since(self.at).as_secs_f64() * per_second;
-        self.tokens = refilled.min(f64::from(REQUESTS_PER_MINUTE));
-        self.at = now;
-        if self.tokens >= 1.0 {
-            self.tokens -= 1.0;
-            return Ok(());
-        }
-        Err(Duration::from_secs_f64((1.0 - self.tokens) / per_second))
     }
 }

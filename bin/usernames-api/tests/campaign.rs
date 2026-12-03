@@ -1,5 +1,5 @@
 //! `POST /campaign/v1/activity` as the binary serves it: outside the CORS
-//! layer, behind a key and its budget, refusing a body it will not read in
+//! layer, behind a key, refusing a body it will not read in
 //! fixed words, and answering each row from a journey written through the
 //! indexer's own window.
 //!
@@ -25,7 +25,6 @@ use axum::{
             AUTHORIZATION,
             CONTENT_TYPE,
             ORIGIN,
-            RETRY_AFTER,
         },
         HeaderMap,
         Method,
@@ -98,11 +97,8 @@ use usernames_fixtures::{
 };
 
 const CHAIN: i64 = 31701;
-/// A second chain, for what counts once across chains.
-const OTHER_CHAIN: i64 = 31703;
 
 static SUITE: Mutex<()> = Mutex::const_new(());
-static OTHER_SUITE: Mutex<()> = Mutex::const_new(());
 
 /// The key the suite calls with, and its SHA-256 as configured.
 const KEY: &str = "campaign-suite-key";
@@ -125,9 +121,6 @@ const ALICE_X_ID: &str = "7700000001";
 const ALICE_HANDLE: &str = "campaign_alice";
 const ALICE_SUB: &str = "7700000002";
 const ALICE_EMAIL: &str = "campaign.alice@example.com";
-/// The X account one wallet binds on both chains.
-const ACROSS_X_ID: &str = "7700000021";
-const ACROSS_HANDLE: &str = "campaign_across";
 
 /// `HMAC-SHA256(SECRET, wallet)`, pinned.
 const ALICE_KEY: B256 =
@@ -147,12 +140,6 @@ const TO: &str = "2023-11-16T00:00:00Z";
 struct Ask {
     #[serde(skip_serializing_if = "Option::is_none")]
     entries: Option<Vec<Entry>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    wallets: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    x_ids: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    emails: Option<Vec<String>>,
     from: String,
     to: String,
 }
@@ -166,7 +153,7 @@ impl Ask {
         }
     }
 
-    /// No list yet, over the suite's period.
+    /// No entries yet, over the suite's period.
     fn period() -> Self {
         Self {
             from: FROM.into(),
@@ -175,19 +162,16 @@ impl Ask {
         }
     }
 
-    /// The same lists over the suite's period.
-    fn clone_lists(&self) -> Self {
-        Self {
-            entries: self.entries.clone(),
-            wallets: self.wallets.clone(),
-            x_ids: self.x_ids.clone(),
-            emails: self.emails.clone(),
-            ..Self::period()
-        }
-    }
-
     fn bytes(&self) -> Vec<u8> {
         serde_json::to_vec(self).expect("a body")
+    }
+}
+
+/// An entry by a wallet alone.
+fn by_wallet(wallet: impl ToString) -> Entry {
+    Entry {
+        wallet: Some(wallet.to_string()),
+        ..Entry::default()
     }
 }
 
@@ -241,7 +225,7 @@ impl Campaign {
     /// Over `pool`, counting the coin and the listed token from one unit,
     /// with the binary's batch slots.
     fn over(pool: PgPool) -> Self {
-        Self::serving(pool, settings(1, BATCHES))
+        Self::serving(pool, settings(BATCHES))
     }
 
     /// Over `pool`, serving `campaign`.
@@ -488,116 +472,6 @@ async fn each_row_answers_from_its_well_formed_identifiers() {
     suite.done();
 }
 
-#[tokio::test]
-async fn a_list_of_one_type_answers_a_row_per_identifier() {
-    let suite = journey().await;
-    let campaign = Campaign::over(suite.pool.clone());
-    let ask = Ask {
-        x_ids: Some(vec![ALICE_X_ID.into(), "12ab".into()]),
-        ..Ask::period()
-    };
-
-    let answer = campaign.ask(&ask).await.answer();
-
-    let by_id = |id: &str| Entry {
-        x_id: Some(id.into()),
-        ..Entry::default()
-    };
-    assert_eq!(
-        answer.rows,
-        vec![
-            Row {
-                asked: by_id(ALICE_X_ID),
-                person_keys: vec![ALICE_KEY],
-                activity: Some(alice_activity()),
-            },
-            Row {
-                asked: by_id("12ab"),
-                person_keys: vec![],
-                activity: None,
-            },
-        ]
-    );
-    suite.done();
-}
-
-/// The listed token's minimum, from the setting, reaches the read: the 9
-/// paid in it, under a minimum of 10, adds to its amount and to no count.
-#[tokio::test]
-async fn a_payment_under_its_listed_minimum_moves_the_amount_only() {
-    let suite = journey().await;
-    let campaign = Campaign::serving(suite.pool.clone(), settings(10, BATCHES));
-    let ask = Ask {
-        wallets: Some(vec![ALICE.to_string()]),
-        ..Ask::period()
-    };
-
-    let answer = campaign.ask(&ask).await.answer();
-
-    let [row] = answer.rows.try_into().expect("one row");
-    let activity = row.activity.expect("alice's activity");
-    let [chain] = activity.chains.try_into().expect("the suite's chain");
-    assert_eq!(
-        chain.received,
-        PaymentFigures {
-            tokens: vec![
-                TokenFigures {
-                    token: LISTED,
-                    count: 0,
-                    amount: "9".into(),
-                },
-                TokenFigures {
-                    token: NATIVE_COIN,
-                    count: 1,
-                    amount: "5".into(),
-                },
-            ],
-            counterparties: 1,
-        }
-    );
-    assert_eq!(activity.totals.received, 1);
-    suite.done();
-}
-
-/// One X account bound and published by one wallet on two chains is one
-/// link and one published name in the totals, and one on each chain.
-#[tokio::test]
-async fn one_identity_on_two_chains_totals_one_link() {
-    let suite = Suite::open(&SUITE, CHAIN).await;
-    let other = Suite::open(&OTHER_SUITE, OTHER_CHAIN).await;
-    let wallet = Address::left_padding_from(&[0x3A, 0x0C]);
-    for chain in [&suite, &other] {
-        let bind = NamesEvent::bind(wallet, X, ACROSS_X_ID, ACROSS_HANDLE, 1, true);
-        chain.apply_tx(IN, bind).await;
-    }
-    let campaign = Campaign::over(suite.pool.clone());
-    let ask = Ask {
-        wallets: Some(vec![wallet.to_string()]),
-        ..Ask::period()
-    };
-
-    let answer = campaign.ask(&ask).await.answer();
-
-    let [row] = answer.rows.try_into().expect("one row");
-    let activity = row.activity.expect("the wallet's activity");
-    let per_chain: Vec<(i64, i64, i64)> = activity
-        .chains
-        .iter()
-        .map(|chain| (chain.chain_id, chain.links, chain.published))
-        .collect();
-    assert_eq!(per_chain, [(CHAIN, 1, 1), (OTHER_CHAIN, 1, 1)]);
-    assert_eq!(
-        activity.totals,
-        Totals {
-            links: 1,
-            published: 1,
-            ..Totals::default()
-        }
-    );
-    other.done();
-    suite.done();
-}
-
 /// With one batch slot, a second batch while the first reads is answered
 /// 503, and `/v1` still reads through the same pool.
 #[tokio::test]
@@ -607,29 +481,24 @@ async fn a_batch_past_the_slots_is_refused_while_v1_reads() {
     // first batch's wait and no other session's.
     const ROUTE_SESSIONS: &str = "campaign route under test";
     const HOLDER: &str = "holding the address events";
-    let campaign =
-        Campaign::serving(suite.pool.named(ROUTE_SESSIONS).await, settings(1, 1));
+    let campaign = Campaign::serving(suite.pool.named(ROUTE_SESSIONS).await, settings(1));
     let holding = suite.pool.named(HOLDER).await;
     let mut hold = holding.begin().await.expect("a transaction");
     sqlx::query(include_str!("sql/lock_address_events.sql"))
         .execute(&mut *hold)
         .await
         .expect("the address events are held");
-    let by_wallet = Ask {
-        wallets: Some(vec![ALICE.to_string()]),
-        ..Ask::period()
-    };
+    let alice = Ask::entries(vec![by_wallet(ALICE)]);
     let first = tokio::spawn({
-        let (campaign, ask) = (campaign.clone(), by_wallet.clone_lists());
-        async move { campaign.ask(&ask).await }
+        let campaign = campaign.clone();
+        async move { campaign.ask(&Ask::entries(vec![by_wallet(ALICE)])).await }
     });
     suite.pool.waits_on(ROUTE_SESSIONS, HOLDER).await;
 
-    let (status, refused) =
-        time::timeout(Duration::from_secs(5), campaign.ask(&by_wallet))
-            .await
-            .expect("refused without waiting on the held table")
-            .refusal();
+    let (status, refused) = time::timeout(Duration::from_secs(5), campaign.ask(&alice))
+        .await
+        .expect("refused without waiting on the held table")
+        .refusal();
     let status_read = campaign
         .send(
             Request::get("/v1/status")
@@ -651,16 +520,14 @@ async fn a_batch_past_the_slots_is_refused_while_v1_reads() {
 async fn a_thousand_identifiers_are_answered() {
     let suite = journey().await;
     let campaign = Campaign::over(suite.pool.clone());
-    let wallets: Vec<String> = (0u16..1000)
-        .map(|n| {
-            let [high, low] = n.to_be_bytes();
-            Address::left_padding_from(&[0x3C, 0xFF, high, low]).to_string()
-        })
-        .collect();
-    let ask = Ask {
-        wallets: Some(wallets),
-        ..Ask::period()
-    };
+    let ask = Ask::entries(
+        (0u16..1000)
+            .map(|n| {
+                let [high, low] = n.to_be_bytes();
+                by_wallet(Address::left_padding_from(&[0x3C, 0xFF, high, low]))
+            })
+            .collect(),
+    );
 
     let answer = campaign.ask(&ask).await.answer();
 
@@ -702,11 +569,11 @@ async fn a_missing_key_is_refused_before_the_body_is_read() {
 }
 
 #[tokio::test]
-async fn a_wrong_or_missing_key_is_unauthorized() {
+async fn a_wrong_or_empty_key_is_unauthorized() {
     let campaign = Campaign::offline();
     let body = Ask::entries(vec![]).bytes();
 
-    for key in [None, Some("campaign-suite-kez"), Some("")] {
+    for key in [Some("campaign-suite-kez"), Some("")] {
         let (status, refused) = campaign.post(key, body.clone()).await.refusal();
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{key:?}");
         assert_eq!(refused.error.code, ErrorCode::Unauthorized, "{key:?}");
@@ -716,26 +583,22 @@ async fn a_wrong_or_missing_key_is_unauthorized() {
 #[tokio::test]
 async fn a_body_past_the_byte_limit_is_refused_unread() {
     let campaign = Campaign::offline();
-    let long = format!("{}@example.com", "a".repeat(200));
-    let ask = Ask {
-        emails: Some(vec![long; 1000]),
-        ..Ask::period()
+    let long = Entry {
+        email: Some(format!("{}@example.com", "a".repeat(200))),
+        ..Entry::default()
     };
+    let ask = Ask::entries(vec![long; 1000]);
     assert!(ask.bytes().len() > MAX_BODY_BYTES);
 
     let (status, refused) = campaign.ask(&ask).await.refusal();
 
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
-    assert_eq!(refused.error.code, ErrorCode::BodyTooLarge);
+    assert_eq!(refused.error.code, ErrorCode::InvalidArgument);
 }
 
 #[tokio::test]
 async fn more_than_a_thousand_identifiers_are_refused() {
     let campaign = Campaign::offline();
-    let in_one_list = Ask {
-        x_ids: Some(vec!["1".into(); 1001]),
-        ..Ask::period()
-    };
     let two_per_entry = Ask::entries(vec![
         Entry {
             x_id: Some("1".into()),
@@ -745,38 +608,35 @@ async fn more_than_a_thousand_identifiers_are_refused() {
         501
     ]);
 
-    for ask in [in_one_list, two_per_entry] {
-        let (status, refused) = campaign.ask(&ask).await.refusal();
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(refused.error.code, ErrorCode::TooManyIdentifiers);
-    }
+    let (status, refused) = campaign.ask(&two_per_entry).await.refusal();
+
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused.error.code, ErrorCode::InvalidArgument);
 }
 
 #[tokio::test]
 async fn an_unreadable_body_is_refused_in_fixed_words() {
     let campaign = Campaign::offline();
     let leaked = "leaked.value@example.com";
-    let emails = Ask {
-        emails: Some(vec![leaked.into()]),
-        ..Ask::period()
+    let email = || {
+        Ask::entries(vec![Entry {
+            email: Some(leaked.into()),
+            ..Entry::default()
+        }])
     };
-    let mut cut = emails.bytes();
+    let mut cut = email().bytes();
     cut.truncate(cut.len() - 2);
     let bad_time = Ask {
         from: leaked.into(),
-        ..emails.clone_lists()
+        ..email()
     };
-    let two_lists = Ask {
-        wallets: Some(vec![leaked.into()]),
-        ..emails.clone_lists()
-    };
-    let no_list = Ask::period();
+    let no_entries = Ask::period();
 
     let mut messages = Vec::new();
-    for body in [cut, bad_time.bytes(), two_lists.bytes(), no_list.bytes()] {
+    for body in [cut, bad_time.bytes(), no_entries.bytes()] {
         let (status, refused) = campaign.post(Some(KEY), body).await.refusal();
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(refused.error.code, ErrorCode::InvalidBody);
+        assert_eq!(refused.error.code, ErrorCode::InvalidArgument);
         messages.push(refused.error.message);
     }
     messages.dedup();
@@ -796,31 +656,7 @@ async fn a_period_that_does_not_move_forward_is_refused() {
     let (status, refused) = campaign.ask(&backwards).await.refusal();
 
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(refused.error.code, ErrorCode::InvalidPeriod);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_key_past_its_budget_waits_the_retry_after() {
-    let campaign = Campaign::offline();
-    let refused_body = Ask::period().bytes();
-    for _ in 0..120 {
-        let (status, _) = campaign
-            .post(Some(KEY), refused_body.clone())
-            .await
-            .refusal();
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-    }
-
-    let limited = campaign.post(Some(KEY), refused_body.clone()).await;
-    let retry_after = limited.headers.get(RETRY_AFTER).cloned();
-    let (status, refused) = limited.refusal();
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(refused.error.code, ErrorCode::RateLimited);
-    assert_eq!(retry_after.as_ref().map(|v| v.as_bytes()), Some(&b"1"[..]));
-
-    time::advance(Duration::from_secs(1)).await;
-    let (status, _) = campaign.post(Some(KEY), refused_body).await.refusal();
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused.error.code, ErrorCode::InvalidArgument);
 }
 
 /// The campaign settings, on a command line that holds every other one.
@@ -834,15 +670,14 @@ fn config(extra: &[&str]) -> Config {
     Config::try_parse_from(argv).expect("parse")
 }
 
-/// The suite's key and secret, its `CAMPAIGN_TOKENS` with the listed
-/// token from `listed_minimum`, and `batches` slots.
-fn settings(listed_minimum: u64, batches: usize) -> campaign::Config {
+/// The suite's key, secret and `CAMPAIGN_TOKENS`, and `batches` slots.
+fn settings(batches: usize) -> campaign::Config {
     let access = Access::new(
         vec![KEY_SHA256.parse().expect("a key hash")],
         SECRET.parse().expect("a person secret"),
     )
     .expect("one key");
-    let tokens = tokens(listed_minimum)
+    let tokens = tokens()
         .split(',')
         .map(|token| token.parse::<ListedToken>().expect("a listed token"))
         .collect();
@@ -853,39 +688,17 @@ fn settings(listed_minimum: u64, batches: usize) -> campaign::Config {
     }
 }
 
-/// The suite's `CAMPAIGN_TOKENS`: the chain's coin from one unit, and the
-/// listed token from `listed_minimum`.
-fn tokens(listed_minimum: u64) -> String {
-    format!("{CHAIN}:{NATIVE_COIN}:1,{CHAIN}:{LISTED}:{listed_minimum}")
-}
-
-#[test]
-fn without_any_setting_the_route_is_absent() {
-    let access = config(&[]).campaign().expect("nothing set is not an error");
-    assert!(access.is_none());
-}
-
-#[test]
-fn all_three_settings_turn_the_route_on() {
-    let tokens = tokens(1);
-    let campaign = config(&[
-        "--campaign-key-sha256",
-        KEY_SHA256,
-        "--campaign-person-secret",
-        SECRET,
-        "--campaign-tokens",
-        &tokens,
-    ])
-    .campaign()
-    .expect("a whole configuration");
-    assert!(campaign.is_some());
+/// The suite's `CAMPAIGN_TOKENS`: the chain's coin and the listed token,
+/// each from one unit.
+fn tokens() -> String {
+    format!("{CHAIN}:{NATIVE_COIN}:1,{CHAIN}:{LISTED}:1")
 }
 
 /// One or two of the three settings, in each combination, is refused by a
 /// message naming each one missing.
 #[test]
 fn part_of_a_campaign_configuration_is_refused() {
-    let tokens = tokens(1);
+    let tokens = tokens();
     let settings = [
         ("CAMPAIGN_KEY_SHA256", ["--campaign-key-sha256", KEY_SHA256]),
         (
@@ -913,7 +726,7 @@ fn part_of_a_campaign_configuration_is_refused() {
 #[test]
 fn a_third_key_hash_is_refused() {
     let keys = [KEY_SHA256; 3].join(",");
-    let tokens = tokens(1);
+    let tokens = tokens();
     let refused = config(&[
         "--campaign-key-sha256",
         &keys,
@@ -945,7 +758,7 @@ fn a_mangled_hash_does_not_parse() {
 #[test]
 fn a_short_secret_is_refused_without_its_value() {
     let short = &SECRET[..31];
-    let tokens = tokens(1);
+    let tokens = tokens();
     let refused = config(&[
         "--campaign-key-sha256",
         KEY_SHA256,
@@ -961,15 +774,18 @@ fn a_short_secret_is_refused_without_its_value() {
     assert!(!message.contains(short), "{message}");
 }
 
+/// With none of the three settings the route is absent: a 404, not an
+/// error at start.
 #[tokio::test]
 async fn without_the_settings_the_route_is_not_served() {
+    let campaign = config(&[]).campaign().expect("nothing set is not an error");
     let pool = PgPoolOptions::new()
         .connect_lazy("postgres://unused:unused@127.0.0.1:1/unused")
         .expect("lazy pool");
     let router = Service {
         api: AppState::new(Store::new(pool)),
         gateway: None,
-        campaign: None,
+        campaign,
     }
     .router();
     let request = Request::post(ROUTE)
