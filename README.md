@@ -216,8 +216,8 @@ string that does not parse at all, `invalid_path` and `invalid_query`;
 `POST /campaign/v1/activity` answers, for a batch of up to 1,000 identifiers,
 what the wallets they reach did on handles.link in a period, and an opaque
 key per wallet, so a campaign partner can count one person once across rows
-without learning the wallet. It is mounted only when the three settings below
-are set; with none, the route is absent, and with part of them the service
+without learning the wallet. It is mounted only when both settings below
+are set; with neither, the route is absent, and with one alone the service
 refuses to start. It sits outside the CORS layer: its caller
 is a server holding a key, never a browser.
 
@@ -225,7 +225,6 @@ is a server holding a key, never a browser.
 |---|---|---|
 | `CAMPAIGN_KEY_SHA256` | unset | The partners the route answers, comma-separated `<partner>:<SHA-256 of its API key, 64 hex digits>`, each partner and hash once; the partner is a name of letters, digits, `-` and `_`, and names the lines its requests log. A key is replaced by listing the new hash under a second name, then dropping the first. The key itself never reaches the service |
 | `CAMPAIGN_PERSON_SECRET` | unset | The HMAC-SHA256 secret person keys are made with, at least 32 bytes. A new secret gives every wallet a new person key, so a new campaign with a new secret is unlinkable to the last |
-| `CAMPAIGN_TOKENS` | unset | The coins and tokens the route counts, comma-separated `<chain id>:<address>:<minimum>`, a chain's coin named by `0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE` and the minimum in the token's smallest unit. Fix it for a campaign: changing it changes every period's figures |
 
 **Request.** `Authorization: Bearer <key>` and a JSON body with exactly one
 identifier list and the period `[from, to)` in RFC 3339:
@@ -260,21 +259,15 @@ its identifiers is well formed and reaches a wallet.
 **Answer.** `data`, one record per row asked, in order, and `chains`. A
 record is flat: the identifiers as sent, under the keys they were sent by;
 `personKeys`, the sorted `HMAC-SHA256(CAMPAIGN_PERSON_SECRET, wallet)` of
-each wallet the row reaches; then `sent`, `received`, `referrals`, `links`
-and `published`, what those wallets did together in the period. A row that
-reaches no wallet keeps its identifiers, `personKeys: []` and every other
-field `null`; a wallet that did nothing answers zeros. Two records sharing a
-person key reach the same wallet. `chains` holds each chain's `/v1/status`
-entry: `lastIndexedBlock`, events after which are not in the answer yet,
-`lagBlocks`, how far that trails the chain's confirmed head, and
-`indexerReportedAt`.
-
-Every number sits at a fixed path: `links`, `published`, `sent.count`,
-`sent.counterparties`, `received.count`, `received.counterparties`,
-`referrals.count`, and an amount under `sent.amounts`, `received.amounts` or
-`referrals.amounts`, keyed `<chain id>:<token address in lowercase>`. Each
-`amounts` holds every pair `CAMPAIGN_TOKENS` lists, `"0"` where nothing moved;
-`referrals.amounts` holds the listed chain coins.
+each wallet the row reaches; then eight counts, numbers of what those
+wallets did together in the period over every chain: `transfers`,
+`newPeople`, `joined`, `active`, `received`, `referrals`, `links` and
+`published`. A row that reaches no wallet keeps its identifiers,
+`personKeys: []` and every count `null`; a wallet that did nothing answers
+zeros. Two records sharing a person key reach the same wallet. `chains`
+holds each chain's `/v1/status` entry: `lastIndexedBlock`, events after
+which are not in the answer yet, `lagBlocks`, how far that trails the
+chain's confirmed head, and `indexerReportedAt`.
 
 **Final figures.** A period's answer is final once every chain answers
 `lagBlocks` of at most 32 and an `indexerReportedAt` at least 600 seconds
@@ -293,33 +286,22 @@ asked by an email and an X id, one by a wallet nobody used:
       "x_id": "7700000001",
       "email": "campaign.alice@example.com",
       "personKeys": ["0xb5add11dc30081e7095c8478e49708183d52378d08bc9c9111e188848eb01266"],
-      "sent": {
-        "count": 0,
-        "counterparties": 0,
-        "amounts": {
-          "31701:0x3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e": "0",
-          "31701:0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": "0"
-        }
-      },
-      "received": {
-        "count": 2,
-        "counterparties": 0,
-        "amounts": {
-          "31701:0x3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e": "9",
-          "31701:0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": "5"
-        }
-      },
-      "referrals": {
-        "count": 0,
-        "amounts": { "31701:0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee": "0" }
-      },
+      "transfers": 0,
+      "newPeople": 0,
+      "joined": 0,
+      "active": 0,
+      "received": 3,
+      "referrals": 0,
       "links": 2,
       "published": 1
     },
     {
       "wallet": "0x3C3C3C3C3c3C3c3C3C3C3C3C3c3c3c3c3c3c3c3C",
       "personKeys": [],
-      "sent": null,
+      "transfers": null,
+      "newPeople": null,
+      "joined": null,
+      "active": null,
       "received": null,
       "referrals": null,
       "links": null,
@@ -351,30 +333,30 @@ asked by an email and an X id, one by a wallet nobody used:
 }
 ```
 
-The sender paid alice 5 of the coin and 9 of the listed token, and held no
-identity, so alice's `received.counterparties` is 0.
-
 **Activity.** Each act counts once for the set of wallets, credited to the
 wallet its event names at its block, and in the period by its block's time.
-Counts add up over every chain and token; amounts are decimal strings in the
-token's smallest unit, one per chain and token.
 
-| Field | Counts |
+| Count | What it counts |
 |---|---|
-| `sent` | Payments the wallets made through the escrow: a forward to a handle's holder, at its block, and a deposit a claim delivered, at the claim, for what was still booked (deposits less refunds). `counterparties`: the distinct wallets paid |
-| `received` | Payments the wallets took: a forward that paid them as holder, and what their claims delivered from each sender. `counterparties`: the distinct wallets paying that held an identity a second before the payment, so `count` grows with gas and `counterparties` only with identities |
-| `referrals` | Referral shares paid to the wallet for another's bind, in the chain's coin: a share the escrow forwarded, at the bind; a share it held, at the claim that releases it, for the wallet that claims it |
-| `links` | Identities linked, once per wallet and identity across chains, however often re-bound |
-| `published` | Names the wallets published, once per wallet and name across chains |
+| `transfers` | Forwards and deposits the wallets sent, each at its block; a deposit refunded later still counts |
+| `newPeople` | The distinct handles the wallets deposited to while nobody held them |
+| `joined` | The distinct accounts that claimed such a deposit before `to`, each the id node of the claimer's bind, so an account renamed is one person. A claim at or after `to` counts nothing in that period |
+| `active` | Of the joined accounts, those whose claimer sent a forward or deposit after its claim and before `to` |
+| `received` | Forwards that paid the wallets as holder, at the forward, and the deposits their claims delivered, at the claim. A deposit its sender refunded before the claim is not received |
+| `referrals` | Referral shares paid to the wallet for another's bind: a share the escrow forwarded, at the bind; a share it held, at the claim that releases it, for the wallet that claims it |
+| `links` | Identities linked, once per wallet, identity and chain, however often re-bound: one identity bound on five chains is five links |
+| `published` | Names the wallets published, once per wallet, name and chain |
 
-A payment between two wallets of one row is the person paying itself and
-does not count; neither do a referral splitter's deposits and forwards, which
-are `referrals`. Only the pairs `CAMPAIGN_TOKENS` lists count, since anybody
-can send a token they wrote; each is named by its address, `0xeeee…eeee`
-(EIP-7528) for a coin. A payment below its token's minimum adds to `amount`
-but not to `count` or `counterparties`, so dust sent to many wallets reads
-as no activity. No price enters the answer, so a period's figures depend on
-the chain alone.
+`newPeople` counts distinct handles paid, and `joined` and `active` distinct
+accounts, over all chains; none counts wallets. `transfers`, `newPeople` and
+`received` cost a sender only gas and one unit of any token, since a deposit
+may go to any handle; `joined`, `active`, `links` and `referrals` each need a
+bind. A payment between two wallets of one row is the person paying
+itself and does not count; neither do a referral splitter's deposits and
+forwards, which are `referrals`. Every payment counts, in any token and of
+any amount: a token anybody wrote and a payment of one unit cost only gas.
+No price or amount enters the answer, so a period's counts depend on the
+chain alone.
 
 **Refusals**, in the API's error envelope, each in fixed words that never
 quote the body: `unauthorized` (401) for a missing or unknown key;
