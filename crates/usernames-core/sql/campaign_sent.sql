@@ -4,8 +4,8 @@
 -- wallet still had booked in that round (its deposits less its refunds), to
 -- the claimer. A payment to a wallet of the same entry is the person paying
 -- itself, and a referral splitter's sends are paid referrals: neither counts.
--- Every token and amount counts. A row with no token counts the distinct
--- wallets paid on that chain.
+-- Every token and amount counts. A row with no chain counts the distinct
+-- wallets paid over every chain.
 --
 -- Each wallet seeks its own history in the period; a claim seeks the
 -- round's first deposit, then the wallet's deposits and refunds in that
@@ -82,5 +82,5 @@ FROM moves m
 WHERE m.amount > 0
   AND NOT EXISTS (
       SELECT 1 FROM e o WHERE o.entry = m.entry AND o.wallet = m.counterparty)
-GROUP BY GROUPING SETS ((m.entry, m.chain_id, m.token), (m.entry, m.chain_id))
-ORDER BY m.entry, m.chain_id, m.token NULLS FIRST
+GROUP BY GROUPING SETS ((m.entry, m.chain_id, m.token), (m.entry))
+ORDER BY m.entry, m.chain_id NULLS FIRST, m.token
