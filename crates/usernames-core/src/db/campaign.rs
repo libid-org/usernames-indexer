@@ -33,7 +33,7 @@ pub const CAMPAIGN_DEADLINE: Duration = Duration::from_secs(20);
 /// Postgres' code for a statement its `statement_timeout` cancelled.
 const QUERY_CANCELED: &str = "57014";
 
-/// Why a batch's activity has no answer.
+/// Why a batch's reach or activity has no answer.
 #[derive(Debug, thiserror::Error)]
 pub enum ActivityError {
     /// The batch's statements ran past their budget.
@@ -262,22 +262,26 @@ impl Batch {
 impl Store {
     /// The wallets each identifier reached before `period`'s end, in the
     /// identifiers' order: none where it reached nobody. A re-link after the
-    /// end changes no answer for the period.
+    /// end changes no answer for the period. The read stops at `deadline`,
+    /// which a batch's [`Store::activity`] shares.
     pub async fn reach(
         &self,
         identifiers: &[Identifier],
         period: Period,
-    ) -> Result<Vec<Vec<Address>>, sqlx::Error> {
+        deadline: &Deadline,
+    ) -> Result<Vec<Vec<Address>>, ActivityError> {
         let numbers: Vec<i32> = (0..).take(identifiers.len()).collect();
         let kinds: Vec<&str> = identifiers.iter().map(Identifier::kind).collect();
         let keys: Vec<Vec<u8>> = identifiers.iter().map(Identifier::key).collect();
+        let mut tx = self.pool.begin_with(sql::STATS_SNAPSHOT).await?;
         let rows: Vec<ReachRow> = sqlx::query_as(sql::CAMPAIGN_REACH)
             .bind(numbers)
             .bind(kinds)
             .bind(keys)
             .bind(period.to)
-            .fetch_all(&self.pool)
+            .fetch_all(deadline.bound(&mut tx).await?)
             .await?;
+        tx.commit().await?;
         let mut reached = vec![Vec::new(); identifiers.len()];
         for row in rows {
             if let Some(wallets) = usize::try_from(row.identifier)
@@ -294,15 +298,15 @@ impl Store {
     /// each act credited to the one wallet its event names at its block, a
     /// payment, invite or claim between two wallets of one entry not at all,
     /// and every token and amount counted. The statements read one snapshot
-    /// and share `budget`, [`CAMPAIGN_DEADLINE`] for a partner's poll.
+    /// and stop at `deadline`, [`CAMPAIGN_DEADLINE`] after a partner's poll
+    /// arrives, shared with its [`Store::reach`].
     pub async fn activity(
         &self,
         entries: &[Vec<Address>],
         period: Period,
-        budget: Duration,
+        deadline: &Deadline,
     ) -> Result<Vec<Activity>, ActivityError> {
         let mut batch = Batch::new(entries, period);
-        let deadline = Deadline::after(budget);
         // One connection for the batch's statements, run in turn: the API's
         // pool is small, and a poll is not worth starving its other reads.
         let mut tx = self.pool.begin_with(sql::STATS_SNAPSHOT).await?;

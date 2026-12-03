@@ -4,69 +4,87 @@
 --   receiver or a recipient is named by whoever sends);
 -- - an id node, on each chain, the holder of its last bind before $4;
 -- - a handle node, on each chain, the holder of its last bind before $4,
---   unless that bind's identity bound another handle before $4, which
---   retired this one.
+--   unless a `handle_retired` of it falls after that bind and before $4.
+--   The contract retires a handle only while its last bind's identity
+--   re-links, so that one seek is exact.
 -- $1 numbers the identifiers, $2 says what each key is, $3 holds the keys.
 --
 -- No index finds an identity's binds by its id node, so `walk` starts at its
 -- latest bind, on the handle `ids` points at now, and steps back while the
 -- bind is at or after $4. Its previous bind is the later of its earlier bind
--- on the same handle and its last bind on the handle this bind retired: the
--- contract emits that `handle_retired` in the bind's own transaction, at most
--- two logs before it.
+-- on the same handle, when it stayed there in between, and its last bind on
+-- the handle this bind retired: the contract emits that `handle_retired` in
+-- the bind's own transaction, at most two logs before it. A re-link that
+-- retired nothing, because another identity had proved its old handle,
+-- ends the walk, and the identity is not found for the period.
 WITH RECURSIVE i AS (
     SELECT * FROM unnest($1::int[], $2::text[], $3::bytea[]) AS i (n, kind, key)
-), handle_bind AS (
-    -- Each handle node's last bind before $4 on each chain.
-    SELECT i.n, b.chain_id, b.id_node, b.block_number, b.log_index
+), held AS (
+    -- Each handle node's last bind before $4 on each chain, unless retired
+    -- after it and before $4.
+    SELECT i.n, b.holder
     FROM i
     JOIN names.handles h ON h.handle_node = i.key
     CROSS JOIN LATERAL (
-        SELECT b.chain_id, b.id_node, b.block_number, b.log_index
+        SELECT b.chain_id, b.holder, b.block_number, b.log_index, b.block_time
         FROM names.events b
         WHERE b.handle_node = h.handle_node AND b.chain_id = h.chain_id
           AND b.kind = 'identity_bound' AND b.block_time < $4
         ORDER BY b.block_number DESC, b.log_index DESC
         LIMIT 1) b
     WHERE i.kind = 'handle_node'
-), start AS (
-    -- The identities to walk: an id node's on each chain, and the one behind
-    -- each handle's last bind, which must be where its walk ends.
-    SELECT i.n, i.kind, o.chain_id, o.id_node, o.handle_node,
-           NULL::bigint AS end_block, NULL::bigint AS end_log
-    FROM i
-    JOIN names.ids o ON o.id_node = i.key
-    WHERE i.kind = 'id_node'
-    UNION ALL
-    SELECT h.n, 'handle_node', o.chain_id, o.id_node, o.handle_node,
-           h.block_number, h.log_index
-    FROM handle_bind h
-    JOIN names.ids o ON o.chain_id = h.chain_id AND o.id_node = h.id_node
+      AND NOT EXISTS (
+          SELECT 1
+          FROM names.events r
+          WHERE r.handle_node = h.handle_node
+            AND r.block_time >= b.block_time AND r.block_time < $4
+            AND r.chain_id = b.chain_id AND r.kind = 'handle_retired'
+            AND (r.block_number, r.log_index) > (b.block_number, b.log_index))
 ), walk AS (
-    SELECT s.n, s.kind, s.end_block, s.end_log, b.*
-    FROM start s
+    SELECT o.n, b.*
+    FROM (
+        SELECT i.n, o.chain_id, o.id_node, o.handle_node
+        FROM i
+        JOIN names.ids o ON o.id_node = i.key
+        WHERE i.kind = 'id_node') o
     CROSS JOIN LATERAL (
         SELECT b.chain_id, b.id_node, b.handle_node, b.holder, b.tx_hash,
                b.block_number, b.log_index, b.block_time
         FROM names.events b
-        WHERE b.handle_node = s.handle_node AND b.chain_id = s.chain_id
-          AND b.kind = 'identity_bound' AND b.id_node = s.id_node
+        WHERE b.handle_node = o.handle_node AND b.chain_id = o.chain_id
+          AND b.kind = 'identity_bound' AND b.id_node = o.id_node
         ORDER BY b.block_number DESC, b.log_index DESC
         LIMIT 1) b
     UNION ALL
-    SELECT w.n, w.kind, w.end_block, w.end_log, p.*
+    SELECT w.n, p.*
     FROM walk w
     CROSS JOIN LATERAL (
         SELECT p.*
         FROM (
-            (SELECT b.chain_id, b.id_node, b.handle_node, b.holder, b.tx_hash,
-                    b.block_number, b.log_index, b.block_time
-             FROM names.events b
-             WHERE b.handle_node = w.handle_node AND b.chain_id = w.chain_id
-               AND b.kind = 'identity_bound' AND b.id_node = w.id_node
-               AND (b.block_number, b.log_index) < (w.block_number, w.log_index)
-             ORDER BY b.block_number DESC, b.log_index DESC
-             LIMIT 1)
+            (SELECT b.*
+             FROM (
+                 SELECT b.chain_id, b.id_node, b.handle_node, b.holder,
+                        b.tx_hash, b.block_number, b.log_index, b.block_time
+                 FROM names.events b
+                 WHERE b.handle_node = w.handle_node AND b.chain_id = w.chain_id
+                   AND b.kind = 'identity_bound' AND b.id_node = w.id_node
+                   AND (b.block_number, b.log_index) < (w.block_number, w.log_index)
+                 ORDER BY b.block_number DESC, b.log_index DESC
+                 LIMIT 1) b
+             -- Only if the identity stayed on the handle in between: no
+             -- retire of it and no other identity's bind of it. Otherwise it
+             -- left by a re-link that left no retire to step back by.
+             WHERE NOT EXISTS (
+                 SELECT 1
+                 FROM names.events x
+                 WHERE x.handle_node = w.handle_node
+                   AND x.block_time >= b.block_time
+                   AND x.block_time <= w.block_time
+                   AND x.chain_id = w.chain_id
+                   AND (x.block_number, x.log_index) > (b.block_number, b.log_index)
+                   AND (x.block_number, x.log_index) < (w.block_number, w.log_index)
+                   AND (x.kind = 'handle_retired'
+                        OR (x.kind = 'identity_bound' AND x.id_node <> w.id_node))))
             UNION ALL
             (SELECT b.chain_id, b.id_node, b.handle_node, b.holder, b.tx_hash,
                     b.block_number, b.log_index, b.block_time
@@ -108,7 +126,8 @@ FROM (
     SELECT w.n, w.holder
     FROM walk w
     WHERE w.block_time < $4
-      AND (w.kind = 'id_node'
-           OR (w.block_number, w.log_index) = (w.end_block, w.end_log))
+    UNION
+    SELECT h.n, h.holder
+    FROM held h
 ) r
 ORDER BY r.n, r.wallet
