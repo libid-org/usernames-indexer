@@ -117,6 +117,8 @@ const ALICE_X_ID: &str = "7700000001";
 const ALICE_HANDLE: &str = "campaign_alice";
 const ALICE_SUB: &str = "7700000002";
 const ALICE_EMAIL: &str = "campaign.alice@example.com";
+const ALICE_TELEGRAM_ID: &str = "7700000003";
+const ALICE_TELEGRAM_HANDLE: &str = "campaign_alice_tg";
 const BOB_X_ID: &str = "7700000004";
 const CAROL_X_ID: &str = "7700000005";
 /// Three X handles nobody holds when the sender pays them: bob binds the
@@ -145,6 +147,8 @@ struct Ask {
     wallets: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     x_ids: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    telegram_ids: Option<Vec<String>>,
     from: String,
     to: String,
     /// A field the route does not take.
@@ -296,7 +300,7 @@ impl Campaign {
 /// The suite's chain with the journey written, inside the period but for
 /// the last payment:
 /// - alice links an X account and publishes its handle, and links a Google
-///   account;
+///   and a Telegram account;
 /// - the sender forwards to alice's handle in the coin and two tokens, and
 ///   again after the period;
 /// - the sender deposits to the three new handles; bob and carol bind and
@@ -309,6 +313,14 @@ async fn journey() -> Suite {
         GOOGLE,
         ALICE_SUB,
         ALICE_EMAIL,
+        1,
+        false,
+    ));
+    tx.extend(NamesEvent::bind(
+        ALICE,
+        KnownPlatform::Telegram,
+        ALICE_TELEGRAM_ID,
+        ALICE_TELEGRAM_HANDLE,
         1,
         false,
     ));
@@ -374,7 +386,7 @@ fn claim(claimer: Address, handle: &str) -> NamesEvent {
     })
 }
 
-/// Alice asked by `asked`: two links, her name, and the sender's three
+/// Alice asked by `asked`: three links, her name, and the sender's three
 /// forwards in the period.
 fn alice(asked: Entry) -> Record {
     Record {
@@ -386,7 +398,7 @@ fn alice(asked: Entry) -> Record {
         active: Some(0),
         received: Some(3),
         referrals: Some(0),
-        links: Some(2),
+        links: Some(3),
         published: Some(1),
     }
 }
@@ -503,6 +515,28 @@ async fn a_list_of_one_type_answers_a_row_per_identifier() {
     assert_eq!(
         answer.data,
         vec![alice(by_id(ALICE_X_ID)), not_found(by_id("12ab"))]
+    );
+    suite.done();
+}
+
+#[tokio::test]
+async fn a_telegram_id_list_answers_a_row_per_id() {
+    let suite = journey().await;
+    let campaign = Campaign::over(suite.pool.clone());
+    let ask = Ask {
+        telegram_ids: Some(vec![ALICE_TELEGRAM_ID.into(), "-12".into()]),
+        ..Ask::period()
+    };
+
+    let answer = campaign.ask(&ask).await.answer();
+
+    let by_id = |id: &str| Entry {
+        telegram_id: Some(id.into()),
+        ..Entry::default()
+    };
+    assert_eq!(
+        answer.data,
+        vec![alice(by_id(ALICE_TELEGRAM_ID)), not_found(by_id("-12"))]
     );
     suite.done();
 }

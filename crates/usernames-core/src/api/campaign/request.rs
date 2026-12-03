@@ -9,7 +9,10 @@ use chrono::{
     DateTime,
     FixedOffset,
 };
-use libid_identity::platforms::PLATFORM_X;
+use libid_identity::platforms::{
+    PLATFORM_TELEGRAM,
+    PLATFORM_X,
+};
 use serde::{
     Deserialize,
     Serialize,
@@ -35,7 +38,7 @@ pub(crate) const MAX_IDENTIFIERS: usize = 1_000;
 /// it also bounds what a parse holds.
 pub const MAX_BODY_BYTES: usize = 128 * 1024;
 
-/// What one row asks by: any of the four identifiers of one person, as
+/// What one row asks by: any of the five identifiers of one person, as
 /// sent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,6 +55,9 @@ pub struct Entry {
     /// A Google account's email address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub email: Option<String>,
+    /// A Telegram account's numeric id, as a string of digits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telegram_id: Option<String>,
 }
 
 /// The body: exactly one of the entry list or a list of one identifier type,
@@ -70,6 +76,8 @@ pub(crate) struct Request {
     x_usernames: Option<Vec<String>>,
     #[serde(default)]
     emails: Option<Vec<String>>,
+    #[serde(default)]
+    telegram_ids: Option<Vec<String>>,
     #[serde_as(as = "DisplayFromStr")]
     from: DateTime<FixedOffset>,
     #[serde_as(as = "DisplayFromStr")]
@@ -79,7 +87,7 @@ pub(crate) struct Request {
 /// Why a parsed body is still refused.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Refused {
-    /// None, or more than one, of the five lists.
+    /// None, or more than one, of the six lists.
     NotOneList,
     /// More than [`MAX_IDENTIFIERS`] identifiers.
     TooMany,
@@ -96,6 +104,7 @@ impl Request {
             x_ids,
             x_usernames,
             emails,
+            telegram_ids,
             from,
             to,
         } = self;
@@ -125,6 +134,10 @@ impl Request {
                 email: Some(email),
                 ..Entry::default()
             }),
+            typed(telegram_ids, |telegram_id| Entry {
+                telegram_id: Some(telegram_id),
+                ..Entry::default()
+            }),
         ];
         let mut sent = lists.into_iter().flatten();
         let (Some(entries), None) = (sent.next(), sent.next()) else {
@@ -140,10 +153,16 @@ impl Request {
 impl Entry {
     /// The identifiers it carries.
     fn count(&self) -> usize {
-        [&self.wallet, &self.x_id, &self.x_username, &self.email]
-            .into_iter()
-            .flatten()
-            .count()
+        [
+            &self.wallet,
+            &self.x_id,
+            &self.x_username,
+            &self.email,
+            &self.telegram_id,
+        ]
+        .into_iter()
+        .flatten()
+        .count()
     }
 
     /// What the chain keys each well-formed identifier by. A malformed one
@@ -167,6 +186,10 @@ impl Entry {
                 .filter(|email| email.bytes().filter(|&b| b == b'@').count() == 1)
                 .and_then(|email| KnownPlatform::Google.handle_node(email).ok())
                 .map(Identifier::HandleNode),
+            self.telegram_id
+                .as_deref()
+                .and_then(|id| PLATFORM_TELEGRAM.id_node(id).ok())
+                .map(|node| Identifier::IdNode(B256::from(node))),
         ]
         .into_iter()
         .flatten()
