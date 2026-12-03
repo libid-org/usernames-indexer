@@ -57,10 +57,7 @@ pub use self::{
     },
     answer::{
         ActivityAnswer,
-        PaymentFigures,
         Record,
-        ReferralFigures,
-        TokenKey,
     },
     request::{
         Entry,
@@ -72,22 +69,16 @@ use super::{
     ApiError,
     AppState,
 };
-use crate::db::campaign::{
-    Identifier,
-    ListedToken,
-};
+use crate::db::campaign::Identifier;
 
 /// The route's path; its version moves when a definition does.
 pub const ROUTE: &str = "/campaign/v1/activity";
 
-/// A deployment's campaign: who may call, and the coins and tokens counted.
+/// A deployment's campaign: who may call, and how many batches at once.
 #[derive(Debug)]
 pub struct Config {
     /// The partners' keys and the person secret.
     pub access: Access,
-    /// The coins and tokens counted, each with its minimum, fixed for a
-    /// campaign so a closed period always answers the same figures.
-    pub tokens: Vec<ListedToken>,
     /// Batches answered at once; the binary serves [`BATCHES`].
     pub batches: usize,
 }
@@ -100,27 +91,18 @@ pub const BATCHES: usize = 2;
 /// How long a batch waits for a slot before it is answered 503.
 const BATCH_WAIT: Duration = Duration::from_secs(1);
 
-/// The read API's state, who may call, the tokens counted, and the batch
-/// slots.
+/// The read API's state, who may call, and the batch slots.
 #[derive(Clone)]
 struct CampaignState {
     api: AppState,
     access: Arc<Access>,
-    tokens: Arc<[ListedToken]>,
     batches: Arc<Semaphore>,
 }
 
 impl AppState {
     /// The campaign route alone: not merged into `/v1`, so the binary
     /// mounts it outside the layers every `/v1` route gets.
-    pub fn campaign_router(
-        self,
-        Config {
-            access,
-            tokens,
-            batches,
-        }: Config,
-    ) -> Router {
+    pub fn campaign_router(self, Config { access, batches }: Config) -> Router {
         let access = Arc::new(access);
         Router::new()
             .route(ROUTE, post(activity))
@@ -129,7 +111,6 @@ impl AppState {
             .with_state(CampaignState {
                 api: self,
                 access,
-                tokens: tokens.into(),
                 batches: Arc::new(Semaphore::new(batches)),
             })
     }
@@ -187,11 +168,7 @@ impl CampaignState {
         let asked: Vec<Vec<Identifier>> =
             entries.iter().map(Entry::identifiers).collect();
         let wallets = self.reach(&asked).await?;
-        let activity = self
-            .api
-            .store
-            .activity(&wallets, period, &self.tokens)
-            .await?;
+        let activity = self.api.store.activity(&wallets, period).await?;
         // Read after the activity, so no chain's answer holds an event past
         // the block it reports.
         let chains = self.api.store.chain_statuses().await?;
@@ -202,12 +179,9 @@ impl CampaignState {
             .zip(activity)
             .map(|((asked, wallets), activity)| match wallets.as_slice() {
                 [] => Record::not_found(asked),
-                reached => Record::found(
-                    asked,
-                    self.access.person_keys(reached),
-                    &activity,
-                    &self.tokens,
-                ),
+                reached => {
+                    Record::found(asked, self.access.person_keys(reached), &activity)
+                }
             })
             .collect();
         let chains = chains.into_iter().map(ChainStatus::of).collect();

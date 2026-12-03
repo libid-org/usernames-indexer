@@ -57,7 +57,6 @@ use usernames_core::{
     },
     db::{
         self,
-        campaign::ListedToken,
         ListedAddress,
         Store,
         DEFAULT_API_CONNECTIONS,
@@ -173,8 +172,8 @@ pub struct Config {
 
     /// The partners the campaign route answers, comma-separated
     /// `<partner>:<hex SHA-256 of its API key>`, each partner and hash
-    /// once. With `CAMPAIGN_PERSON_SECRET` and `CAMPAIGN_TOKENS` it turns
-    /// the route on; unset, the route is not mounted.
+    /// once. With `CAMPAIGN_PERSON_SECRET` it turns the route on; unset,
+    /// the route is not mounted.
     #[arg(long, env = "CAMPAIGN_KEY_SHA256", value_delimiter = ',')]
     pub campaign_key_sha256: Vec<PartnerKey>,
 
@@ -183,12 +182,6 @@ pub struct Config {
     /// no earlier campaign's.
     #[arg(long, env = "CAMPAIGN_PERSON_SECRET", hide_env_values = true)]
     pub campaign_person_secret: Option<PersonSecret>,
-
-    /// The coins and tokens the campaign route counts, comma-separated
-    /// `<chain id>:<address>:<minimum>`, a coin named by `NATIVE_COIN`.
-    /// Fixed for a campaign: changing it changes every period's figures.
-    #[arg(long, env = "CAMPAIGN_TOKENS", value_delimiter = ',')]
-    pub campaign_tokens: Vec<ListedToken>,
 }
 
 /// The API serving as a task, and the token that stops it.
@@ -234,7 +227,7 @@ pub struct Service {
     pub api: api::AppState,
     /// The gateway's configuration, when this deployment runs one.
     pub gateway: Option<ens::Config>,
-    /// The campaign route's keys and tokens, when this deployment serves it.
+    /// The campaign route's keys and secret, when this deployment serves it.
     pub campaign: Option<campaign::Config>,
 }
 
@@ -315,7 +308,6 @@ impl Config {
         match &campaign {
             Some(campaign) => tracing::info!(
                 access = ?campaign.access,
-                tokens = campaign.tokens.len(),
                 route = campaign::ROUTE,
                 "campaign route on"
             ),
@@ -356,10 +348,10 @@ impl Config {
         Ok(Some((source, resolver)))
     }
 
-    /// The campaign route's keys and tokens, or `None` when this deployment
-    /// serves none. The route needs all three settings; part of them is
-    /// refused, so a deployment that meant to turn the route on does not
-    /// start without it.
+    /// The campaign route's keys and secret, or `None` when this deployment
+    /// serves none. The route needs both settings; one alone is refused, so
+    /// a deployment that meant to turn the route on does not start without
+    /// it.
     pub fn campaign(&self) -> anyhow::Result<Option<campaign::Config>> {
         let settings = [
             ("CAMPAIGN_KEY_SHA256", !self.campaign_key_sha256.is_empty()),
@@ -367,7 +359,6 @@ impl Config {
                 "CAMPAIGN_PERSON_SECRET",
                 self.campaign_person_secret.is_some(),
             ),
-            ("CAMPAIGN_TOKENS", !self.campaign_tokens.is_empty()),
         ];
         let missing: Vec<&str> = settings
             .iter()
@@ -377,11 +368,10 @@ impl Config {
             (_, n) if n == settings.len() => Ok(None),
             (Some(secret), 0) => Ok(Some(campaign::Config {
                 access: Access::new(self.campaign_key_sha256.clone(), secret.clone())?,
-                tokens: self.campaign_tokens.clone(),
                 batches: campaign::BATCHES,
             })),
             _ => anyhow::bail!(
-                "the campaign route needs all three of its settings; {} is not set",
+                "the campaign route needs both of its settings; {} is not set",
                 missing.join(" and ")
             ),
         }
