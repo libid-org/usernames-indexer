@@ -274,7 +274,7 @@ chain's confirmed head, and `indexerReportedAt`.
 `lagBlocks` of at most 32 and an `indexerReportedAt` at least 600 seconds
 after `to`. Each identifier reaches the wallet it was linked to at `to`. An
 identity first linked after `to` is not found for that period, and so is one
-re-linked after `to` whose handle at `to` another identity has taken since. At a report, a chain's index stops at most `CONFIRMATIONS` +
+that, after `to`, re-linked away from a username another account had taken. At a report, a chain's index stops at most `CONFIRMATIONS` +
 `lagBlocks` blocks short of the head its cycle read: on the slowest served
 chain, Ethereum at 12 seconds a block, (5 + 32) × 12 s = 444 s, under the
 600 s; every other served chain's tail is shorter.
@@ -377,7 +377,7 @@ A batch answered `busy` at its 20 seconds answers when sent smaller.
 **Data.** Every chain the store holds, each from its registry's deployment
 block to `last_indexed_block`. A wallet is reached through the identities it
 held at `to`: an identity re-bound to another wallet reaches the old one for
-a period before the re-link. The service hashes identifiers into nodes itself and logs
+a period before the re-link, but for the exception in "Final figures". The service hashes identifiers into nodes itself and logs
 no body, identifier, node, wallet or key.
 
 ## ENS gateway
