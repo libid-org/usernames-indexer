@@ -1,6 +1,6 @@
 //! Who may call the campaign route: a bearer key checked against each
 //! partner's configured SHA-256, and the secret that turns a wallet into an
-//! opaque person key.
+//! opaque person key for each partner.
 
 use std::{
     collections::HashSet,
@@ -114,11 +114,29 @@ impl fmt::Debug for PersonSecret {
 }
 
 impl PersonSecret {
-    /// `HMAC-SHA256(secret, wallet)`: the same wallet gives the same key
-    /// for as long as the secret lives, and nothing gives the wallet back.
-    fn person_key(&self, wallet: Address) -> B256 {
-        let mac = self.mac.clone().chain_update(wallet.as_slice());
+    /// `HMAC-SHA256(secret, partner || wallet)`: one partner gets the same
+    /// key for a wallet for as long as the secret lives, two partners get
+    /// different ones, and nothing gives the wallet back. The wallet's fixed
+    /// 20 bytes end the input, so no two pairs hash the same bytes.
+    fn person_key(&self, partner: &Partner, wallet: Address) -> B256 {
+        let mac = self
+            .mac
+            .clone()
+            .chain_update(partner.0.as_bytes())
+            .chain_update(wallet.as_slice());
         B256::from(<[u8; 32]>::from(mac.finalize().into_bytes()))
+    }
+}
+
+/// The partner an admitted request's key names: the name its lines log, and
+/// part of each person key it is answered.
+#[derive(Clone, Debug)]
+pub(crate) struct Partner(String);
+
+impl Partner {
+    /// The name as configured.
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
@@ -134,8 +152,8 @@ pub enum AccessError {
     /// No partner key.
     #[error("list at least one campaign partner key")]
     NoKey,
-    /// A partner, or a key hash, listed twice.
-    #[error("each campaign partner and each key hash is listed once")]
+    /// A key hash listed twice.
+    #[error("each campaign key hash is listed once; a partner may list two while its key rotates")]
     Duplicate,
     /// A person secret too short to key an HMAC.
     #[error("the campaign person secret needs at least {MIN_SECRET_BYTES} bytes")]
@@ -149,18 +167,15 @@ pub struct Access {
 }
 
 impl Access {
-    /// Access for partners each named and hashed once, and a secret of at
-    /// least [`MIN_SECRET_BYTES`].
+    /// Access for key hashes each listed once, and a secret of at least
+    /// [`MIN_SECRET_BYTES`]. A partner may list several hashes, so its key
+    /// rotates without changing its person keys.
     pub fn new(keys: Vec<PartnerKey>, person: PersonSecret) -> Result<Self, AccessError> {
         if keys.is_empty() {
             return Err(AccessError::NoKey);
         }
-        let mut partners = HashSet::new();
         let mut hashes = HashSet::new();
-        if !keys
-            .iter()
-            .all(|key| partners.insert(&key.partner) && hashes.insert(key.hash))
-        {
+        if !keys.iter().all(|key| hashes.insert(key.hash)) {
             return Err(AccessError::Duplicate);
         }
         if person.bytes < MIN_SECRET_BYTES {
@@ -172,7 +187,7 @@ impl Access {
     /// The partner whose key the request's bearer key is. Every listed hash
     /// is compared, in constant time, so the answer's timing tells nothing
     /// of any hash.
-    pub(crate) fn admit(&self, headers: &HeaderMap) -> Option<&str> {
+    pub(crate) fn admit(&self, headers: &HeaderMap) -> Option<Partner> {
         let presented = KeyHash::presented(headers)?;
         let (found, at) = (0u32..).zip(&self.keys).fold(
             (Choice::from(0), 0u32),
@@ -182,13 +197,19 @@ impl Access {
             },
         );
         let key = self.keys.get(usize::try_from(at).ok()?)?;
-        bool::from(found).then_some(key.partner.as_str())
+        bool::from(found).then(|| Partner(key.partner.clone()))
     }
 
-    /// The sorted person key of each wallet.
-    pub(crate) fn person_keys(&self, wallets: &[Address]) -> Vec<B256> {
-        let mut keys: Vec<B256> =
-            wallets.iter().map(|&w| self.person.person_key(w)).collect();
+    /// The sorted person key of each wallet, for `partner`.
+    pub(crate) fn person_keys(
+        &self,
+        partner: &Partner,
+        wallets: &[Address],
+    ) -> Vec<B256> {
+        let mut keys: Vec<B256> = wallets
+            .iter()
+            .map(|&w| self.person.person_key(partner, w))
+            .collect();
         keys.sort_unstable();
         keys.dedup();
         keys

@@ -223,8 +223,8 @@ is a server holding a key, never a browser.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CAMPAIGN_KEY_SHA256` | unset | The partners the route answers, comma-separated `<partner>:<SHA-256 of its API key, 64 hex digits>`, each partner and hash once; the partner is a name of letters, digits, `-` and `_`, and names the lines its requests log. A key is replaced by listing the new hash under a second name, then dropping the first. The key itself never reaches the service |
-| `CAMPAIGN_PERSON_SECRET` | unset | The HMAC-SHA256 secret person keys are made with, at least 32 bytes. A new secret gives every wallet a new person key, so a new campaign with a new secret is unlinkable to the last |
+| `CAMPAIGN_KEY_SHA256` | unset | The partners the route answers, comma-separated `<partner>:<SHA-256 of its API key, 64 hex digits>`, each hash once; the partner is a name of letters, digits, `-` and `_`, and names the lines its requests log. A key rotates by listing `<partner>:<new hash>` beside `<partner>:<old hash>`, then dropping the old: the partner's person keys stay the same. The key itself never reaches the service |
+| `CAMPAIGN_PERSON_SECRET` | unset | The HMAC-SHA256 secret person keys are made with, at least 32 bytes. Each partner gets its own person key for a wallet, so two partners' lists do not join on them. A new secret gives every wallet a new person key, so a new campaign with a new secret is unlinkable to the last |
 
 **Request.** `Authorization: Bearer <key>` and a JSON body with exactly one
 identifier list and the period `[from, to)` in RFC 3339:
@@ -259,8 +259,9 @@ its identifiers is well formed and reaches a wallet.
 
 **Answer.** `data`, one record per row asked, in order, and `chains`. A
 record is flat: the identifiers as sent, under the keys they were sent by;
-`personKeys`, the sorted `HMAC-SHA256(CAMPAIGN_PERSON_SECRET, wallet)` of
-each wallet the row reaches; then eight counts, numbers of what those
+`personKeys`, the sorted `HMAC-SHA256(CAMPAIGN_PERSON_SECRET, partner || wallet)`
+of each wallet the row reaches, `partner` the asking partner's name and
+`wallet` its 20 bytes; then eight counts, numbers of what those
 wallets did together in the period over every chain: `transfers`,
 `newPeople`, `joined`, `active`, `received`, `referrals`, `links` and
 `published`. A row that reaches no wallet keeps its identifiers,
@@ -279,8 +280,9 @@ that, after `to`, re-linked away from a username another account had taken. At a
 chain, Ethereum at 12 seconds a block, (5 + 32) × 12 s = 444 s, under the
 600 s; every other served chain's tail is shorter.
 
-Two records of the fixture in `bin/usernames-api/tests/campaign.rs`, one
-asked by an email and an X id, one by a wallet nobody used:
+Two records of the fixture in `bin/usernames-api/tests/campaign.rs`, asked by
+its partner `campaign-suite`: one by an email and an X id, one by a wallet
+nobody used:
 
 ```json
 {
@@ -288,7 +290,7 @@ asked by an email and an X id, one by a wallet nobody used:
     {
       "x_id": "7700000001",
       "email": "campaign.alice@example.com",
-      "personKeys": ["0xb5add11dc30081e7095c8478e49708183d52378d08bc9c9111e188848eb01266"],
+      "personKeys": ["0x0b9da8601e0483dbaf7c2b781d03b172bc237929fe3a7ffc7a3d247604a43e36"],
       "transfers": 0,
       "newPeople": 0,
       "joined": 0,

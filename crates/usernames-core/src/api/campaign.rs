@@ -35,6 +35,7 @@ use axum::{
         Response,
     },
     routing::post,
+    Extension,
     Json,
     Router,
 };
@@ -44,9 +45,12 @@ use tokio::{
 };
 use tracing::Instrument;
 
-use self::request::{
-    Refused,
-    Request,
+use self::{
+    access::Partner,
+    request::{
+        Refused,
+        Request,
+    },
 };
 pub use self::{
     access::{
@@ -125,15 +129,16 @@ impl AppState {
 
 /// The key, checked from the headers before any extractor reads the body:
 /// a caller without a key costs no body read. Every line an admitted
-/// request logs names its partner.
+/// request logs names its partner, and the handler answers for it.
 async fn admit(
     State(access): State<Arc<Access>>,
-    request: extract::Request,
+    mut request: extract::Request,
     next: Next,
 ) -> Response {
     match access.admit(request.headers()) {
         Some(partner) => {
-            let span = tracing::info_span!("campaign", partner);
+            let span = tracing::info_span!("campaign", partner = partner.as_str());
+            request.extensions_mut().insert(partner);
             next.run(request).instrument(span).await
         }
         None => ApiError::unauthorized().into_response(),
@@ -144,15 +149,17 @@ async fn admit(
 /// fixed text: a parser's message could quote what it read.
 async fn activity(
     State(state): State<CampaignState>,
+    Extension(partner): Extension<Partner>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<ActivityAnswer>, ApiError> {
-    state.answer(body).await
+    state.answer(&partner, body).await
 }
 
 impl CampaignState {
-    /// The answer to an admitted request.
+    /// The answer to `partner`'s admitted request.
     async fn answer(
         &self,
+        partner: &Partner,
         body: Result<Bytes, BytesRejection>,
     ) -> Result<Json<ActivityAnswer>, ApiError> {
         let body = body.map_err(ApiError::body_unreadable)?;
@@ -189,9 +196,11 @@ impl CampaignState {
             .zip(activity)
             .map(|((asked, wallets), activity)| match wallets.as_slice() {
                 [] => Record::not_found(asked),
-                reached => {
-                    Record::found(asked, self.access.person_keys(reached), &activity)
-                }
+                reached => Record::found(
+                    asked,
+                    self.access.person_keys(partner, reached),
+                    &activity,
+                ),
             })
             .collect();
         let chains = chains.into_iter().map(ChainStatus::of).collect();
