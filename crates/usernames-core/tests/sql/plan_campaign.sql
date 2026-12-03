@@ -8,8 +8,11 @@
 --   wallets deposited dust into, in the coin, and 500 of them refunded;
 --   the claim settled 5000 referral shares the round held; the node also
 --   holds 2000 tokens anyone could deposit.
+-- 0xc5..c5 bound 'campaign payer' and forwarded 3000 coin payments to
+--   0xcb..cb.
 -- A read over one entry then has a long history, a claim deep in deposits
--- and refunds, and a node deep in referrals to seek through.
+-- and refunds, a node deep in referrals, and one sender behind thousands of
+-- payments to seek through.
 INSERT INTO names.events
     (chain_id, block_number, log_index, tx_hash, block_time, kind, handle_node,
      token, sender, holder, amount)
@@ -87,4 +90,26 @@ SELECT 1, 130000 + i, 3, 130000 + i, sha256('campaign round'::bytea),
        decode(repeat('01', 32), 'hex'), sha256(('campaign held bound' || i)::bytea),
        10000, 3000, 'paid', 'claimed', decode(repeat('ee', 20), 'hex'), 0
 FROM generate_series(1, 5000) i;
+-- 0xc5..c5's bind, and its 3000 forwards to 0xcb..cb.
+INSERT INTO names.events
+    (chain_id, block_number, log_index, tx_hash, block_time, kind, handle_node,
+     platform_id, holder, id_node)
+VALUES (1, 99998, 0, sha256('campaign payer bind'::bytea), 99998, 'identity_bound',
+        sha256('campaign payer'::bytea), decode(repeat('01', 32), 'hex'),
+        decode(repeat('c5', 20), 'hex'), sha256('campaign payer id'::bytea));
+INSERT INTO names.events
+    (chain_id, block_number, log_index, tx_hash, block_time, kind, handle_node,
+     token, sender, holder, amount)
+SELECT 1, 160000 + i, 0, sha256(('campaign paid' || i)::bytea), 160000 + i,
+       'forwarded', sha256('campaign round'::bytea), decode(repeat('ee', 20), 'hex'),
+       decode(repeat('c5', 20), 'hex'), decode(repeat('cb', 20), 'hex'), 1
+FROM generate_series(1, 3000) i;
+INSERT INTO names.address_events
+    (chain_id, address, block_number, log_index, block_time, roles)
+SELECT 1, decode(repeat('c5', 20), 'hex'), 99998, 0, 99998, ARRAY['holder']
+UNION ALL
+SELECT 1, a.address, 160000 + i, 0, 160000 + i, a.roles
+FROM generate_series(1, 3000) i,
+     (VALUES (decode(repeat('c5', 20), 'hex'), ARRAY['sender']),
+             (decode(repeat('cb', 20), 'hex'), ARRAY['holder'])) a (address, roles);
 ANALYZE names.events, names.address_events, names.referrals;
