@@ -4,11 +4,8 @@
 -- wallet still had booked in that round (its deposits less its refunds), to
 -- the claimer. A payment to a wallet of the same entry is the person paying
 -- itself, and a referral splitter's sends are paid referrals: neither counts.
--- Only the listed tokens count ($5, $6 pairwise, the chain's coin among
--- them), since anybody can send a token they wrote; a payment under its
--- token's minimum ($7) adds to the amount but not to the count or the
--- counterparties, since dust costs only gas. A row with no token counts the
--- distinct wallets paid on that chain.
+-- Every token and amount counts. A row with no token counts the distinct
+-- wallets paid on that chain.
 --
 -- Each wallet seeks its own history in the period; a claim seeks the
 -- round's first deposit, then the wallet's deposits and refunds in that
@@ -16,17 +13,12 @@
 WITH e AS MATERIALIZED (
     SELECT DISTINCT entry, wallet
     FROM unnest($1::int[], $2::bytea[]) AS e (entry, wallet)
-), k AS MATERIALIZED (
-    SELECT chain_id, token, max(minimum::numeric) AS minimum
-    FROM unnest($5::bigint[], $6::bytea[], $7::text[]) AS k (chain_id, token, minimum)
-    GROUP BY chain_id, token
 ), splitters AS MATERIALIZED (
     SELECT referral_splitter AS wallet
     FROM names.chains
     WHERE referral_splitter IS NOT NULL
 ), sends AS MATERIALIZED (
-    -- Materialized: joined to k inside, the planner drives from every event
-    -- of a listed token on the chain instead of the wallet's history.
+    -- Materialized: the wallet's own sends drive the claims' seeks below.
     SELECT e.entry, e.wallet, x.chain_id, x.block_time, x.kind, x.handle_node,
            x.token, x.round, x.amount, x.holder, x.claimer
     FROM e
@@ -42,11 +34,10 @@ WITH e AS MATERIALIZED (
      AND x.kind IN ('forwarded', 'claimed')
     WHERE e.wallet NOT IN (SELECT wallet FROM splitters)
 ), moves AS (
-    SELECT s.entry, s.chain_id, s.token, k.minimum,
+    SELECT s.entry, s.chain_id, s.token,
            CASE WHEN s.kind = 'forwarded' THEN s.amount ELSE c.net END AS amount,
            CASE WHEN s.kind = 'forwarded' THEN s.holder ELSE s.claimer END AS counterparty
     FROM sends s
-    JOIN k ON k.chain_id = s.chain_id AND k.token = s.token
     -- The wallet's booking in the claimed round: its deposits, less what
     -- its refunds took back since the round's first deposit.
     LEFT JOIN LATERAL (
@@ -84,9 +75,9 @@ WITH e AS MATERIALIZED (
           AND s.kind = 'claimed') c ON true
 )
 SELECT m.entry, m.chain_id, m.token,
-       count(*) FILTER (WHERE m.amount >= m.minimum) AS count,
+       count(*) AS count,
        sum(m.amount)::text AS amount,
-       count(DISTINCT m.counterparty) FILTER (WHERE m.amount >= m.minimum) AS counterparties
+       count(DISTINCT m.counterparty) AS counterparties
 FROM moves m
 WHERE m.amount > 0
   AND NOT EXISTS (
