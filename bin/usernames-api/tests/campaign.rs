@@ -494,6 +494,18 @@ async fn a_list_of_one_type_answers_a_row_per_identifier() {
     suite.done();
 }
 
+/// An `amounts` key spells its token one way, in lowercase, whatever case
+/// the address carries elsewhere.
+#[test]
+fn an_amount_key_names_its_token_in_lowercase() {
+    let key = TokenKey {
+        chain_id: CHAIN,
+        token: Address::repeat_byte(0xEA),
+    };
+
+    assert_eq!(key.to_string(), format!("{CHAIN}:0x{}", "ea".repeat(20)));
+}
+
 /// With one batch slot, a second batch while the first reads is answered
 /// 503, and `/v1` still reads through the same pool.
 #[tokio::test]
