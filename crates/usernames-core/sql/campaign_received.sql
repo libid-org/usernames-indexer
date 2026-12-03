@@ -13,8 +13,8 @@
 --
 -- Each wallet seeks its own history in the period; a claim reads its round's
 -- deposits by the round's key, and the refunds by the node's history between
--- the round's first deposit and the claim; each payment's sender seeks one
--- `holder` row in its own history.
+-- the round's first deposit and the claim; each entry's distinct senders
+-- seek one `holder` row in their own history.
 WITH e AS MATERIALIZED (
     SELECT DISTINCT entry, wallet
     FROM unnest($1::int[], $2::bytea[]) AS e (entry, wallet)
@@ -76,24 +76,29 @@ WITH e AS MATERIALIZED (
         GROUP BY s.sender) n
     WHERE p.kind = 'claimed'
 ), scored AS MATERIALIZED (
-    -- Each payment's sender is tested on its own: a seek that stops at the
-    -- first identity it held in a second before the payment.
-    SELECT m.entry, m.chain_id, m.token, m.amount, m.counterparty,
-           EXISTS (
-               SELECT 1
-               FROM names.address_events h
-               WHERE h.address = m.counterparty AND h.block_time < m.block_time
-                 AND 'holder' = ANY (h.roles)) AS identified
+    SELECT m.entry, m.chain_id, m.token, m.amount, m.counterparty, m.block_time
     FROM moves m
     WHERE m.amount > 0
       AND m.counterparty NOT IN (SELECT wallet FROM splitters)
       AND NOT EXISTS (
           SELECT 1 FROM e o WHERE o.entry = m.entry AND o.wallet = m.counterparty)
 )
-SELECT s.entry, s.chain_id, s.token,
-       count(*) AS count,
-       sum(s.amount)::text AS amount,
-       count(DISTINCT s.counterparty) FILTER (WHERE s.identified) AS counterparties
+SELECT s.entry, s.chain_id, s.token, count(*) AS count,
+       sum(s.amount)::text AS amount, 0::bigint AS counterparties
 FROM scored s
-GROUP BY GROUPING SETS ((s.entry, s.chain_id, s.token), (s.entry))
-ORDER BY s.entry, s.chain_id NULLS FIRST, s.token
+GROUP BY s.entry, s.chain_id, s.token
+UNION ALL
+-- A sender that held an identity before any of its payments held one before
+-- its last: one seek per entry and sender.
+SELECT c.entry, NULL, NULL, 0, '0',
+       count(*) FILTER (WHERE EXISTS (
+           SELECT 1
+           FROM names.address_events h
+           WHERE h.address = c.counterparty AND h.block_time < c.last
+             AND 'holder' = ANY (h.roles)))
+FROM (
+    SELECT entry, counterparty, max(block_time) AS last
+    FROM scored
+    GROUP BY entry, counterparty) c
+GROUP BY c.entry
+ORDER BY 1, 2 NULLS FIRST, 3
