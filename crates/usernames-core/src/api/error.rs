@@ -106,7 +106,7 @@ impl ApiError {
     pub(crate) fn campaign_body() -> Self {
         Self::bad_request(
             ErrorCode::InvalidArgument,
-            "the body is not a campaign request: `entries`, `from` and `to`",
+            "the body is not a campaign request: one identifier list, `from` and `to`",
         )
     }
 

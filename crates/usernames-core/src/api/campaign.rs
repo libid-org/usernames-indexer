@@ -42,6 +42,7 @@ use tokio::{
     sync::Semaphore,
     time,
 };
+use tracing::Instrument;
 
 use self::request::{
     Refused,
@@ -51,7 +52,7 @@ pub use self::{
     access::{
         Access,
         AccessError,
-        KeyHash,
+        PartnerKey,
         PersonSecret,
     },
     answer::{
@@ -85,7 +86,7 @@ pub const ROUTE: &str = "/campaign/v1/activity";
 /// A deployment's campaign: who may call, and the coins and tokens counted.
 #[derive(Debug)]
 pub struct Config {
-    /// The keys, their budgets and the person secret.
+    /// The partners' keys and the person secret.
     pub access: Access,
     /// The coins and tokens counted, each with its minimum, fixed for a
     /// campaign so a closed period always answers the same figures.
@@ -138,16 +139,19 @@ impl AppState {
 }
 
 /// The key, checked from the headers before any extractor reads the body:
-/// a caller without a key costs no body read.
+/// a caller without a key costs no body read. Every line an admitted
+/// request logs names its partner.
 async fn admit(
     State(access): State<Arc<Access>>,
     request: extract::Request,
     next: Next,
 ) -> Response {
-    if access.admits(request.headers()) {
-        next.run(request).await
-    } else {
-        ApiError::unauthorized().into_response()
+    match access.admit(request.headers()) {
+        Some(partner) => {
+            let span = tracing::info_span!("campaign", partner);
+            next.run(request).instrument(span).await
+        }
+        None => ApiError::unauthorized().into_response(),
     }
 }
 
@@ -170,6 +174,7 @@ impl CampaignState {
         let request: Request =
             serde_json::from_slice(&body).map_err(|_| ApiError::campaign_body())?;
         let (entries, period) = request.rows().map_err(|refused| match refused {
+            Refused::NotOneList => ApiError::campaign_body(),
             Refused::TooMany => ApiError::too_many_identifiers(),
             Refused::EmptyPeriod => ApiError::empty_period(),
         })?;
@@ -181,6 +186,7 @@ impl CampaignState {
         };
         self.api.synced(None).await?;
 
+        let batch_rows = entries.len();
         let asked: Vec<Vec<Identifier>> =
             entries.iter().map(Entry::identifiers).collect();
         let wallets = self.reach(&asked).await?;
@@ -204,6 +210,7 @@ impl CampaignState {
             })
             .collect();
         let chains = chains.into_iter().map(Indexed::from).collect();
+        tracing::info!(rows = batch_rows, "campaign batch answered");
         Ok(Json(ActivityAnswer { rows, chains }))
     }
 

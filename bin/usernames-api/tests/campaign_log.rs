@@ -1,6 +1,7 @@
 //! The campaign route's log, read back through a subscriber of the test's
 //! own at every level: an answered request, refused ones and the settings
-//! leave no identifier, node, wallet, key or secret in it.
+//! leave no identifier, node, wallet, key, key hash or secret in it, and the
+//! answered request's line names its partner.
 //!
 //! This binary holds one test. tracing caches each callsite's interest per
 //! process, and a callsite another test's thread registers while this test
@@ -63,6 +64,7 @@ const CHAIN: i64 = 31702;
 static SUITE: sync::Mutex<()> = sync::Mutex::const_new(());
 
 const KEY: &str = "campaign-log-key";
+const PARTNER: &str = "campaign-logged-partner";
 const KEY_SHA256: &str =
     "46a0f0755ec14a43e9388d463bd7c750932bee355132d8077ee36c8d9dbba26b";
 const SECRET: &str = "campaign-log-person-secret-0123456789";
@@ -150,12 +152,13 @@ async fn the_campaign_log_holds_no_identifier_node_wallet_or_secret() {
     let logging = tracing::subscriber::set_default(subscriber);
 
     let tokens = format!("{CHAIN}:{NATIVE_COIN}:1");
+    let partner_key = format!("{PARTNER}:{KEY_SHA256}");
     let config = Config::try_parse_from([
         "usernames-api",
         "--database-url",
         "postgres://u:p@127.0.0.1:5432/db",
         "--campaign-key-sha256",
-        KEY_SHA256,
+        partner_key.as_str(),
         "--campaign-person-secret",
         SECRET,
         "--campaign-tokens",
@@ -203,6 +206,11 @@ async fn the_campaign_log_holds_no_identifier_node_wallet_or_secret() {
         log.contains("the settings"),
         "the subscriber caught nothing"
     );
+    let batch_line = log
+        .lines()
+        .find(|line| line.contains("campaign batch answered"))
+        .expect("the answered batch's line");
+    assert!(batch_line.contains(PARTNER), "{batch_line}");
     let hex = |bytes: &[u8]| alloy::hex::encode(bytes);
     let x = KnownPlatform::X;
     let google = KnownPlatform::Google;
@@ -212,6 +220,7 @@ async fn the_campaign_log_holds_no_identifier_node_wallet_or_secret() {
         EMAIL.to_owned(),
         SECRET.to_owned(),
         KEY.to_owned(),
+        KEY_SHA256.to_owned(),
         hex(HOLDER.as_slice()),
         hex(x.id_node(X_ID).as_slice()),
         hex(x.handle_node(HANDLE).expect("a handle").as_slice()),

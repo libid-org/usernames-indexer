@@ -47,7 +47,7 @@ use usernames_core::{
         campaign::{
             self,
             Access,
-            KeyHash,
+            PartnerKey,
             PersonSecret,
         },
         PriceSource,
@@ -171,12 +171,12 @@ pub struct Config {
     #[arg(long, env = "STATS_FEE_RECEIVERS", value_delimiter = ',')]
     pub stats_fee_receivers: Vec<ListedAddress>,
 
-    /// The SHA-256 of each API key the campaign route answers, as 64 hex
-    /// digits, comma-separated: the key in use and, while rotating, the
-    /// next. With `CAMPAIGN_PERSON_SECRET` and `CAMPAIGN_TOKENS` it turns
+    /// The partners the campaign route answers, comma-separated
+    /// `<partner>:<hex SHA-256 of its API key>`, each partner and hash
+    /// once. With `CAMPAIGN_PERSON_SECRET` and `CAMPAIGN_TOKENS` it turns
     /// the route on; unset, the route is not mounted.
     #[arg(long, env = "CAMPAIGN_KEY_SHA256", value_delimiter = ',')]
-    pub campaign_key_sha256: Vec<KeyHash>,
+    pub campaign_key_sha256: Vec<PartnerKey>,
 
     /// The secret each answer's person keys are an HMAC under, at least 32
     /// bytes. A new campaign takes a new secret, so its person keys match
