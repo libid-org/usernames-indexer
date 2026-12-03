@@ -86,30 +86,26 @@ WITH e AS MATERIALIZED (
         ) s
         GROUP BY s.sender) n
     WHERE p.kind = 'claimed'
-), senders AS (
-    SELECT s.sender, (
-        SELECT h.block_time
-        FROM names.address_events h
-        WHERE h.address = s.sender AND h.block_time < s.last
-          AND 'holder' = ANY (h.roles)
-        ORDER BY h.block_time
-        LIMIT 1) AS held_from
-    FROM (
-        SELECT counterparty AS sender, max(block_time) AS last
-        FROM moves
-        GROUP BY counterparty) s
+), scored AS MATERIALIZED (
+    -- Each payment's sender is tested on its own: a seek that stops at the
+    -- first identity it held in a second before the payment.
+    SELECT m.entry, m.chain_id, m.token, m.amount, m.minimum, m.counterparty,
+           EXISTS (
+               SELECT 1
+               FROM names.address_events h
+               WHERE h.address = m.counterparty AND h.block_time < m.block_time
+                 AND 'holder' = ANY (h.roles)) AS identified
+    FROM moves m
+    WHERE m.amount > 0
+      AND m.counterparty NOT IN (SELECT wallet FROM splitters)
+      AND NOT EXISTS (
+          SELECT 1 FROM e o WHERE o.entry = m.entry AND o.wallet = m.counterparty)
 )
-SELECT m.entry, m.chain_id, m.token,
-       count(*) FILTER (WHERE m.amount >= m.minimum) AS count,
-       sum(m.amount)::text AS amount,
-       count(DISTINCT m.counterparty)
-           FILTER (WHERE m.amount >= m.minimum AND m.block_time > h.held_from)
+SELECT s.entry, s.chain_id, s.token,
+       count(*) FILTER (WHERE s.amount >= s.minimum) AS count,
+       sum(s.amount)::text AS amount,
+       count(DISTINCT s.counterparty) FILTER (WHERE s.amount >= s.minimum AND s.identified)
            AS counterparties
-FROM moves m
-JOIN senders h ON h.sender = m.counterparty
-WHERE m.amount > 0
-  AND m.counterparty NOT IN (SELECT wallet FROM splitters)
-  AND NOT EXISTS (
-      SELECT 1 FROM e o WHERE o.entry = m.entry AND o.wallet = m.counterparty)
-GROUP BY GROUPING SETS ((m.entry, m.chain_id, m.token), (m.entry, m.chain_id))
-ORDER BY m.entry, m.chain_id, m.token NULLS FIRST
+FROM scored s
+GROUP BY GROUPING SETS ((s.entry, s.chain_id, s.token), (s.entry, s.chain_id))
+ORDER BY s.entry, s.chain_id, s.token NULLS FIRST
