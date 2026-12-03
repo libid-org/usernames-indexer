@@ -262,7 +262,9 @@ impl Batch {
 impl Store {
     /// The wallets each identifier reached before `period`'s end, in the
     /// identifiers' order: none where it reached nobody. A re-link after the
-    /// end changes no answer for the period. The read stops at `deadline`,
+    /// end changes no answer for the period, except that an identity which,
+    /// after the end, re-linked away from a username another account had
+    /// taken reaches nobody. The read stops at `deadline`,
     /// which a batch's [`Store::activity`] shares.
     pub async fn reach(
         &self,
@@ -298,8 +300,8 @@ impl Store {
     /// each act credited to the one wallet its event names at its block, a
     /// payment, invite or claim between two wallets of one entry not at all,
     /// and every token and amount counted. The statements read one snapshot
-    /// and stop at `deadline`, [`CAMPAIGN_DEADLINE`] after a partner's poll
-    /// arrives, shared with its [`Store::reach`].
+    /// and stop at `deadline`, [`CAMPAIGN_DEADLINE`] after the handler
+    /// starts the batch's reads, shared with its [`Store::reach`].
     pub async fn activity(
         &self,
         entries: &[Vec<Address>],
