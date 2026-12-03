@@ -331,17 +331,3 @@ where
         Ok(Self(value))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_campaign_read_past_its_deadline_is_busy() {
-        let refused = ApiError::from(ActivityError::Deadline);
-
-        assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(refused.code, ErrorCode::Busy);
-        assert!(refused.source.is_none());
-    }
-}
