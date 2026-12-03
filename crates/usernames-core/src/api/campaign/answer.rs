@@ -1,6 +1,11 @@
-//! The campaign answer as it goes on the wire: one row per row asked, the
-//! read's activity per chain with totals over chains, and how far each
-//! chain is indexed.
+//! The campaign answer as it goes on the wire: one flat record per row
+//! asked, every number at a fixed path, and how far each chain is indexed.
+
+use std::{
+    collections::BTreeMap,
+    fmt,
+    str::FromStr,
+};
 
 use alloy::primitives::{
     Address,
@@ -10,222 +15,228 @@ use serde::{
     Deserialize,
     Serialize,
 };
+use serde_with::{
+    DeserializeFromStr,
+    SerializeDisplay,
+};
 
 use super::request::Entry;
 use crate::{
     api::model::ChainStatus,
+    chain::NATIVE_COIN,
     db::{
         campaign::{
             Activity,
             ChainActivity,
+            ListedToken,
             Payments,
-            Tally,
-            TokenAmount,
         },
-        ChainStatusRow,
+        ListedAddress,
+        ListedAddressError,
     },
 };
 
-/// The answer: one row per row asked, in order, and how far each chain is
-/// indexed.
+/// The answer: one record per row asked, in order, and each chain's
+/// `/v1/status` entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ActivityAnswer {
-    /// The rows.
-    pub rows: Vec<Row>,
-    /// Each chain the store holds: activity after its last indexed block is
+    /// The records.
+    pub data: Vec<Record>,
+    /// Each chain the store holds: activity after its `lastIndexedBlock` is
     /// not in the answer yet.
-    pub chains: Vec<Indexed>,
+    pub chains: Vec<ChainStatus>,
 }
 
-/// One row: the identifiers it was asked by, as sent, and what they reach.
+/// One row asked: its identifiers as sent, and what the wallets they reach
+/// did in the period. Every figure is `null` when no identifier of the row
+/// is well formed and reaches a wallet, and zero for one that did nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Row {
-    /// The identifiers, echoed as sent, malformed ones included.
+#[serde(rename_all = "camelCase")]
+pub struct Record {
+    /// The identifiers, echoed under the keys they were sent by, malformed
+    /// ones included.
+    #[serde(flatten)]
     pub asked: Entry,
     /// The sorted person key of each wallet the row reaches; empty when it
     /// reaches none.
     pub person_keys: Vec<B256>,
-    /// What those wallets did in the period; `null` when no identifier of
-    /// the row is well formed and reaches a wallet, zeros for one that did
-    /// nothing.
-    pub activity: Option<RowActivity>,
-}
-
-/// What a row's wallets did: counts over every chain, and each chain's
-/// figures, which amounts never leave.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RowActivity {
-    /// Counts over every chain.
-    pub totals: Totals,
-    /// Each chain where the wallets did anything.
-    pub chains: Vec<ChainFigures>,
-}
-
-/// Counts over every chain. Amounts are per chain and token only: a sum
-/// across tokens or chains would add unlike units.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Totals {
     /// Payments sent and delivered.
-    pub sent: i64,
+    pub sent: Option<PaymentFigures>,
     /// Payments received.
-    pub received: i64,
-    /// Identities linked, once per wallet and identity across chains.
-    pub links: i64,
+    pub received: Option<PaymentFigures>,
     /// Paid referral shares.
-    pub referrals: i64,
+    pub referrals: Option<ReferralFigures>,
+    /// Identities linked, once per wallet and identity across chains.
+    pub links: Option<i64>,
     /// Names published, once per wallet and name across chains.
-    pub published: i64,
+    pub published: Option<i64>,
 }
 
-/// One chain's figures.
+/// Payments one way, over every chain and token.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChainFigures {
-    /// The chain.
-    pub chain_id: i64,
-    /// Payments sent and delivered.
-    pub sent: PaymentFigures,
-    /// Payments received.
-    pub received: PaymentFigures,
-    /// Identities linked, once per wallet and identity.
-    pub links: i64,
-    /// Paid referral shares, and their sum in the chain's coin.
-    pub referrals: CountAmount,
-    /// Refunds taken back, per token.
-    pub refunds: Vec<TokenFigures>,
-    /// Bind fees paid, and their sum in the chain's coin.
-    pub bind_fees: CountAmount,
-    /// Names published.
-    pub published: i64,
-}
-
-/// Payments one way on one chain.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PaymentFigures {
-    /// Per token: the chain's coin and the listed tokens only.
-    pub tokens: Vec<TokenFigures>,
-    /// The distinct wallets on the other side, over every token.
+    /// How many.
+    pub count: i64,
+    /// The distinct wallets on the other side.
     pub counterparties: i64,
+    /// What they moved in each listed token, in its smallest unit as a
+    /// decimal string; `"0"` for a listed token nothing moved in.
+    pub amounts: BTreeMap<TokenKey, String>,
 }
 
-/// A count and its amount in one token, in the token's smallest unit as a
-/// decimal string.
+/// Paid referral shares, over every chain.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TokenFigures {
-    /// The token; `0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE` is the chain's
-    /// own coin.
-    pub token: Address,
+#[serde(rename_all = "camelCase")]
+pub struct ReferralFigures {
     /// How many.
     pub count: i64,
-    /// What they moved.
-    pub amount: String,
+    /// Their sum in each listed chain coin, keyed as
+    /// [`PaymentFigures::amounts`] is.
+    pub amounts: BTreeMap<TokenKey, String>,
 }
 
-/// A count and its amount in the chain's coin, as a decimal string of its
-/// smallest unit.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CountAmount {
-    /// How many.
-    pub count: i64,
-    /// What they moved.
-    pub amount: String,
-}
-
-/// How far one chain is indexed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Indexed {
+/// A token on one chain as an `amounts` key: `<chain id>:<address>`, the
+/// address in lowercase so a scoring rule's path is spelled one way.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    SerializeDisplay,
+    DeserializeFromStr,
+)]
+pub struct TokenKey {
     /// The chain.
     pub chain_id: i64,
-    /// The last block whose events the answer holds.
-    pub last_indexed_block: Option<u64>,
-    /// Blocks the index trails the chain's confirmed head. A period's
-    /// answer is final once every chain answers at most 32 here and an
-    /// `indexer_reported_at` at least 600 seconds after its end.
-    pub lag_blocks: Option<u64>,
-    /// Unix seconds at which the chain's indexer last reported.
-    pub indexer_reported_at: Option<u64>,
+    /// The token; [`NATIVE_COIN`] is the chain's own coin.
+    pub token: Address,
 }
 
-impl From<ChainStatusRow> for Indexed {
-    fn from(row: ChainStatusRow) -> Self {
-        let status = ChainStatus::of(row);
+impl fmt::Display for TokenKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{:#x}", self.chain_id, self.token)
+    }
+}
+
+impl FromStr for TokenKey {
+    type Err = ListedAddressError;
+
+    fn from_str(key: &str) -> Result<Self, ListedAddressError> {
+        key.parse::<ListedAddress>().map(Self::from)
+    }
+}
+
+impl From<ListedAddress> for TokenKey {
+    fn from(listed: ListedAddress) -> Self {
         Self {
-            chain_id: status.chain_id,
-            last_indexed_block: status.last_indexed_block,
-            lag_blocks: status.lag_blocks,
-            indexer_reported_at: status.indexer_reported_at,
+            chain_id: listed.chain_id,
+            token: listed.address,
         }
     }
 }
 
-impl From<Activity> for RowActivity {
-    fn from(activity: Activity) -> Self {
-        let chains: Vec<ChainFigures> =
-            activity.chains.into_iter().map(Into::into).collect();
-        // Links and published names are distinct across chains: a wallet
-        // binding one id on two chains is one link, not two.
-        let totals = chains.iter().fold(
-            Totals {
-                links: activity.links,
-                published: activity.published,
-                ..Totals::default()
+impl Record {
+    /// A row that reaches no wallet: its echo, and every figure `null`.
+    pub(crate) fn not_found(asked: Entry) -> Self {
+        Self {
+            asked,
+            person_keys: Vec::new(),
+            sent: None,
+            received: None,
+            referrals: None,
+            links: None,
+            published: None,
+        }
+    }
+
+    /// A row that reaches wallets: what they did, with an amount for each
+    /// of `listed` and no other token.
+    pub(crate) fn found(
+        asked: Entry,
+        person_keys: Vec<B256>,
+        activity: &Activity,
+        listed: &[ListedToken],
+    ) -> Self {
+        let zeros: BTreeMap<TokenKey, String> = listed
+            .iter()
+            .map(|listed| (TokenKey::from(listed.token), "0".to_owned()))
+            .collect();
+        let payments = |side: fn(&ChainActivity) -> &Payments| {
+            PaymentFigures::of(
+                activity
+                    .chains
+                    .iter()
+                    .map(|chain| (chain.chain_id, side(chain))),
+                zeros.clone(),
+            )
+        };
+        // Referral shares are paid in each chain's coin alone.
+        let coins = zeros
+            .iter()
+            .filter(|(key, _)| key.token == NATIVE_COIN)
+            .map(|(&key, zero)| (key, zero.clone()))
+            .collect();
+        let referrals = activity.chains.iter().fold(
+            ReferralFigures {
+                count: 0,
+                amounts: coins,
             },
-            |totals, chain| Totals {
-                sent: totals.sent + chain.sent.count(),
-                received: totals.received + chain.received.count(),
-                referrals: totals.referrals + chain.referrals.count,
-                ..totals
+            |mut figures, chain| {
+                figures.count += chain.referrals.count;
+                let coin = TokenKey {
+                    chain_id: chain.chain_id,
+                    token: NATIVE_COIN,
+                };
+                if let Some(amount) = figures.amounts.get_mut(&coin) {
+                    amount.clone_from(&chain.referrals.amount);
+                }
+                figures
             },
         );
-        Self { totals, chains }
-    }
-}
-
-impl From<ChainActivity> for ChainFigures {
-    fn from(chain: ChainActivity) -> Self {
         Self {
-            chain_id: chain.chain_id,
-            sent: chain.sent.into(),
-            received: chain.received.into(),
-            links: chain.links,
-            referrals: chain.referrals.into(),
-            refunds: chain.refunds.into_iter().map(Into::into).collect(),
-            bind_fees: chain.bind_fees.into(),
-            published: chain.published,
-        }
-    }
-}
-
-impl From<Payments> for PaymentFigures {
-    fn from(payments: Payments) -> Self {
-        Self {
-            tokens: payments.tokens.into_iter().map(Into::into).collect(),
-            counterparties: payments.counterparties,
+            asked,
+            person_keys,
+            sent: Some(payments(|chain| &chain.sent)),
+            received: Some(payments(|chain| &chain.received)),
+            referrals: Some(referrals),
+            links: Some(activity.links),
+            published: Some(activity.published),
         }
     }
 }
 
 impl PaymentFigures {
-    /// The payments over every token.
-    fn count(&self) -> i64 {
-        self.tokens.iter().map(|token| token.count).sum()
-    }
-}
-
-impl From<TokenAmount> for TokenFigures {
-    fn from(amount: TokenAmount) -> Self {
-        Self {
-            token: amount.token,
-            count: amount.count,
-            amount: amount.amount,
-        }
-    }
-}
-
-impl From<Tally> for CountAmount {
-    fn from(tally: Tally) -> Self {
-        Self {
-            count: tally.count,
-            amount: tally.amount,
-        }
+    /// Each chain's payments one way, folded: counts summed, and each
+    /// listed token's amount in place of its zero.
+    fn of<'a>(
+        chains: impl Iterator<Item = (i64, &'a Payments)>,
+        amounts: BTreeMap<TokenKey, String>,
+    ) -> Self {
+        chains.fold(
+            Self {
+                count: 0,
+                counterparties: 0,
+                amounts,
+            },
+            |mut figures, (chain_id, payments)| {
+                figures.counterparties += payments.counterparties;
+                for token in &payments.tokens {
+                    figures.count += token.count;
+                    let key = TokenKey {
+                        chain_id,
+                        token: token.token,
+                    };
+                    if let Some(amount) = figures.amounts.get_mut(&key) {
+                        amount.clone_from(&token.amount);
+                    }
+                }
+                figures
+            },
+        )
     }
 }

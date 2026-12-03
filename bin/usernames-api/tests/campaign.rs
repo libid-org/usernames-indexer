@@ -42,6 +42,7 @@ use sqlx::{
     PgPool,
 };
 use std::{
+    collections::BTreeMap,
     io,
     time::Duration,
 };
@@ -61,14 +62,11 @@ use usernames_core::{
             self,
             Access,
             ActivityAnswer,
-            ChainFigures,
-            CountAmount,
             Entry,
             PaymentFigures,
-            Row,
-            RowActivity,
-            TokenFigures,
-            Totals,
+            Record,
+            ReferralFigures,
+            TokenKey,
             BATCHES,
             MAX_BODY_BYTES,
             ROUTE,
@@ -329,79 +327,87 @@ fn forward(token: Address, amount: u64) -> NamesEvent {
     })
 }
 
-/// The period's payments between alice and the sender, one way: 9 of the
-/// listed token and 5 of the chain's coin.
-fn paid() -> PaymentFigures {
+/// An amount for each listed token: the chain's coin and the listed one.
+fn amounts(coin: &str, listed: &str) -> BTreeMap<TokenKey, String> {
+    let key = |token| TokenKey {
+        chain_id: CHAIN,
+        token,
+    };
+    BTreeMap::from([
+        (key(NATIVE_COIN), coin.into()),
+        (key(LISTED), listed.into()),
+    ])
+}
+
+/// The period's payments between alice and the sender, one way: 5 of the
+/// chain's coin and 9 of the listed token, the unlisted token uncounted.
+fn paid(counterparties: i64) -> PaymentFigures {
     PaymentFigures {
-        tokens: vec![
-            TokenFigures {
-                token: LISTED,
-                count: 1,
-                amount: "9".into(),
-            },
-            TokenFigures {
-                token: NATIVE_COIN,
-                count: 1,
-                amount: "5".into(),
-            },
-        ],
-        counterparties: 1,
+        count: 2,
+        counterparties,
+        amounts: amounts("5", "9"),
     }
 }
 
 fn no_payments() -> PaymentFigures {
     PaymentFigures {
-        tokens: vec![],
-        counterparties: 0,
-    }
-}
-
-fn nothing() -> CountAmount {
-    CountAmount {
         count: 0,
-        amount: "0".into(),
+        counterparties: 0,
+        amounts: amounts("0", "0"),
     }
 }
 
-/// Alice's row on the suite's chain: two links, her name, two payments in.
-fn alice_activity() -> RowActivity {
-    RowActivity {
-        totals: Totals {
-            sent: 0,
-            received: 2,
-            links: 2,
-            referrals: 0,
-            published: 1,
-        },
-        chains: vec![ChainFigures {
-            chain_id: CHAIN,
-            sent: no_payments(),
-            received: paid(),
-            links: 2,
-            referrals: nothing(),
-            refunds: vec![],
-            bind_fees: nothing(),
-            published: 1,
-        }],
+fn no_referrals() -> ReferralFigures {
+    ReferralFigures {
+        count: 0,
+        amounts: BTreeMap::from([(
+            TokenKey {
+                chain_id: CHAIN,
+                token: NATIVE_COIN,
+            },
+            "0".into(),
+        )]),
     }
 }
 
-fn sender_activity() -> RowActivity {
-    RowActivity {
-        totals: Totals {
-            sent: 2,
-            ..Totals::default()
-        },
-        chains: vec![ChainFigures {
-            chain_id: CHAIN,
-            sent: paid(),
-            received: no_payments(),
-            links: 0,
-            referrals: nothing(),
-            refunds: vec![],
-            bind_fees: nothing(),
-            published: 0,
-        }],
+/// Alice asked by `asked`: two links, her name, two payments in from a
+/// sender that held no identity, so no counterparty.
+fn alice(asked: Entry) -> Record {
+    Record {
+        asked,
+        person_keys: vec![ALICE_KEY],
+        sent: Some(no_payments()),
+        received: Some(paid(0)),
+        referrals: Some(no_referrals()),
+        links: Some(2),
+        published: Some(1),
+    }
+}
+
+/// The sender asked by `asked`: two payments out to alice, who holds an
+/// identity.
+fn sender(asked: Entry) -> Record {
+    Record {
+        asked,
+        person_keys: vec![SENDER_KEY],
+        sent: Some(paid(1)),
+        received: Some(no_payments()),
+        referrals: Some(no_referrals()),
+        links: Some(0),
+        published: Some(0),
+    }
+}
+
+/// A row that reaches nobody: its echo, every figure null.
+fn not_found(asked: Entry) -> Record {
+    Record {
+        asked,
+        person_keys: vec![],
+        sent: None,
+        received: None,
+        referrals: None,
+        links: None,
+        published: None,
     }
 }
 
@@ -414,7 +420,7 @@ async fn each_row_answers_from_its_well_formed_identifiers() {
         x_id: Some(ALICE_X_ID.into()),
         ..Entry::default()
     };
-    let sender = Entry {
+    let sender_by_wallet = Entry {
         wallet: Some(SENDER.to_string().to_lowercase()),
         ..Entry::default()
     };
@@ -438,7 +444,7 @@ async fn each_row_answers_from_its_well_formed_identifiers() {
     };
     let asked = vec![
         alice_by_email_and_id,
-        sender,
+        sender_by_wallet,
         nobody,
         mixed,
         malformed,
@@ -447,29 +453,15 @@ async fn each_row_answers_from_its_well_formed_identifiers() {
 
     let answer = campaign.ask(&Ask::entries(asked.clone())).await.answer();
 
-    let alice = |asked: Entry| Row {
-        asked,
-        person_keys: vec![ALICE_KEY],
-        activity: Some(alice_activity()),
-    };
-    let none = |asked: Entry| Row {
-        asked,
-        person_keys: vec![],
-        activity: None,
-    };
     let expected = vec![
         alice(asked[0].clone()),
-        Row {
-            asked: asked[1].clone(),
-            person_keys: vec![SENDER_KEY],
-            activity: Some(sender_activity()),
-        },
-        none(asked[2].clone()),
+        sender(asked[1].clone()),
+        not_found(asked[2].clone()),
         alice(asked[3].clone()),
-        none(asked[4].clone()),
+        not_found(asked[4].clone()),
         alice(asked[5].clone()),
     ];
-    assert_eq!(answer.rows, expected);
+    assert_eq!(answer.data, expected);
     let indexed = answer
         .chains
         .iter()
@@ -496,19 +488,8 @@ async fn a_list_of_one_type_answers_a_row_per_identifier() {
         ..Entry::default()
     };
     assert_eq!(
-        answer.rows,
-        vec![
-            Row {
-                asked: by_id(ALICE_X_ID),
-                person_keys: vec![ALICE_KEY],
-                activity: Some(alice_activity()),
-            },
-            Row {
-                asked: by_id("12ab"),
-                person_keys: vec![],
-                activity: None,
-            },
-        ]
+        answer.data,
+        vec![alice(by_id(ALICE_X_ID)), not_found(by_id("12ab"))]
     );
     suite.done();
 }
@@ -553,7 +534,7 @@ async fn a_batch_past_the_slots_is_refused_while_v1_reads() {
     assert_eq!(status_read.status, StatusCode::OK);
     hold.rollback().await.expect("the hold ends");
     let answer = first.await.expect("the first batch").answer();
-    assert_eq!(answer.rows.len(), 1);
+    assert_eq!(answer.data.len(), 1);
     suite.done();
 }
 
@@ -572,8 +553,8 @@ async fn a_thousand_identifiers_are_answered() {
 
     let answer = campaign.ask(&ask).await.answer();
 
-    assert_eq!(answer.rows.len(), 1000);
-    assert!(answer.rows.iter().all(|row| row.activity.is_none()));
+    assert_eq!(answer.data.len(), 1000);
+    assert!(answer.data.iter().all(|record| record.sent.is_none()));
     suite.done();
 }
 

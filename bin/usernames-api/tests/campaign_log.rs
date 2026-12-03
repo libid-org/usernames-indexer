@@ -225,7 +225,7 @@ async fn the_campaign_log_holds_no_identifier_node_wallet_or_secret() {
         hex(x.id_node(X_ID).as_slice()),
         hex(x.handle_node(HANDLE).expect("a handle").as_slice()),
         hex(google.handle_node(EMAIL).expect("an email").as_slice()),
-        hex(answer.rows[0].person_keys[0].as_slice()),
+        hex(answer.data[0].person_keys[0].as_slice()),
     ];
     for needle in needles {
         assert!(!log.contains(&needle.to_lowercase()), "{needle} in the log");
