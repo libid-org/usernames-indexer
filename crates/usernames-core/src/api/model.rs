@@ -94,7 +94,7 @@ pub enum ErrorCode {
     InvalidChain,
     /// Not a cursor the list handed out.
     InvalidCursor,
-    /// A query value the route refuses.
+    /// A query value or body the route refuses.
     InvalidArgument,
     /// A path that does not parse.
     InvalidPath,
@@ -102,16 +102,6 @@ pub enum ErrorCode {
     InvalidQuery,
     /// No key, or a key the campaign route does not answer.
     Unauthorized,
-    /// The key spent its budget; `Retry-After` says when it may call again.
-    RateLimited,
-    /// A body larger than the route reads.
-    BodyTooLarge,
-    /// A body that is not the route's request.
-    InvalidBody,
-    /// More identifiers than one request may carry.
-    TooManyIdentifiers,
-    /// A period whose start is not before its end.
-    InvalidPeriod,
     /// Every batch the campaign route answers at once is taken; retry
     /// shortly.
     Busy,

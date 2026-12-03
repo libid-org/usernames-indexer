@@ -227,8 +227,8 @@ is a server holding a key, never a browser.
 | `CAMPAIGN_PERSON_SECRET` | unset | The HMAC-SHA256 secret person keys are made with, at least 32 bytes. A new secret gives every wallet a new person key, so a new campaign with a new secret is unlinkable to the last |
 | `CAMPAIGN_TOKENS` | unset | The coins and tokens the route counts, comma-separated `<chain id>:<address>:<minimum>`, a chain's coin named by `0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE` and the minimum in the token's smallest unit. Fix it for a campaign: changing it changes every period's figures |
 
-**Request.** `Authorization: Bearer <key>` and a JSON body with exactly one
-identifier list and the period `[from, to)` in RFC 3339:
+**Request.** `Authorization: Bearer <key>` and a JSON body with `entries`
+and the period `[from, to)` in RFC 3339:
 
 ```json
 {
@@ -241,9 +241,8 @@ identifier list and the period `[from, to)` in RFC 3339:
 }
 ```
 
-`entries` holds rows of any of `wallet`, `x_id`, `x_username` and `email`;
-`wallets`, `x_ids`, `x_usernames` or `emails`, a list of one type, make one
-row per identifier. Rows are answered in the order sent.
+Each entry is one person, by any of `wallet`, `x_id`, `x_username` and
+`email`. Rows are answered in the order sent.
 
 | Identifier | Well formed when | Reaches |
 |---|---|---|
@@ -341,11 +340,9 @@ the chain alone.
 
 **Refusals**, in the API's error envelope, each in fixed words that never
 quote the body: `unauthorized` (401) for a missing or unknown key;
-`rate_limited` (429) past 120 requests a minute per key on one replica, with
-`Retry-After` in seconds; `body_too_large` (413) past 128 KiB, unread;
-`too_many_identifiers` (400) past 1,000 identifiers across rows, counted
-while reading; `invalid_body` (400) for a body that is not one list and a
-period; `invalid_period` (400) when `from` is not before `to`; `busy` (503)
+`invalid_argument` with 413 past 128 KiB, unread, and with 400 past 1,000
+identifiers across entries, for a body that is not `entries` and a period,
+and when `from` is not before `to`; `busy` (503)
 when a replica's two batch slots stay taken for a second. Send batches one or
 two at a time: the slots keep the connections `/v1` and the ENS gateway read
 through.

@@ -89,21 +89,12 @@ impl ApiError {
         )
     }
 
-    /// A key past its budget. The route adds when it may call again.
-    pub(crate) fn rate_limited() -> Self {
-        Self::refusal(
-            StatusCode::TOO_MANY_REQUESTS,
-            ErrorCode::RateLimited,
-            "this key's request budget is spent; retry after the Retry-After seconds",
-        )
-    }
-
     /// A body the route could not read: over its size, or cut off.
     pub(crate) fn body_unreadable(rejection: BytesRejection) -> Self {
         match rejection.status() {
             StatusCode::PAYLOAD_TOO_LARGE => Self::refusal(
                 StatusCode::PAYLOAD_TOO_LARGE,
-                ErrorCode::BodyTooLarge,
+                ErrorCode::InvalidArgument,
                 "the body is larger than the route reads",
             ),
             _ => Self::campaign_body(),
@@ -114,15 +105,15 @@ impl ApiError {
     /// can quote the value it refused.
     pub(crate) fn campaign_body() -> Self {
         Self::bad_request(
-            ErrorCode::InvalidBody,
-            "the body is not a campaign request: one identifier list, `from` and `to`",
+            ErrorCode::InvalidArgument,
+            "the body is not a campaign request: `entries`, `from` and `to`",
         )
     }
 
     /// More identifiers than one request may carry.
     pub(crate) fn too_many_identifiers() -> Self {
         Self::bad_request(
-            ErrorCode::TooManyIdentifiers,
+            ErrorCode::InvalidArgument,
             "a request carries at most 1000 identifiers",
         )
     }
@@ -138,7 +129,7 @@ impl ApiError {
 
     /// A period that holds no time.
     pub(crate) fn empty_period() -> Self {
-        Self::bad_request(ErrorCode::InvalidPeriod, "`from` must be before `to`")
+        Self::bad_request(ErrorCode::InvalidArgument, "`from` must be before `to`")
     }
 
     fn refusal(status: StatusCode, code: ErrorCode, message: &str) -> Self {
