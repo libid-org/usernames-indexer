@@ -32,6 +32,7 @@ use alloy::{
     },
 };
 use futures_util::{
+    future,
     stream,
     StreamExt,
     TryStreamExt,
@@ -54,6 +55,10 @@ use crate::{
 /// How many block headers a window asks for at once, when its endpoint
 /// leaves the block times out of the logs.
 const HEADERS_AT_ONCE: usize = 8;
+
+/// How many contracts one `eth_getLogs` filter names: publicnode refuses a
+/// filter of more with `-32602 A maximum of 10 addresses is allowed`.
+const ADDRESSES_AT_ONCE: usize = 10;
 
 /// The address `HandleEscrow` names the chain's own coin by (EIP-7528).
 pub const NATIVE_COIN: Address = address!("EeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE");
@@ -243,10 +248,12 @@ impl Contracts {
     }
 
     /// The logs of the watched contracts, and of the ones `protocol` names,
-    /// in one `eth_getLogs` window over `blocks`, each of the watched
-    /// contracts' with its block's time. The caller sizes windows with its `max_block_range`; a failure
-    /// fails the window so the cursor stays put and the same blocks are
-    /// retried next cycle.
+    /// over the window `blocks`, each of the watched contracts' with its
+    /// block's time, in no set order. One `eth_getLogs` per
+    /// [`ADDRESSES_AT_ONCE`] contracts reads the same window. The caller
+    /// sizes windows with its `max_block_range`; a failed read fails the
+    /// window so the cursor stays put and the same blocks are retried next
+    /// cycle.
     ///
     /// `blockTimestamp` is not part of `eth_getLogs`'s standard answer, and
     /// an endpoint that omits it is asked for the block's header instead:
@@ -260,11 +267,20 @@ impl Contracts {
     ) -> Result<Vec<Log>, TransportError> {
         let mut watched = self.watched();
         watched.extend(protocol.map(Protocol::watched).unwrap_or_default());
-        let filter = Filter::new()
-            .address(watched)
+        watched.sort_unstable();
+        watched.dedup();
+        let window = Filter::new()
             .from_block(BlockNumberOrTag::Number(*blocks.start()))
             .to_block(BlockNumberOrTag::Number(*blocks.end()));
-        let mut logs = provider.get_logs(&filter).await?;
+        let reads = watched.chunks(ADDRESSES_AT_ONCE).map(|addresses| {
+            let filter = window.clone().address(addresses.to_vec());
+            async move { provider.get_logs(&filter).await }
+        });
+        let mut logs: Vec<Log> = future::try_join_all(reads)
+            .await?
+            .into_iter()
+            .flatten()
+            .collect();
         let untimed: BTreeSet<B256> = logs
             .iter()
             .filter(|log| log.block_timestamp.is_none() && self.emits(log.address()))

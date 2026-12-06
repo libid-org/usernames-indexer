@@ -81,7 +81,8 @@ Every `POLL_INTERVAL` the indexer reads the head block with
 `CONFIRMATIONS` deep, in `eth_getLogs` windows of up to `MAX_BLOCK_RANGE`
 blocks. A poll whose head has not passed the cursor's confirmation depth asks
 for no logs. Each poll costs one head read, plus one `eth_getLogs` call per
-`MAX_BLOCK_RANGE` newly confirmed blocks, so a longer interval batches more
+`MAX_BLOCK_RANGE` newly confirmed blocks and per 10 watched contracts (the
+most a filter may name on publicnode), so a longer interval batches more
 blocks into each call at the price of a later index. An RPC error, a call
 left unanswered for half of `STALE_AFTER`, or a head block whose timestamp is
 older than `STALE_AFTER` ends the session without renewing the report, and
