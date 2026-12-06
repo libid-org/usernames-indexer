@@ -24,7 +24,38 @@ use alloy::{
     sol_types::SolEvent,
 };
 
-use usernames_core::chain::*;
+use std::sync::{
+    Arc,
+    Mutex,
+};
+
+use alloy::{
+    providers::RootProvider,
+    rpc::{
+        client::RpcClient,
+        json_rpc::{
+            ErrorPayload,
+            RequestPacket,
+            Response,
+            ResponsePacket,
+            ResponsePayload,
+        },
+        types::Filter,
+    },
+    transports::{
+        TransportFut,
+        TransportResult,
+    },
+};
+use serde_json::value::to_raw_value;
+use usernames_core::{
+    chain::*,
+    nodes::KnownPlatform,
+    protocol::{
+        PlatformState,
+        Protocol,
+    },
+};
 
 const SPLITTER: Address = Address::repeat_byte(0x5B);
 
@@ -178,4 +209,108 @@ fn an_unread_registry_is_pointed_at_a_node_keyed_registry() {
             "registry {REGISTRY}: nodeKeyed() could not be read; point it at a node-keyed libID-contracts IdentityRegistry"
         )
     );
+}
+
+/// The most addresses publicnode lets one `eth_getLogs` filter name.
+const PUBLICNODE_ADDRESSES: usize = 10;
+
+/// An endpoint that refuses a log filter naming more than
+/// [`PUBLICNODE_ADDRESSES`], as publicnode does with `-32602`, and answers
+/// any other with one log per named address, the last address first.
+#[derive(Clone, Default)]
+struct Capped {
+    /// How many addresses each `eth_getLogs` named.
+    filters: Arc<Mutex<Vec<usize>>>,
+}
+
+impl Capped {
+    fn provider(&self) -> RootProvider {
+        let endpoint = self.clone();
+        RootProvider::new(RpcClient::new(
+            tower::service_fn(move |request: RequestPacket| {
+                let answer = endpoint.answer(request);
+                Box::pin(async move { answer }) as TransportFut<'static>
+            }),
+            true,
+        ))
+    }
+
+    fn answer(&self, request: RequestPacket) -> TransportResult<ResponsePacket> {
+        let RequestPacket::Single(request) = request else {
+            panic!("one request at a time");
+        };
+        assert_eq!(request.method(), "eth_getLogs");
+        let (filter,): (Filter,) =
+            serde_json::from_str(request.params().expect("the filter").get())
+                .expect("an eth_getLogs filter");
+        let named: Vec<Address> = filter.address.iter().copied().collect();
+        self.filters.lock().expect("the record").push(named.len());
+        let payload = if named.len() > PUBLICNODE_ADDRESSES {
+            ResponsePayload::Failure(ErrorPayload {
+                code: -32602,
+                message: "A maximum of 10 addresses is allowed".into(),
+                data: None,
+            })
+        } else {
+            let logs: Vec<Log> = named
+                .iter()
+                .rev()
+                .map(|emitter| mined(*emitter, LogData::default()))
+                .collect();
+            ResponsePayload::Success(to_raw_value(&logs).expect("logs serialize"))
+        };
+        Ok(ResponsePacket::Single(Response {
+            id: request.id().clone(),
+            payload,
+        }))
+    }
+}
+
+/// Telegram's contracts took arbitrum-sepolia past publicnode's 10 addresses
+/// per filter: the window's logs still come back, from every contract, each
+/// once, through filters of at most 10.
+#[tokio::test]
+async fn a_window_past_ten_contracts_reads_through_filters_of_ten() {
+    let protocol = Protocol {
+        proof_verifier: Some(Address::repeat_byte(0x01)),
+        platforms: KnownPlatform::ALL
+            .iter()
+            .zip(0x20u8..)
+            .map(|(platform, byte)| PlatformState {
+                platform: *platform,
+                accepts_bindings: Some(true),
+                verifier: Some(Address::repeat_byte(byte)),
+                quote: None,
+                proof_lifetime: None,
+                notary_service: Some(Address::repeat_byte(byte + 0x10)),
+                notary_fee: None,
+                jwt_roots: Some(Address::repeat_byte(byte + 0x20)),
+            })
+            .collect(),
+        ..Protocol::default()
+    };
+    let mut watched = CONTRACTS.watched();
+    watched.extend(protocol.watched());
+    assert!(
+        watched.len() > PUBLICNODE_ADDRESSES,
+        "{} contracts",
+        watched.len()
+    );
+
+    let endpoint = Capped::default();
+    let logs = CONTRACTS
+        .logs(&endpoint.provider(), Some(&protocol), 7..=7)
+        .await
+        .expect("the window's logs");
+
+    let mut emitters: Vec<Address> = logs.iter().map(Log::address).collect();
+    emitters.sort_unstable();
+    watched.sort_unstable();
+    assert_eq!(emitters, watched);
+    let filters = endpoint.filters.lock().expect("the record").clone();
+    assert!(
+        filters.iter().all(|named| *named <= PUBLICNODE_ADDRESSES),
+        "addresses per filter: {filters:?}"
+    );
+    assert_eq!(filters.iter().sum::<usize>(), watched.len());
 }
