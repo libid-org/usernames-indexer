@@ -268,34 +268,40 @@ impl Capped {
 
 /// Telegram's contracts took arbitrum-sepolia past publicnode's 10 addresses
 /// per filter: the window's logs still come back, from every contract, each
-/// once, through filters of at most 10.
+/// once, through filters of at most 10, a contract both lists name included.
 #[tokio::test]
 async fn a_window_past_ten_contracts_reads_through_filters_of_ten() {
+    // The registry is the Proof Verifier too, and nine contracts sort below
+    // it, so its two entries straddle the first filter's end unless the
+    // watched set is deduplicated first: a filter's own addresses are a set.
     let protocol = Protocol {
-        proof_verifier: Some(Address::repeat_byte(0x01)),
+        proof_verifier: Some(REGISTRY),
         platforms: KnownPlatform::ALL
             .iter()
-            .zip(0x20u8..)
+            .zip(0x01u8..)
             .map(|(platform, byte)| PlatformState {
                 platform: *platform,
                 accepts_bindings: Some(true),
                 verifier: Some(Address::repeat_byte(byte)),
                 quote: None,
                 proof_lifetime: None,
-                notary_service: Some(Address::repeat_byte(byte + 0x10)),
+                notary_service: Some(Address::repeat_byte(byte + 0x04)),
                 notary_fee: None,
-                jwt_roots: Some(Address::repeat_byte(byte + 0x20)),
+                jwt_roots: Some(Address::repeat_byte(0x20 * byte - 0x17)),
             })
             .collect(),
         ..Protocol::default()
     };
     let mut watched = CONTRACTS.watched();
     watched.extend(protocol.watched());
+    watched.sort_unstable();
+    watched.dedup();
     assert!(
         watched.len() > PUBLICNODE_ADDRESSES,
         "{} contracts",
         watched.len()
     );
+    assert_eq!(watched[PUBLICNODE_ADDRESSES - 1], REGISTRY);
 
     let endpoint = Capped::default();
     let logs = CONTRACTS
@@ -305,7 +311,6 @@ async fn a_window_past_ten_contracts_reads_through_filters_of_ten() {
 
     let mut emitters: Vec<Address> = logs.iter().map(Log::address).collect();
     emitters.sort_unstable();
-    watched.sort_unstable();
     assert_eq!(emitters, watched);
     let filters = endpoint.filters.lock().expect("the record").clone();
     assert!(
