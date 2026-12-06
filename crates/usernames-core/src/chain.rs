@@ -7,6 +7,7 @@ use std::{
         BTreeSet,
         HashMap,
     },
+    num::NonZeroUsize,
     ops::RangeInclusive,
 };
 
@@ -55,10 +56,6 @@ use crate::{
 /// How many block headers a window asks for at once, when its endpoint
 /// leaves the block times out of the logs.
 const HEADERS_AT_ONCE: usize = 8;
-
-/// How many contracts one `eth_getLogs` filter names: publicnode refuses a
-/// filter of more with `-32602 A maximum of 10 addresses is allowed`.
-const ADDRESSES_AT_ONCE: usize = 10;
 
 /// The address `HandleEscrow` names the chain's own coin by (EIP-7528).
 pub const NATIVE_COIN: Address = address!("EeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE");
@@ -250,10 +247,10 @@ impl Contracts {
     /// The logs of the watched contracts, and of the ones `protocol` names,
     /// over the window `blocks`, each of the watched contracts' with its
     /// block's time, in no set order. One `eth_getLogs` per
-    /// [`ADDRESSES_AT_ONCE`] contracts reads the same window. The caller
-    /// sizes windows with its `max_block_range`; a failed read fails the
-    /// window so the cursor stays put and the same blocks are retried next
-    /// cycle.
+    /// `addresses_at_once` contracts reads the same window, as the caller's
+    /// `max_log_addresses` sets it; the caller sizes windows with its
+    /// `max_block_range`. A failed read fails the window so the cursor stays
+    /// put and the same blocks are retried next cycle.
     ///
     /// `blockTimestamp` is not part of `eth_getLogs`'s standard answer, and
     /// an endpoint that omits it is asked for the block's header instead:
@@ -264,6 +261,7 @@ impl Contracts {
         provider: &impl Provider,
         protocol: Option<&Protocol>,
         blocks: RangeInclusive<u64>,
+        addresses_at_once: NonZeroUsize,
     ) -> Result<Vec<Log>, TransportError> {
         let mut watched = self.watched();
         watched.extend(protocol.map(Protocol::watched).unwrap_or_default());
@@ -272,7 +270,7 @@ impl Contracts {
         let window = Filter::new()
             .from_block(BlockNumberOrTag::Number(*blocks.start()))
             .to_block(BlockNumberOrTag::Number(*blocks.end()));
-        let reads = watched.chunks(ADDRESSES_AT_ONCE).map(|addresses| {
+        let reads = watched.chunks(addresses_at_once.get()).map(|addresses| {
             let filter = window.clone().address(addresses.to_vec());
             async move { provider.get_logs(&filter).await }
         });

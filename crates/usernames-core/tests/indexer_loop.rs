@@ -8,6 +8,7 @@
 
 use std::{
     collections::BTreeSet,
+    num::NonZeroUsize,
     time::{
         Duration,
         Instant,
@@ -145,6 +146,7 @@ impl Chain {
             confirmations,
             poll_interval: Duration::from_millis(100),
             max_block_range: 5,
+            max_log_addresses: NonZeroUsize::MIN,
             start_block: Some(0),
             stale_after: Duration::from_secs(120),
         }

@@ -1,7 +1,10 @@
 //! An anvil chain running the contracts a deployment runs, indexed into the
 //! store by the indexer's own loop.
 
-use std::time::Duration;
+use std::{
+    num::NonZeroUsize,
+    time::Duration,
+};
 
 use alloy::{
     eips::BlockNumberOrTag,
@@ -75,6 +78,7 @@ impl IndexedChain {
             confirmations: 1,
             poll_interval: Duration::from_millis(20),
             max_block_range: 3,
+            max_log_addresses: NonZeroUsize::MIN,
             start_block: None,
             stale_after: Duration::from_secs(120),
         };

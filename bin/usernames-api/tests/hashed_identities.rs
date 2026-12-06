@@ -8,6 +8,7 @@
 
 use std::{
     fmt::Debug,
+    num::NonZeroUsize,
     time::Duration,
 };
 
@@ -102,6 +103,7 @@ impl Harness {
                     confirmations: 0,
                     poll_interval: Duration::from_millis(10),
                     max_block_range: 100,
+                    max_log_addresses: NonZeroUsize::MIN,
                     start_block: None,
                     stale_after: Duration::from_secs(120),
                 },
