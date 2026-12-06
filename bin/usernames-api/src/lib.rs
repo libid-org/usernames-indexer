@@ -73,8 +73,9 @@ use usernames_core::{
 /// first so local runs need no exports.
 ///
 /// No `RPC_URL`: this process never talks to a chain. No `CONFIRMATIONS`,
-/// `POLL_INTERVAL`, `MAX_BLOCK_RANGE` or `START_BLOCK` either — those are
-/// the indexer's, and accepting them here would suggest they did something.
+/// `POLL_INTERVAL`, `MAX_BLOCK_RANGE`, `MAX_LOG_ADDRESSES` or `START_BLOCK`
+/// either — those are the indexer's, and accepting them here would suggest
+/// they did something.
 #[derive(Debug, Parser)]
 #[command(name = "usernames-api", about)]
 pub struct Config {

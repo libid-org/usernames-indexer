@@ -117,6 +117,41 @@ fn a_sub_second_stale_after_is_refused() {
     );
 }
 
+/// A filter of no address would match every contract, so the log limit
+/// is refused at zero, by its setting's name, and is 10 when unset.
+#[test]
+fn a_zero_log_address_limit_is_refused() {
+    let config = |limit: Option<&str>| {
+        let mut args = vec![
+            "usernames-indexer",
+            "--database-url",
+            "postgres://localhost/usernames",
+            "--rpc-url",
+            "http://127.0.0.1:8545",
+            "--identity-registry-address",
+            "0x0000000000000000000000000000000000000001",
+            "--chain-names",
+            "eden",
+        ];
+        args.extend(
+            limit
+                .iter()
+                .flat_map(|limit| ["--max-log-addresses", limit]),
+        );
+        Config::try_parse_from(args)
+    };
+    let refused = config(Some("0")).expect_err("a zero limit");
+    assert_eq!(refused.kind(), clap::error::ErrorKind::ValueValidation);
+    assert!(
+        refused.to_string().contains("MAX_LOG_ADDRESSES"),
+        "{refused}"
+    );
+    assert_eq!(
+        config(None).expect("the default").max_log_addresses.get(),
+        10
+    );
+}
+
 /// A zero interval would poll and retry back to back.
 #[test]
 fn a_zero_poll_interval_is_refused() {

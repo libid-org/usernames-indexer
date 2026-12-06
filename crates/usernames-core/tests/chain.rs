@@ -24,9 +24,12 @@ use alloy::{
     sol_types::SolEvent,
 };
 
-use std::sync::{
-    Arc,
-    Mutex,
+use std::{
+    num::NonZeroUsize,
+    sync::{
+        Arc,
+        Mutex,
+    },
 };
 
 use alloy::{
@@ -305,7 +308,12 @@ async fn a_window_past_ten_contracts_reads_through_filters_of_ten() {
 
     let endpoint = Capped::default();
     let logs = CONTRACTS
-        .logs(&endpoint.provider(), Some(&protocol), 7..=7)
+        .logs(
+            &endpoint.provider(),
+            Some(&protocol),
+            7..=7,
+            NonZeroUsize::new(PUBLICNODE_ADDRESSES).expect("a limit above zero"),
+        )
         .await
         .expect("the window's logs");
 

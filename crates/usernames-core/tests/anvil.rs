@@ -7,7 +7,10 @@
 //! Runs against the Postgres at `DATABASE_URL` and `anvil` on PATH, and
 //! fails without either.
 
-use std::time::Duration;
+use std::{
+    num::NonZeroUsize,
+    time::Duration,
+};
 
 use alloy::{
     primitives::{
@@ -195,6 +198,7 @@ async fn indexes_a_real_chain_end_to_end() {
         confirmations: 1,
         poll_interval: Duration::from_millis(20),
         max_block_range: 2,
+        max_log_addresses: NonZeroUsize::MIN,
         start_block: None,
         // A report good for two minutes; the loop renews it every cycle.
         stale_after: Duration::from_secs(120),

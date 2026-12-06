@@ -11,7 +11,10 @@ pub mod head;
 pub mod retry;
 pub mod rpc;
 
-use std::time::Duration;
+use std::{
+    num::NonZeroUsize,
+    time::Duration,
+};
 
 use alloy::{
     providers::{
@@ -54,6 +57,10 @@ pub struct IndexerConfig {
     pub poll_interval: Duration,
     /// Largest `eth_getLogs` window, sized to the RPC provider's limits.
     pub max_block_range: u64,
+    /// Most contracts one `eth_getLogs` filter names, sized to the RPC
+    /// provider's limits; a window over more is read with one call per this
+    /// many.
+    pub max_log_addresses: NonZeroUsize,
     /// Where a FRESH scan starts — used only when no cursor exists (a new
     /// database, or right after a re-index). When unset, the deployment block
     /// is detected by binary search over `eth_getCode` and cached.
@@ -389,11 +396,15 @@ impl<'a> Session<'a> {
 
     /// One `eth_getLogs` window, inclusive on both ends, in chain order.
     async fn fetch(&self, from: u64, to: u64) -> anyhow::Result<Vec<Log>> {
-        let mut logs = self
-            .indexer
-            .config
+        let config = &self.indexer.config;
+        let mut logs = config
             .contracts
-            .logs(&self.provider, self.protocol.as_ref(), from..=to)
+            .logs(
+                &self.provider,
+                self.protocol.as_ref(),
+                from..=to,
+                config.max_log_addresses,
+            )
             .await
             .with_context(|| format!("the logs of blocks {from}..{to}"))?;
         // Every log has to sit in the window the cursor will pass.

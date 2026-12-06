@@ -7,6 +7,7 @@
 
 use std::{
     io,
+    num::NonZeroUsize,
     sync::{
         Arc,
         Mutex,
@@ -67,6 +68,7 @@ async fn the_retry_log_names_no_endpoint() {
         confirmations: 0,
         poll_interval: Duration::from_secs(1),
         max_block_range: 1,
+        max_log_addresses: NonZeroUsize::MIN,
         start_block: None,
         stale_after: Duration::from_secs(40),
     };

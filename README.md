@@ -67,6 +67,7 @@ indexer's settings.
 | `POLL_INTERVAL` | indexer | `5s` | The poll cycle, and the retry delay after a failure; above zero. See [Polling](#polling) |
 | `STALE_AFTER` | indexer | four poll intervals + 1m | How long readers may trust this indexer's last report; the ENS gateway refuses this chain once it expires. Must exceed `POLL_INTERVAL` and the chain's longest gap between blocks, from a second to a year. Half of it also bounds every RPC call, and a head block older than it ends the poll unreported |
 | `MAX_BLOCK_RANGE` | indexer | `10000` | Largest `eth_getLogs` window |
+| `MAX_LOG_ADDRESSES` | indexer | `10` | Most contracts one `eth_getLogs` filter names; a window over more is read with one call per this many. publicnode refuses more than 10; `0` is refused |
 | `START_BLOCK` | indexer | unset | Where a FRESH scan starts — consulted only when no cursor exists (new database, or right after a re-index). Unset means the deployment block is found by binary search over `eth_getCode`; only a successful detection is cached, and an RPC failure mid-search retries next cycle |
 | `LISTEN_ADDR` | api | `127.0.0.1:8080` | Read-API listen address |
 | `PRICE_SOURCE` | api | `defillama` | Where `/v1/stats` reads USD prices: `defillama`, which prices from `coins.llama.fi` and lists chains at `api.llama.fi/v2/chains`. A chain is priced when the list has its chain id, named by its entry's `name` lowercased; a testnet is not listed, so its tokens count under `other`. A token priced with confidence 0.9 or more is named and valued; every other token's movements count together under `other`, without an amount: anybody can write a token. A failed chain list keeps the last one |
@@ -81,8 +82,8 @@ Every `POLL_INTERVAL` the indexer reads the head block with
 `CONFIRMATIONS` deep, in `eth_getLogs` windows of up to `MAX_BLOCK_RANGE`
 blocks. A poll whose head has not passed the cursor's confirmation depth asks
 for no logs. Each poll costs one head read, plus one `eth_getLogs` call per
-`MAX_BLOCK_RANGE` newly confirmed blocks and per 10 watched contracts (the
-most a filter may name on publicnode), so a longer interval batches more
+`MAX_BLOCK_RANGE` newly confirmed blocks and per `MAX_LOG_ADDRESSES` watched
+contracts, so a longer interval batches more
 blocks into each call at the price of a later index. An RPC error, a call
 left unanswered for half of `STALE_AFTER`, or a head block whose timestamp is
 older than `STALE_AFTER` ends the session without renewing the report, and

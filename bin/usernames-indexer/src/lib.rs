@@ -9,7 +9,10 @@
 #![deny(missing_docs)]
 #![deny(dead_code)]
 
-use std::time::Duration;
+use std::{
+    num::NonZeroUsize,
+    time::Duration,
+};
 
 use alloy::{
     primitives::Address,
@@ -94,6 +97,12 @@ pub struct Config {
     #[arg(long, env = "MAX_BLOCK_RANGE", default_value_t = 10_000)]
     pub max_block_range: u64,
 
+    /// Most contracts one eth_getLogs filter names, sized to the RPC
+    /// provider's limits (publicnode refuses more than 10); a window over
+    /// more is read with one call per this many.
+    #[arg(long, env = "MAX_LOG_ADDRESSES", default_value = "10")]
+    pub max_log_addresses: NonZeroUsize,
+
     /// Scan start override. Unset means: detect the deployment block.
     #[arg(long, env = "START_BLOCK")]
     pub start_block: Option<u64>,
@@ -132,6 +141,7 @@ impl Config {
             confirmations: self.confirmations,
             poll_interval: self.poll_interval()?,
             max_block_range: self.max_block_range,
+            max_log_addresses: self.max_log_addresses,
             start_block: self.start_block,
             stale_after: self.report_validity()?,
         };
