@@ -25,6 +25,8 @@ hex = "0.4"
 hmac = "0.12"
 http-body-util = "0.1"
 humantime = "2"
+# TEMPORARY: must name the first release with libID-contracts PR #157, which
+# 0.25.0 lacks, when the [patch] below is dropped.
 libid-contracts = "0.25"
 # The escrow as it was before `Deposited` and `Forwarded` logged a source:
 # the suites run it behind the proxy to log the shape upgraded proxies hold.

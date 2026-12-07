@@ -109,7 +109,8 @@ fn every_event_reads_back_from_its_columns() {
                 holder: b,
                 amount: big,
                 received: big,
-                // A platform with no id is a source.
+                // The escrow refuses a platform without an id; the
+                // indexer does not re-check that pairing and keeps it.
                 source: Some(Source {
                     platform: x.id(),
                     id: B256::ZERO,

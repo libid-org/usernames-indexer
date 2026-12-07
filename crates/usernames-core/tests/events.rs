@@ -220,6 +220,8 @@ fn a_deposit_decodes_in_both_shapes() {
         decoded(sourced(platform, id)),
         Some(Source { platform, id })
     );
+    // The escrow refuses a platform without an id; the indexer does not
+    // re-check that pairing.
     assert_eq!(
         decoded(sourced(platform, B256::ZERO)),
         Some(Source {
