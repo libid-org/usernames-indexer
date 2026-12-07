@@ -117,8 +117,8 @@ fn a_sub_second_stale_after_is_refused() {
     );
 }
 
-/// A filter of no address would match every contract, so the log limit
-/// is refused at zero, by its setting's name, and is 10 when unset.
+/// A zero limit would panic splitting the watched set, so it is refused
+/// at parse time, by its setting's name, and is 10 when unset.
 #[test]
 fn a_zero_log_address_limit_is_refused() {
     let config = |limit: Option<&str>| {

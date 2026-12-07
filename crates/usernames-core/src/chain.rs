@@ -247,9 +247,8 @@ impl Contracts {
     /// The logs of the watched contracts, and of the ones `protocol` names,
     /// over the window `blocks`, each of the watched contracts' with its
     /// block's time, in no set order. One `eth_getLogs` per
-    /// `addresses_at_once` contracts reads the same window, as the caller's
-    /// `max_log_addresses` sets it; the caller sizes windows with its
-    /// `max_block_range`. A failed read fails the window so the cursor stays
+    /// `max_log_addresses` contracts reads the same window; the caller sizes
+    /// windows with its `max_block_range`. A failed read fails the window so the cursor stays
     /// put and the same blocks are retried next cycle.
     ///
     /// `blockTimestamp` is not part of `eth_getLogs`'s standard answer, and
@@ -261,7 +260,7 @@ impl Contracts {
         provider: &impl Provider,
         protocol: Option<&Protocol>,
         blocks: RangeInclusive<u64>,
-        addresses_at_once: NonZeroUsize,
+        max_log_addresses: NonZeroUsize,
     ) -> Result<Vec<Log>, TransportError> {
         let mut watched = self.watched();
         watched.extend(protocol.map(Protocol::watched).unwrap_or_default());
@@ -270,7 +269,7 @@ impl Contracts {
         let window = Filter::new()
             .from_block(BlockNumberOrTag::Number(*blocks.start()))
             .to_block(BlockNumberOrTag::Number(*blocks.end()));
-        let reads = watched.chunks(addresses_at_once.get()).map(|addresses| {
+        let reads = watched.chunks(max_log_addresses.get()).map(|addresses| {
             let filter = window.clone().address(addresses.to_vec());
             async move { provider.get_logs(&filter).await }
         });
