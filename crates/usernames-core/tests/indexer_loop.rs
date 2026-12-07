@@ -520,6 +520,25 @@ async fn a_catch_up_reads_the_protocol_values_once_at_its_target() {
     chain.stop(running).await;
 }
 
+/// The indexer reads a window in one `eth_getLogs` per `max_log_addresses`
+/// watched contracts: at one, a catch-up in a single window, before any
+/// protocol values are known, asks once per contract.
+#[tokio::test]
+async fn a_window_asks_once_per_max_log_addresses_contracts() {
+    let chain = Chain::start(43133).await;
+    let head = chain.head().await;
+    let running = chain.run(IndexerConfig {
+        max_block_range: head + 1,
+        ..chain.config(0)
+    });
+    chain.wait_for_index(head).await;
+
+    let watched = chain.libid.contracts().watched().len();
+    assert!(watched > 1, "one contract makes no split");
+    assert_eq!(chain.relay.count("eth_getLogs"), watched);
+    chain.stop(running).await;
+}
+
 /// An endpoint whose `eth_getLogs` answers leave out `blockTimestamp` still
 /// has every event indexed, at its block's time.
 #[tokio::test]
