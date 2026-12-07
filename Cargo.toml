@@ -25,7 +25,7 @@ hex = "0.4"
 hmac = "0.12"
 http-body-util = "0.1"
 humantime = "2"
-libid-contracts = "0.23"
+libid-contracts = "0.25"
 libid-identity = { version = "0.23", features = ["node"] }
 libid-profiles = "0.23"
 libid-signer = "0.7"
@@ -46,3 +46,8 @@ tower-http = { version = "0.6", features = ["cors"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
+
+# TEMPORARY: builds against libID-contracts PR #157 (`feat/escrow-source`)
+# from a sibling checkout. Drop it for the release cut from that merge.
+[patch.crates-io]
+libid-contracts = { path = "../libID-contracts/rust/contracts" }
