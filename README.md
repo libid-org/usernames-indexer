@@ -641,6 +641,15 @@ its deployment block. To reuse a refused database instead, stop every process
 on it and run `DROP SCHEMA names CASCADE; DROP TABLE _sqlx_migrations;`
 first; that keeps `pg_trgm`, which a least-privilege role cannot create.
 
+A release that reads a new HandleEscrow event shape goes out before the
+escrow's proxy is upgraded to the code that logs it: deploy it, let every
+chain replay, then upgrade the escrow. An older indexer would skip the new
+events, and this one stops at an escrow topic it does not read: the window
+fails, `/v1/status` shows it as `lastWindowError`, and the cursor stays
+before the log until an indexer that reads it runs. The release whose
+deposits carry a `source` changes migration `001`, so it needs a new
+database and a full replay, not a rolling update.
+
 Probes belong to the API: `GET /health` for liveness; for readiness gate on
 the status code of `GET /v1/status`, which is 200 whenever the database
 answers — the resolve endpoints answer 503 until the first window lands. It sends permissive CORS for GET, so a browser UI (handles.link) can

@@ -148,17 +148,25 @@ impl Indexer {
                         applied += 1;
                     }
                 }
-                Ok(None) => match self.config.contracts.unread(log) {
+                Ok(None) => match contracts.unread(log) {
                     Some(event) => tracing::debug!(
                         emitter = %log.address(),
                         event,
                         block = log.block_number,
                         "event the index does not read; skipped"
                     ),
-                    // A topic this build does not read. The contracts are
-                    // upgradeable, so this is survivable, but it is not
-                    // silent: a new event type usually means the read model
-                    // is due for a version bump.
+                    None if contracts.reads_every_topic(log.address()) => anyhow::bail!(
+                        "unknown event topic {} from the escrow {} at block {:?}: \
+                         run an indexer built against the escrow that logs it",
+                        log.topic0()
+                            .map_or("(none)".to_owned(), ToString::to_string),
+                        log.address(),
+                        log.block_number
+                    ),
+                    // A topic this build does not read from the registry or
+                    // the splitter: survivable, but not silent, since a new
+                    // event type usually means the read model is due for a
+                    // version bump.
                     None => tracing::warn!(
                         emitter = %log.address(),
                         topic0 = ?log.topic0(),

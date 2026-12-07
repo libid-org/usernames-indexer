@@ -18,13 +18,17 @@ use std::{
 use alloy::{
     primitives::{
         Address,
+        B256,
         U256,
     },
     providers::{
         ext::AnvilApi,
         Provider,
     },
-    rpc::types::Filter,
+    rpc::types::{
+        Filter,
+        TransactionRequest,
+    },
 };
 use axum::http::StatusCode;
 use chrono::TimeDelta;
@@ -61,6 +65,7 @@ use usernames_fixtures::{
         Libid,
         Node,
         Proof,
+        Transacts,
     },
     ChainWatch,
     Reads,
@@ -342,6 +347,64 @@ async fn a_deaf_endpoint_is_left_and_the_next_session_catches_up() {
     chain.wait_for_index(bound).await;
 
     assert_eq!(chain.resolve("deafened_1").await, Ok(holder));
+    chain.stop(running).await;
+}
+
+/// An escrow log whose topic this build neither reads nor names as unread
+/// fails its window: the error is stored where a monitor looks, and the
+/// cursor stays before the log rather than skip a payment it cannot read.
+#[tokio::test]
+async fn an_unknown_escrow_topic_stops_the_index_before_it() {
+    let mut chain = Chain::start(43142).await;
+    let holder = chain.accounts()[0];
+    let bound = chain.bind("unknown_1", holder).await;
+    // Past a window, so the bind commits before the window that fails.
+    chain.mine(5).await;
+
+    // The escrow logs a topic no build declares, as an escrow upgraded to
+    // a new event would, then runs its own code again.
+    let escrow = *chain.libid.escrow.address();
+    let topic = B256::repeat_byte(0x7E);
+    let provider = &chain.node.provider;
+    let code = provider
+        .get_code_at(escrow)
+        .await
+        .expect("the escrow's code");
+    // PUSH32 topic, PUSH1 0, PUSH1 0, LOG1, STOP.
+    let emitter = [&[0x7F][..], topic.as_slice(), &[0x60, 0, 0x60, 0, 0xA1, 0]].concat();
+    provider
+        .anvil_set_code(escrow, emitter.into())
+        .await
+        .expect("the escrow logs the topic");
+    let logged = provider
+        .mined(TransactionRequest::default().from(holder).to(escrow))
+        .await
+        .block_number
+        .expect("a mined block");
+    provider
+        .anvil_set_code(escrow, code)
+        .await
+        .expect("the escrow's code again");
+    chain.mine(3).await;
+
+    let running = chain.run(chain.config(1));
+    let stopped = ChainWatch::new(&chain.pool, chain.writer.store())
+        .await
+        .until(|state| state.window_error.is_some())
+        .await;
+    let cursor = stopped.position().cursor;
+    let error = stopped.window_error.expect("the failed window's error");
+    assert!(
+        error.contains(&format!(
+            "unknown event topic {topic} from the escrow {escrow} at block Some({logged})"
+        )),
+        "{error}"
+    );
+    assert!(
+        cursor.is_some_and(|cursor| bound <= cursor && cursor < logged),
+        "cursor {cursor:?}, bound at {bound}, logged at {logged}"
+    );
+    assert_eq!(chain.resolve("unknown_1").await, Ok(holder));
     chain.stop(running).await;
 }
 

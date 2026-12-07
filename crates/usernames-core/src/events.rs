@@ -672,7 +672,7 @@ impl EscrowEvent {
 }
 
 /// Why a log from the watched contract could not be decoded. Distinct from
-/// `decode`'s `Ok(None)` — an unknown topic is legal and survivable, while
+/// `decode`'s `Ok(None)` — an unknown topic is the caller's to judge, while
 /// these are not: a caller must fail the window on them, because skipping a
 /// log the contract really emitted would silently fork the read model from
 /// the chain.
