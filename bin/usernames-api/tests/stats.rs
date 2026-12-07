@@ -160,6 +160,7 @@ impl Journey for NamesEvent {
             round: U256::ZERO,
             amount: U256::from(amount),
             refundable_at: 1_800_000_000,
+            source: None,
         })
     }
 
@@ -209,6 +210,7 @@ impl ReferredBind<'_> {
                     holder: REFERRER,
                     amount: U256::from(SHARE),
                     received: U256::from(SHARE),
+                    source: None,
                 }));
                 Outcome::Paid
             }
@@ -424,6 +426,7 @@ async fn the_journal_adds_up_per_chain_and_day() {
         holder: ALICE,
         amount: U256::from(5u64),
         received: U256::from(5u64),
+        source: None,
     });
     suite.apply(IN_B + 2, forward).await;
     let refund = NamesEvent::Escrow(EscrowEvent::Refunded {
@@ -939,6 +942,7 @@ async fn the_referral_splitter_is_no_user() {
         holder: REFERRER,
         amount: U256::from(5u64),
         received: U256::from(5u64),
+        source: None,
     });
     suite.apply(IN_A + 1, forward).await;
     let held = NamesEvent::deposited("dave", NATIVE, SPLITTER, 7);

@@ -52,6 +52,7 @@ impl Window {
                 round,
                 amount,
                 refundable_at,
+                ..
             } => {
                 sqlx::query(sql::ESCROW_DEPOSIT)
                     .bind(chain_id)

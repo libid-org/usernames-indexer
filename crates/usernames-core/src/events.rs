@@ -26,7 +26,10 @@ use alloy::{
 // `HandleRevealed` is one event every libid contract declares through the
 // same interface; the registry's binding decodes the escrow's logs of it too.
 use libid_contracts::bindings::{
-    escrow::HandleEscrow,
+    escrow::{
+        HandleEscrow,
+        IHandleEscrowLegacyEvents,
+    },
     identity::IdentityRegistry::{
         self,
         HandleRevealed,
@@ -37,6 +40,10 @@ use libid_contracts::bindings::{
 use crate::nodes::{
     DisclosedHandle,
     Platform,
+};
+use serde::{
+    Deserialize,
+    Serialize,
 };
 use serde_with::{
     DeserializeFromStr,
@@ -263,6 +270,25 @@ pub struct ShareMove {
     pub delivery: Delivery,
 }
 
+/// The post a deposit says it pays for, as its sender logged it: the
+/// platform's key and the post's id, unchecked by the escrow. The spec's
+/// per-platform template turns the pair into a link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Source {
+    /// The platform key.
+    pub platform: B256,
+    /// The post's id: a big-endian integer, or text left-aligned and
+    /// zero-padded, as the platform's template says.
+    pub id: B256,
+}
+
+impl Source {
+    /// The source a `Deposited` or `Forwarded` logs; `(0, 0)` is none.
+    pub fn of(platform: B256, id: B256) -> Option<Self> {
+        (!platform.is_zero() || !id.is_zero()).then_some(Self { platform, id })
+    }
+}
+
 /// One decoded `HandleEscrow` event: what moves the escrow's books.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(missing_docs)]
@@ -277,6 +303,7 @@ pub enum EscrowEvent {
         round: U256,
         amount: U256,
         refundable_at: u64,
+        source: Option<Source>,
     },
     /// `sender`'s deposit for a held node, paid straight to its holder.
     Forwarded {
@@ -286,6 +313,7 @@ pub enum EscrowEvent {
         holder: Address,
         amount: U256,
         received: U256,
+        source: Option<Source>,
     },
     /// The holder took everything held in one token, closing `round`.
     Claimed {
@@ -814,7 +842,9 @@ impl NamesEvent {
     /// [`Self::from_registry`]: an unknown topic is `Ok(None)`, a known one that does
     /// not decode is an error. The proxy's own events — ownership, upgrades,
     /// initialization — are unknown topics here. A `depositToHandle`'s
-    /// `HandleRevealed` decodes as the registry's does.
+    /// `HandleRevealed` decodes as the registry's does. `Deposited` and
+    /// `Forwarded` decode in both shapes, with a source and as code before it
+    /// logged them, which has none.
     pub fn from_escrow(log: &Log) -> Result<Option<(Self, LogPosition)>, DecodeError> {
         let position = LogPosition::of(log)?;
         let Some(&topic0) = log.topic0() else {
@@ -833,6 +863,18 @@ impl NamesEvent {
                 round: d.round,
                 amount: d.amount,
                 refundable_at: d.refundableAt,
+                source: Source::of(d.sourcePlatform, d.sourceId),
+            }
+        } else if topic0 == IHandleEscrowLegacyEvents::Deposited::SIGNATURE_HASH {
+            let d: IHandleEscrowLegacyEvents::Deposited = log.payload("Deposited")?;
+            EscrowEvent::Deposited {
+                handle_node: d.handleNode,
+                token: d.token,
+                sender: d.sender,
+                round: d.round,
+                amount: d.amount,
+                refundable_at: d.refundableAt,
+                source: None,
             }
         } else if topic0 == HandleEscrow::Forwarded::SIGNATURE_HASH {
             let d: HandleEscrow::Forwarded = log.payload("Forwarded")?;
@@ -843,6 +885,18 @@ impl NamesEvent {
                 holder: d.holder,
                 amount: d.amount,
                 received: d.received,
+                source: Source::of(d.sourcePlatform, d.sourceId),
+            }
+        } else if topic0 == IHandleEscrowLegacyEvents::Forwarded::SIGNATURE_HASH {
+            let d: IHandleEscrowLegacyEvents::Forwarded = log.payload("Forwarded")?;
+            EscrowEvent::Forwarded {
+                handle_node: d.handleNode,
+                token: d.token,
+                sender: d.sender,
+                holder: d.holder,
+                amount: d.amount,
+                received: d.received,
+                source: None,
             }
         } else if topic0 == HandleEscrow::Claimed::SIGNATURE_HASH {
             let d: HandleEscrow::Claimed = log.payload("Claimed")?;

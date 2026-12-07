@@ -311,6 +311,7 @@ impl Payment for NamesEvent {
             round: U256::ZERO,
             amount,
             refundable_at: 1_800_000_000,
+            source: None,
         })
     }
 
@@ -322,6 +323,7 @@ impl Payment for NamesEvent {
             holder: HOLDER,
             amount,
             received: amount,
+            source: None,
         })
     }
 }

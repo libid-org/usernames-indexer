@@ -311,6 +311,7 @@ impl SplitterEvents for NamesEvent {
             holder: ALICE,
             amount: U256::from(SHARE),
             received: U256::from(SHARE),
+            source: None,
         })
     }
 
@@ -346,6 +347,7 @@ impl SplitterEvents for NamesEvent {
             round: U256::ZERO,
             amount: U256::from(amount),
             refundable_at: 1_800_000_000,
+            source: None,
         })
     }
 

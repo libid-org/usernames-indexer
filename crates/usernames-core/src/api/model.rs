@@ -32,6 +32,7 @@ pub use crate::events::{
     Delivery,
     Outcome,
     Role,
+    Source,
 };
 use crate::{
     events::{
@@ -483,6 +484,8 @@ pub enum HistoryEvent {
         #[serde_as(as = "DisplayFromStr")]
         amount: U256,
         refundable_at: u64,
+        /// The post the deposit says it pays for; `null` for none.
+        source: Option<Source>,
     },
     Forwarded {
         handle_node: B256,
@@ -493,6 +496,8 @@ pub enum HistoryEvent {
         amount: U256,
         #[serde_as(as = "DisplayFromStr")]
         received: U256,
+        /// As a `deposited`'s.
+        source: Option<Source>,
     },
     Claimed {
         handle_node: B256,
@@ -618,6 +623,7 @@ impl From<NamesEvent> for HistoryEvent {
                 round,
                 amount,
                 refundable_at,
+                source,
             }) => Self::Deposited {
                 handle_node,
                 token,
@@ -625,6 +631,7 @@ impl From<NamesEvent> for HistoryEvent {
                 round,
                 amount,
                 refundable_at,
+                source,
             },
             NamesEvent::Escrow(EscrowEvent::Forwarded {
                 handle_node,
@@ -633,6 +640,7 @@ impl From<NamesEvent> for HistoryEvent {
                 holder,
                 amount,
                 received,
+                source,
             }) => Self::Forwarded {
                 handle_node,
                 token,
@@ -640,6 +648,7 @@ impl From<NamesEvent> for HistoryEvent {
                 holder,
                 amount,
                 received,
+                source,
             },
             NamesEvent::Escrow(EscrowEvent::Claimed {
                 handle_node,

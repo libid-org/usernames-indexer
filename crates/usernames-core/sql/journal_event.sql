@@ -5,9 +5,9 @@ INSERT INTO names.events (
     platform_id, holder, id_node, observed_at, ceremony_version, verifier,
     authorization_digest, client_identifier, receiver, token, sender, claimer,
     recipient, round, amount, released, received, refundable_at, referrer_node,
-    referrer_platform, share, outcome
+    referrer_platform, share, outcome, source_platform, source_id
 )
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
         $17, $18, $19, $20, $21::numeric, $22::numeric, $23::numeric,
-        $24::numeric, $25, $26, $27, $28::numeric, $29)
+        $24::numeric, $25, $26, $27, $28::numeric, $29, $30, $31)
 ON CONFLICT (chain_id, block_number, log_index) DO NOTHING

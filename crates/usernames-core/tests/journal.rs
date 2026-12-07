@@ -10,6 +10,7 @@ use usernames_core::events::{
     EscrowEvent,
     EventKind,
     NamesEvent,
+    Source,
 };
 
 use usernames_core::{
@@ -96,6 +97,7 @@ fn every_event_reads_back_from_its_columns() {
                 round: U256::from(2u64),
                 amount: U256::MAX,
                 refundable_at: i64::MAX as u64,
+                source: Some(Source { platform: p, id: n }),
             }),
             Some(n),
         ),
@@ -107,6 +109,11 @@ fn every_event_reads_back_from_its_columns() {
                 holder: b,
                 amount: big,
                 received: big,
+                // A platform with no id is a source.
+                source: Some(Source {
+                    platform: x.id(),
+                    id: B256::ZERO,
+                }),
             }),
             Some(n),
         ),

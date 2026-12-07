@@ -3429,6 +3429,20 @@ checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
 name = "libid-contracts"
+version = "0.23.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e44fb3344adca6ae607b9097fb096a539744af5aaea2e7310b3c6765385c4d4f"
+dependencies = [
+ "alloy",
+ "include_dir",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "libid-contracts"
 version = "0.25.0"
 dependencies = [
  "alloy",
@@ -5657,7 +5671,7 @@ dependencies = [
  "hex",
  "http-body-util",
  "humantime",
- "libid-contracts",
+ "libid-contracts 0.25.0",
  "libid-signer",
  "serde",
  "serde_json",
@@ -5686,7 +5700,8 @@ dependencies = [
  "futures-util",
  "hmac 0.12.1",
  "http-body-util",
- "libid-contracts",
+ "libid-contracts 0.23.0",
+ "libid-contracts 0.25.0",
  "libid-identity",
  "libid-profiles",
  "reqwest",
@@ -5714,7 +5729,7 @@ dependencies = [
  "alloy",
  "axum",
  "http-body-util",
- "libid-contracts",
+ "libid-contracts 0.25.0",
  "libid-identity",
  "serde",
  "serde_json",

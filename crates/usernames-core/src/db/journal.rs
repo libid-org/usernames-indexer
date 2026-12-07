@@ -25,6 +25,7 @@ use crate::events::{
     EscrowEvent,
     EventKind,
     NamesEvent,
+    Source,
     UnknownKind,
     UnknownOutcome,
 };
@@ -91,6 +92,9 @@ pub struct EventColumns {
     pub referrer_platform: Option<B256>,
     pub share: Option<String>,
     pub outcome: Option<String>,
+    /// A deposit's or a forward's source: both set, or neither for none.
+    pub source_platform: Option<B256>,
+    pub source_id: Option<B256>,
 }
 
 impl EventColumns {
@@ -173,6 +177,7 @@ impl EventColumns {
                 round,
                 amount,
                 refundable_at,
+                source,
                 ..
             }) => Self {
                 token: Some(*token),
@@ -180,7 +185,7 @@ impl EventColumns {
                 round: text(round),
                 amount: text(amount),
                 refundable_at: Some(as_i64(*refundable_at, "refundableAt")?),
-                ..base
+                ..Self::sourced(source, base)
             },
             NamesEvent::BindFeeSet { fee } => Self {
                 amount: text(fee),
@@ -214,6 +219,7 @@ impl EventColumns {
                 holder,
                 amount,
                 received,
+                source,
                 ..
             }) => Self {
                 token: Some(*token),
@@ -221,7 +227,7 @@ impl EventColumns {
                 holder: Some(*holder),
                 amount: text(amount),
                 received: text(received),
-                ..base
+                ..Self::sourced(source, base)
             },
             NamesEvent::Escrow(EscrowEvent::Claimed {
                 token,
@@ -298,9 +304,31 @@ impl EventColumns {
             .bind(self.referrer_platform)
             .bind(&self.share)
             .bind(&self.outcome)
+            .bind(self.source_platform)
+            .bind(self.source_id)
             .execute(&mut **tx)
             .await?;
         Ok(written.rows_affected() == 1)
+    }
+
+    /// `base` with `source`'s columns.
+    fn sourced(source: &Option<Source>, base: Self) -> Self {
+        Self {
+            source_platform: source.map(|s| s.platform),
+            source_id: source.map(|s| s.id),
+            ..base
+        }
+    }
+
+    /// The source a deposit's or a forward's columns hold.
+    fn source(&self) -> Result<Option<Source>, JournalError> {
+        match (self.source_platform, self.source_id) {
+            (None, None) => Ok(None),
+            (platform, id) => Ok(Some(Source {
+                platform: self.need(platform, "source_platform")?,
+                id: self.need(id, "source_id")?,
+            })),
+        }
     }
 
     /// A column the kind carries.
@@ -398,6 +426,7 @@ impl TryFrom<&EventColumns> for NamesEvent {
                 round: row.number(&row.round, "round")?,
                 amount: row.number(&row.amount, "amount")?,
                 refundable_at: unsigned(row.refundable_at, "refundable_at")?,
+                source: row.source()?,
             }),
             EventKind::Forwarded => Self::Escrow(EscrowEvent::Forwarded {
                 handle_node: handle_node()?,
@@ -406,6 +435,7 @@ impl TryFrom<&EventColumns> for NamesEvent {
                 holder: holder()?,
                 amount: row.number(&row.amount, "amount")?,
                 received: row.number(&row.received, "received")?,
+                source: row.source()?,
             }),
             EventKind::Claimed => Self::Escrow(EscrowEvent::Claimed {
                 handle_node: handle_node()?,

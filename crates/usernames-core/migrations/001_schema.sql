@@ -115,6 +115,10 @@ CREATE TABLE names.events (
     referrer_platform    BYTEA,
     share                NUMERIC(78,0),
     outcome              TEXT,
+    -- A `deposited` or `forwarded` row's source, as its log gave it: both
+    -- NULL for none, `(0, 0)` in the log or a log from before the source.
+    source_platform      BYTEA,
+    source_id            BYTEA,
     PRIMARY KEY (chain_id, block_number, log_index)
 );
 CREATE INDEX events_handle_history_idx

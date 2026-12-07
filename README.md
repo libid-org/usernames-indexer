@@ -154,6 +154,16 @@ handle it concerns. Amounts and rounds are `uint256` decimal strings; the
 chain's own coin is the EIP-7528 token `0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE`.
 Anybody can deposit a token they wrote, so show the tokens you recognize.
 
+A `deposited` or `forwarded` event carries `source`, the post the sender
+says it pays for, as the log gave it: `{ "platform", "id" }`, both 32-byte
+0x-hex, the platform's key and the raw post id (a numeric id is the
+big-endian integer, text is left-aligned and zero-padded). It is `null` when
+the log carried `(0, 0)`, and for a deposit the escrow logged before it
+logged a source; the indexer decodes both shapes of the two events. The
+libID spec's per-platform template makes the link, and the API builds none:
+show no link for a platform the spec does not define, or an id that does not
+match its platform's format. Anybody can log any pair with a 1-wei deposit.
+
 Every escrow amount (claimable, awaiting, refundable, a handle's and the
 unclaimed list) of a token `/v1/stats` prices also carries its `symbol`,
 `decimals`, `value` (the amount after decimals, a decimal string) and `usd`,
@@ -533,7 +543,8 @@ chain; a second deployment can share the database):
   what the histories list: one typed column per event parameter, set for the
   kinds that carry it, and the handle node the event concerns, which a handle
   history reads. It holds no handle text: a disclosure's text is in
-  `handle_nodes` alone. `CeremonyBound` and `BindFeePaid` have no projection of
+  `handle_nodes` alone. A deposit's or a forward's `source_platform` and
+  `source_id` are both NULL for no source. `CeremonyBound` and `BindFeePaid` have no projection of
   their own: nothing resolves by which client authenticated a binding or what
   fee it paid
 - `ids` — mirrors `idBindings` + `handleNodeById`: id node → holder, current
