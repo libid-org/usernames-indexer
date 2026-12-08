@@ -95,6 +95,7 @@ pub struct EventColumns {
     /// A deposit's or a forward's source: both set, or neither for none.
     pub source_platform: Option<B256>,
     pub source_id: Option<B256>,
+    pub source_fee: Option<String>,
 }
 
 impl EventColumns {
@@ -178,6 +179,7 @@ impl EventColumns {
                 amount,
                 refundable_at,
                 source,
+                source_fee,
                 ..
             }) => Self {
                 token: Some(*token),
@@ -185,6 +187,7 @@ impl EventColumns {
                 round: text(round),
                 amount: text(amount),
                 refundable_at: Some(as_i64(*refundable_at, "refundableAt")?),
+                source_fee: text(source_fee),
                 ..Self::sourced(source, base)
             },
             NamesEvent::BindFeeSet { fee } => Self {
@@ -306,6 +309,7 @@ impl EventColumns {
             .bind(&self.outcome)
             .bind(self.source_platform)
             .bind(self.source_id)
+            .bind(&self.source_fee)
             .execute(&mut **tx)
             .await?;
         Ok(written.rows_affected() == 1)
@@ -427,6 +431,7 @@ impl TryFrom<&EventColumns> for NamesEvent {
                 amount: row.number(&row.amount, "amount")?,
                 refundable_at: unsigned(row.refundable_at, "refundable_at")?,
                 source: row.source()?,
+                source_fee: row.number(&row.source_fee, "source_fee")?,
             }),
             EventKind::Forwarded => Self::Escrow(EscrowEvent::Forwarded {
                 handle_node: handle_node()?,

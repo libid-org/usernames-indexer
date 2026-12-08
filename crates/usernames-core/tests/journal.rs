@@ -98,6 +98,7 @@ fn every_event_reads_back_from_its_columns() {
                 amount: U256::MAX,
                 refundable_at: i64::MAX as u64,
                 source: Some(Source { platform: p, id: n }),
+                source_fee: U256::MAX,
             }),
             Some(n),
         ),

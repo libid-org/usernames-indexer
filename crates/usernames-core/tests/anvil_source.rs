@@ -1,7 +1,7 @@
 //! Deposit sources against a real chain: the escrow's proxy runs the code
 //! before `Deposited` and `Forwarded` logged a source, then the code after,
-//! and the indexer's own loop indexes both shapes into Postgres, where the
-//! API answers.
+//! with a source fee set, and the indexer's own loop indexes both shapes into
+//! Postgres, where the API answers.
 //!
 //! Runs against the Postgres at `DATABASE_URL` and `anvil` on PATH, and
 //! fails without either.
@@ -49,14 +49,26 @@ use usernames_fixtures::{
 /// The indexed chain, apart from every other suite's.
 const CHAIN: u64 = 43191;
 
-/// The kind, amount and source of an escrow payment entry.
-fn paid(event: &HistoryEvent) -> (&'static str, U256, Option<Source>) {
+/// The kind, amount, source and source fee of an escrow payment entry; a
+/// forward logs no fee.
+fn paid(event: &HistoryEvent) -> (&'static str, U256, Option<Source>, U256) {
     match event {
-        HistoryEvent::Deposited { amount, source, .. } => ("deposited", *amount, *source),
-        HistoryEvent::Forwarded { amount, source, .. } => ("forwarded", *amount, *source),
+        HistoryEvent::Deposited {
+            amount,
+            source,
+            source_fee,
+            ..
+        } => ("deposited", *amount, *source, *source_fee),
+        HistoryEvent::Forwarded { amount, source, .. } => {
+            ("forwarded", *amount, *source, U256::ZERO)
+        }
         other => panic!("not a payment: {other:?}"),
     }
 }
+
+/// What a deposit with a source pays on top of its amount once the owner
+/// sets it.
+const SOURCE_FEE: u64 = 7;
 
 #[tokio::test]
 async fn indexes_deposits_logged_before_and_after_the_source() {
@@ -113,7 +125,7 @@ async fn indexes_deposits_logged_before_and_after_the_source() {
             .escrow
             .depositWithSource(x.id(), node, libid.native, amount, post.platform, post.id)
             .into_transaction_request();
-        pay(request, amount)
+        pay(request, amount + U256::from(SOURCE_FEE))
     };
 
     // The proxy runs the escrow from before the source: one deposit held for
@@ -142,6 +154,17 @@ async fn indexes_deposits_logged_before_and_after_the_source() {
     )
     .await
     .expect("the proxy runs the escrow with the source");
+    let owner = libid
+        .escrow
+        .owner()
+        .call()
+        .await
+        .expect("the escrow's owner");
+    let set_fee = libid
+        .escrow
+        .setSourceFee(U256::from(SOURCE_FEE), owner)
+        .into_transaction_request();
+    provider.mined(set_fee.from(owner)).await;
     let sourced_held = deposit_with_source(held, 3).await;
     let sourced_forwarded = deposit_with_source(owned, 4).await;
     let plain_held = deposit(held, 5).await;
@@ -150,17 +173,21 @@ async fn indexes_deposits_logged_before_and_after_the_source() {
 
     let chain_id = CHAIN as i64;
     for (tx, expected) in [
-        (legacy_held, ("deposited", 1, None)),
-        (legacy_forwarded, ("forwarded", 2, None)),
-        (sourced_held, ("deposited", 3, Some(post))),
-        (sourced_forwarded, ("forwarded", 4, Some(post))),
-        (plain_held, ("deposited", 5, None)),
+        (legacy_held, ("deposited", 1, None, 0)),
+        (legacy_forwarded, ("forwarded", 2, None, 0)),
+        (sourced_held, ("deposited", 3, Some(post), SOURCE_FEE)),
+        (sourced_forwarded, ("forwarded", 4, Some(post), 0)),
+        (plain_held, ("deposited", 5, None, 0)),
     ] {
         let path = format!("/v1/tx/{chain_id}/{tx}");
         let answer: TxEscrow = pool.get(&path).await.answer();
         let entries: Vec<_> = answer.entries.events().into_iter().map(paid).collect();
-        let (kind, amount, source) = expected;
-        assert_eq!(entries, [(kind, U256::from(amount), source)], "{path}");
+        let (kind, amount, source, fee) = expected;
+        assert_eq!(
+            entries,
+            [(kind, U256::from(amount), source, U256::from(fee))],
+            "{path}"
+        );
     }
 
     // On the wire, no source is an explicit null; a source its two words.
@@ -169,16 +196,20 @@ async fn indexes_deposits_logged_before_and_after_the_source() {
         let (status, body) = pool.served(&format!("/v1/tx/{chain_id}/{tx}")).await;
         assert!(status.is_success(), "{status}");
         let body: Value = serde_json::from_slice(&body).expect("JSON");
-        body["entries"][0]["event"]["source"].clone()
+        body["entries"][0]["event"].clone()
     };
-    assert_eq!(wire(legacy_forwarded).await, Value::Null);
+    assert_eq!(wire(legacy_forwarded).await["source"], Value::Null);
+    let sourced = wire(sourced_held).await;
     assert_eq!(
-        wire(sourced_forwarded).await,
+        sourced["source"],
         json!({
             "platform": x.id(),
             "id": "0x00000000000000000000000000000000000000000000000019e55d1d0ee10000",
         })
     );
+    // The fee a deposit paid for its source is a decimal string.
+    assert_eq!(sourced["sourceFee"], json!(SOURCE_FEE.to_string()));
+    assert_eq!(wire(legacy_held).await["sourceFee"], json!("0"));
 
     // The handle's history lists the same sources, newest first.
     let history: HandleHistory = pool
@@ -189,9 +220,14 @@ async fn indexes_deposits_logged_before_and_after_the_source() {
     assert_eq!(
         deposits,
         [
-            ("deposited", U256::from(5), None),
-            ("deposited", U256::from(3), Some(post)),
-            ("deposited", U256::from(1), None),
+            ("deposited", U256::from(5), None, U256::ZERO),
+            (
+                "deposited",
+                U256::from(3),
+                Some(post),
+                U256::from(SOURCE_FEE)
+            ),
+            ("deposited", U256::from(1), None, U256::ZERO),
         ]
     );
 

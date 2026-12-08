@@ -120,6 +120,7 @@ impl EscrowEvents for NamesEvent {
             amount: U256::from(amount),
             refundable_at,
             source: None,
+            source_fee: U256::ZERO,
         })
     }
 
@@ -1177,6 +1178,7 @@ async fn text_finds_a_deposit_the_way_the_chain_hashed_it() {
                     amount: U256::from(9u64),
                     refundable_at: REFUNDABLE_AT,
                     source: None,
+                    source_fee: U256::ZERO,
                 }),
                 NamesEvent::revealed(X, "Bo\"b"),
             ],
@@ -1398,6 +1400,7 @@ async fn a_claim_opens_the_next_round() {
         amount: U256::from(4u64),
         refundable_at: REFUNDABLE_AT,
         source: None,
+        source_fee: U256::ZERO,
     });
     suite.apply(5, next).await;
 
@@ -1439,6 +1442,7 @@ async fn a_late_start_keeps_the_round_its_first_deposit_names() {
         amount: U256::from(1u64),
         refundable_at: REFUNDABLE_AT,
         source: None,
+        source_fee: U256::ZERO,
     });
     suite.apply(1, late).await;
     assert_eq!(

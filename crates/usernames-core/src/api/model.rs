@@ -486,6 +486,10 @@ pub enum HistoryEvent {
         refundable_at: u64,
         /// The post the deposit says it pays for; `null` for none.
         source: Option<Source>,
+        /// What the sender paid for the source, in the chain's own coin;
+        /// `"0"` without one.
+        #[serde_as(as = "DisplayFromStr")]
+        source_fee: U256,
     },
     Forwarded {
         handle_node: B256,
@@ -624,6 +628,7 @@ impl From<NamesEvent> for HistoryEvent {
                 amount,
                 refundable_at,
                 source,
+                source_fee,
             }) => Self::Deposited {
                 handle_node,
                 token,
@@ -632,6 +637,7 @@ impl From<NamesEvent> for HistoryEvent {
                 amount,
                 refundable_at,
                 source,
+                source_fee,
             },
             NamesEvent::Escrow(EscrowEvent::Forwarded {
                 handle_node,

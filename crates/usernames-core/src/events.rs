@@ -296,6 +296,9 @@ pub enum EscrowEvent {
     /// Value escrowed for a handle node nobody holds, booked under `sender`
     /// in `round`, which the node's next `Claimed` closes. The sender's whole
     /// contribution to the slot is refundable from `refundable_at`.
+    /// `source_fee` is the log's `fee`: what the sender paid, in the chain's
+    /// own coin and apart from `amount`, for the deposit's source; 0 without
+    /// one, and in a log from before the fee.
     Deposited {
         handle_node: B256,
         token: Address,
@@ -304,6 +307,7 @@ pub enum EscrowEvent {
         amount: U256,
         refundable_at: u64,
         source: Option<Source>,
+        source_fee: U256,
     },
     /// `sender`'s deposit for a held node, paid straight to its holder.
     Forwarded {
@@ -843,8 +847,8 @@ impl NamesEvent {
     /// not decode is an error. The proxy's own events — ownership, upgrades,
     /// initialization — are unknown topics here. A `depositToHandle`'s
     /// `HandleRevealed` decodes as the registry's does. `Deposited` and
-    /// `Forwarded` decode in both shapes, with a source and as code before it
-    /// logged them, which has none.
+    /// `Forwarded` decode in both shapes, with a source (and a `Deposited`'s
+    /// fee) and as code before it logged them, which has none.
     pub fn from_escrow(log: &Log) -> Result<Option<(Self, LogPosition)>, DecodeError> {
         let position = LogPosition::of(log)?;
         let Some(&topic0) = log.topic0() else {
@@ -864,6 +868,7 @@ impl NamesEvent {
                 amount: d.amount,
                 refundable_at: d.refundableAt,
                 source: Source::of(d.sourcePlatform, d.sourceId),
+                source_fee: d.fee,
             }
         } else if topic0 == IHandleEscrowLegacyEvents::Deposited::SIGNATURE_HASH {
             let d: IHandleEscrowLegacyEvents::Deposited = log.payload("Deposited")?;
@@ -875,6 +880,7 @@ impl NamesEvent {
                 amount: d.amount,
                 refundable_at: d.refundableAt,
                 source: None,
+                source_fee: U256::ZERO,
             }
         } else if topic0 == HandleEscrow::Forwarded::SIGNATURE_HASH {
             let d: HandleEscrow::Forwarded = log.payload("Forwarded")?;

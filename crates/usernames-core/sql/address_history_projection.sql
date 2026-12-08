@@ -6,6 +6,7 @@ SELECT a.chain_id, a.block_number, a.log_index, a.block_time, a.roles,
        e.released::text AS released, e.received::text AS received,
        e.refundable_at, e.referrer_node, e.referrer_platform,
        e.share::text AS share, e.outcome, e.source_platform, e.source_id,
+       e.source_fee::text AS source_fee,
        v.platform_id AS node_platform_id, v.handle
 FROM names.address_events a
 JOIN names.events e

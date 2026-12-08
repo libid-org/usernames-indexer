@@ -119,6 +119,9 @@ CREATE TABLE names.events (
     -- NULL for none, `(0, 0)` in the log or a log from before the source.
     source_platform      BYTEA,
     source_id            BYTEA,
+    -- A `deposited` row's `fee` for its source, in the chain's own coin:
+    -- 0 without a source, and for a log from before the fee.
+    source_fee           NUMERIC(78,0),
     PRIMARY KEY (chain_id, block_number, log_index)
 );
 CREATE INDEX events_handle_history_idx

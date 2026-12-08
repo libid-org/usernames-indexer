@@ -161,6 +161,7 @@ impl Journey for NamesEvent {
             amount: U256::from(amount),
             refundable_at: 1_800_000_000,
             source: None,
+            source_fee: U256::ZERO,
         })
     }
 

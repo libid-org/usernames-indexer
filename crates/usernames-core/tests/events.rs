@@ -121,7 +121,7 @@ fn escrow_topics_match_the_contract() {
     );
     assert_eq!(
         HandleEscrow::Deposited::SIGNATURE_HASH,
-        b256!("2311a5dddcfd3c01912087b53b6b70cd2e796c370e4d9338489a23446bdb225d")
+        b256!("81416fb530393fa52bbf596dac97a2f91b24a4bb897a5fd52641c3a325895282")
     );
     assert_eq!(
         HandleEscrow::Forwarded::SIGNATURE_HASH,
@@ -160,6 +160,7 @@ fn a_deposit_decodes_with_its_sender_and_refund_date() {
             refundableAt: u64::MAX,
             sourcePlatform: B256::ZERO,
             sourceId: B256::ZERO,
+            fee: U256::ZERO,
         }
         .encode_log_data(),
     );
@@ -175,8 +176,9 @@ fn a_deposit_decodes_with_its_sender_and_refund_date() {
     ));
 }
 
-/// The legacy shape decodes as the same event, with no source; the new one
-/// with the pair it logged, which only `(0, 0)` leaves out.
+/// The legacy shape decodes as the same event, with no source and no fee;
+/// the new one with the pair it logged, which only `(0, 0)` leaves out, and
+/// its fee.
 #[test]
 fn a_deposit_decodes_in_both_shapes() {
     let (node, token, payer) = (
@@ -189,7 +191,9 @@ fn a_deposit_decodes_in_both_shapes() {
         .expect("a known topic")
         .0
     {
-        NamesEvent::Escrow(EscrowEvent::Deposited { source, .. }) => source,
+        NamesEvent::Escrow(EscrowEvent::Deposited {
+            source, source_fee, ..
+        }) => (source, source_fee),
         other => panic!("{other:?}"),
     };
     let legacy = IHandleEscrowLegacyEvents::Deposited {
@@ -200,8 +204,8 @@ fn a_deposit_decodes_in_both_shapes() {
         amount: U256::from(1u64),
         refundableAt: 1,
     };
-    assert_eq!(decoded(legacy.encode_log_data()), None);
-    let sourced = |platform, id| {
+    assert_eq!(decoded(legacy.encode_log_data()), (None, U256::ZERO));
+    let sourced = |platform, id, fee| {
         HandleEscrow::Deposited {
             handleNode: node,
             token,
@@ -211,19 +215,27 @@ fn a_deposit_decodes_in_both_shapes() {
             refundableAt: 1,
             sourcePlatform: platform,
             sourceId: id,
+            fee,
         }
         .encode_log_data()
     };
-    let (platform, id) = (B256::repeat_byte(0x0A), B256::repeat_byte(0x0B));
-    assert_eq!(decoded(sourced(B256::ZERO, B256::ZERO)), None);
+    let (platform, id, fee) = (
+        B256::repeat_byte(0x0A),
+        B256::repeat_byte(0x0B),
+        U256::from(7u64),
+    );
     assert_eq!(
-        decoded(sourced(platform, id)),
-        Some(Source { platform, id })
+        decoded(sourced(B256::ZERO, B256::ZERO, U256::ZERO)),
+        (None, U256::ZERO)
+    );
+    assert_eq!(
+        decoded(sourced(platform, id, fee)),
+        (Some(Source { platform, id }), fee)
     );
     // The escrow refuses a platform without an id; the indexer does not
     // re-check that pairing.
     assert_eq!(
-        decoded(sourced(platform, B256::ZERO)),
+        decoded(sourced(platform, B256::ZERO, fee)).0,
         Some(Source {
             platform,
             id: B256::ZERO

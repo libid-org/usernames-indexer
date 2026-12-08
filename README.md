@@ -164,6 +164,12 @@ libID spec's per-platform template makes the link, and the API builds none:
 show no link for a platform the spec does not define, or an id that does not
 match its platform's format. Anybody can log any pair with a 1-wei deposit.
 
+A `deposited` event also carries `sourceFee`, the log's `fee`: what the
+sender paid the escrow for the source, in the chain's own coin and apart from
+`amount`, as a decimal string. It is `"0"` without a source, while the
+escrow's fee is 0, and for a deposit logged before the fee. A `forwarded`
+event has none: the escrow returns the fee of a deposit it pays through.
+
 Every escrow amount (claimable, awaiting, refundable, a handle's and the
 unclaimed list) of a token `/v1/stats` prices also carries its `symbol`,
 `decimals`, `value` (the amount after decimals, a decimal string) and `usd`,
@@ -544,7 +550,8 @@ chain; a second deployment can share the database):
   kinds that carry it, and the handle node the event concerns, which a handle
   history reads. It holds no handle text: a disclosure's text is in
   `handle_nodes` alone. A deposit's or a forward's `source_platform` and
-  `source_id` are both NULL for no source. `CeremonyBound` and `BindFeePaid` have no projection of
+  `source_id` are both NULL for no source; a deposit's `source_fee` is 0
+  then. `CeremonyBound` and `BindFeePaid` have no projection of
   their own: nothing resolves by which client authenticated a binding or what
   fee it paid
 - `ids` — mirrors `idBindings` + `handleNodeById`: id node → holder, current
@@ -647,7 +654,7 @@ chain replay, then upgrade the escrow. An older indexer would skip the new
 events, and this one stops at an escrow topic it does not read: the window
 fails, `/v1/status` shows it as `lastWindowError`, and the cursor stays
 before the log until an indexer that reads it runs. The release whose
-deposits carry a `source` changes migration `001`, so it needs a new
+deposits carry a `source` and its fee changes migration `001`, so it needs a new
 database and a full replay, not a rolling update.
 
 Probes belong to the API: `GET /health` for liveness; for readiness gate on
