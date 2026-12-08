@@ -188,10 +188,19 @@ impl EventColumns {
                 amount: text(amount),
                 refundable_at: Some(as_i64(*refundable_at, "refundableAt")?),
                 source_fee: text(source_fee),
-                ..Self::sourced(source, base)
+                ..Self::sourced(*source, base)
             },
             NamesEvent::BindFeeSet { fee } => Self {
                 amount: text(fee),
+                ..base
+            },
+            NamesEvent::SourceFeeSet { platform, fee } => Self {
+                platform_id: Some(*platform),
+                amount: text(fee),
+                ..base
+            },
+            NamesEvent::SourceFeeRecipientSet { recipient } => Self {
+                recipient: Some(*recipient),
                 ..base
             },
             // In the columns a bind's fee uses, beside the referrer's own.
@@ -230,7 +239,7 @@ impl EventColumns {
                 holder: Some(*holder),
                 amount: text(amount),
                 received: text(received),
-                ..Self::sourced(source, base)
+                ..Self::sourced(*source, base)
             },
             NamesEvent::Escrow(EscrowEvent::Claimed {
                 token,
@@ -316,7 +325,7 @@ impl EventColumns {
     }
 
     /// `base` with `source`'s columns.
-    fn sourced(source: &Option<Source>, base: Self) -> Self {
+    fn sourced(source: Option<Source>, base: Self) -> Self {
         Self {
             source_platform: source.map(|s| s.platform),
             source_id: source.map(|s| s.id),
@@ -474,6 +483,13 @@ impl TryFrom<&EventColumns> for NamesEvent {
             },
             EventKind::BindFeeSet => Self::BindFeeSet {
                 fee: row.number(&row.amount, "amount")?,
+            },
+            EventKind::SourceFeeSet => Self::SourceFeeSet {
+                platform: platform_id()?,
+                fee: row.number(&row.amount, "amount")?,
+            },
+            EventKind::SourceFeeRecipientSet => Self::SourceFeeRecipientSet {
+                recipient: recipient()?,
             },
         })
     }

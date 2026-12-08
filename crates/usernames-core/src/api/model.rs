@@ -178,6 +178,9 @@ pub struct ChainStatus {
     /// The splitter's `shareBps()`: the referrer's part of `bind_fee`, in
     /// basis points.
     pub share_bps: Option<u16>,
+    /// The escrow's `sourceFeeRecipient()`: who receives every source fee.
+    /// Absent while unset.
+    pub source_fee_recipient: Option<Address>,
     /// Each platform this build knows, at `protocol_block`.
     pub platforms: Vec<PlatformStatus>,
 }
@@ -211,6 +214,11 @@ pub struct PlatformStatus {
     pub notary_fee: Option<U256>,
     /// The verifier's JWT root list, on the signed-token platforms.
     pub jwt_roots: Option<Address>,
+    /// The escrow's `sourceFee(platformId)` in wei, as a decimal string:
+    /// what a deposit whose source is on this platform pays on top of its
+    /// amount, `"0"` for none.
+    #[serde_as(as = "Option<DisplayFromStr>")]
+    pub source_fee: Option<U256>,
 }
 
 impl From<PlatformState> for PlatformStatus {
@@ -225,6 +233,7 @@ impl From<PlatformState> for PlatformStatus {
             notary_service: state.notary_service,
             notary_fee: state.notary_fee,
             jwt_roots: state.jwt_roots,
+            source_fee: state.source_fee,
         }
     }
 }
@@ -544,6 +553,14 @@ pub enum HistoryEvent {
         #[serde_as(as = "DisplayFromStr")]
         fee: U256,
     },
+    SourceFeeSet {
+        platform: B256,
+        #[serde_as(as = "DisplayFromStr")]
+        fee: U256,
+    },
+    SourceFeeRecipientSet {
+        recipient: Address,
+    },
 }
 
 /// The wire's copy of a journaled event: the same fields, so a client reads
@@ -712,6 +729,12 @@ impl From<NamesEvent> for HistoryEvent {
                 outcome,
             },
             NamesEvent::BindFeeSet { fee } => Self::BindFeeSet { fee },
+            NamesEvent::SourceFeeSet { platform, fee } => {
+                Self::SourceFeeSet { platform, fee }
+            }
+            NamesEvent::SourceFeeRecipientSet { recipient } => {
+                Self::SourceFeeRecipientSet { recipient }
+            }
         }
     }
 }

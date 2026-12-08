@@ -924,8 +924,8 @@ async fn days_come_thirty_to_a_page() {
 
 /// The referral splitter sends every paid share through the escrow: its
 /// deposits and forwards count as such, and it counts as no user and among
-/// no movement's wallets. A referral and a bind fee's setting count nowhere:
-/// the bind's own fee counts once, as `BindFeePaid`.
+/// no movement's wallets. A referral and a fee's setting count nowhere: the
+/// bind's own fee counts once, as `BindFeePaid`.
 #[tokio::test]
 async fn the_referral_splitter_is_no_user() {
     let suite = Suite::open(&SUITE, CHAIN).await;
@@ -964,6 +964,15 @@ async fn the_referral_splitter_is_no_user() {
         fee: U256::from(FEE),
     };
     suite.apply(IN_B + 1, price).await;
+    let source_fee = NamesEvent::SourceFeeSet {
+        platform: X.id(),
+        fee: U256::from(FEE),
+    };
+    suite.apply(IN_B + 2, source_fee).await;
+    let recipient = NamesEvent::SourceFeeRecipientSet {
+        recipient: Address::repeat_byte(0x5F),
+    };
+    suite.apply(IN_B + 3, recipient).await;
     let api = suite.api();
     let after = api.stats().await;
     let days: Vec<DayActivity> = api.days(Some(CHAIN)).await;

@@ -362,6 +362,7 @@ impl ChainStatus {
             operation_domain: protocol.operation_domain,
             node_keyed: protocol.node_keyed,
             share_bps: protocol.share_bps,
+            source_fee_recipient: protocol.source_fee_recipient,
             platforms: protocol
                 .platforms
                 .into_iter()

@@ -193,7 +193,9 @@ impl Window {
             NamesEvent::Escrow(EscrowEvent::Refunded { .. }) => {}
 
             NamesEvent::ProofVerifierConfigured { .. }
-            | NamesEvent::BindFeeSet { .. } => {}
+            | NamesEvent::BindFeeSet { .. }
+            | NamesEvent::SourceFeeSet { .. }
+            | NamesEvent::SourceFeeRecipientSet { .. } => {}
         }
 
         Ok(involvement)

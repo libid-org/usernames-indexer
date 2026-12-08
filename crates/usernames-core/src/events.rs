@@ -148,6 +148,11 @@ pub enum NamesEvent {
     /// The referral splitter set what a bind through it pays: exactly `fee`,
     /// with a referral or without.
     BindFeeSet { fee: U256 },
+    /// The escrow set what a deposit whose source is on `platform` pays on
+    /// top of its amount.
+    SourceFeeSet { platform: B256, fee: U256 },
+    /// The escrow set who receives every source fee.
+    SourceFeeRecipientSet { recipient: Address },
 }
 
 /// What became of a referrer's share, as the splitter logs it.
@@ -446,6 +451,10 @@ pub enum EventKind {
     Referred,
     /// [`NamesEvent::BindFeeSet`].
     BindFeeSet,
+    /// [`NamesEvent::SourceFeeSet`].
+    SourceFeeSet,
+    /// [`NamesEvent::SourceFeeRecipientSet`].
+    SourceFeeRecipientSet,
 }
 
 /// A stored kind this build does not know.
@@ -455,7 +464,7 @@ pub struct UnknownKind(String);
 
 impl EventKind {
     /// Every kind, so a stored name parses back by the same table.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 16] = [
         Self::IdentityBound,
         Self::HandleRevealed,
         Self::HandlePublished,
@@ -470,6 +479,8 @@ impl EventKind {
         Self::Refunded,
         Self::Referred,
         Self::BindFeeSet,
+        Self::SourceFeeSet,
+        Self::SourceFeeRecipientSet,
     ];
 
     /// The name the journal stores.
@@ -489,6 +500,8 @@ impl EventKind {
             Self::Refunded => "refunded",
             Self::Referred => "referred",
             Self::BindFeeSet => "bind_fee_set",
+            Self::SourceFeeSet => "source_fee_set",
+            Self::SourceFeeRecipientSet => "source_fee_recipient_set",
         }
     }
 }
@@ -525,6 +538,8 @@ impl NamesEvent {
             Self::Escrow(event) => event.kind(),
             Self::Referred { .. } => EventKind::Referred,
             Self::BindFeeSet { .. } => EventKind::BindFeeSet,
+            Self::SourceFeeSet { .. } => EventKind::SourceFeeSet,
+            Self::SourceFeeRecipientSet { .. } => EventKind::SourceFeeRecipientSet,
         }
     }
 
@@ -547,7 +562,9 @@ impl NamesEvent {
             | Self::ProofVerifierConfigured { .. }
             | Self::CeremonyBound { .. }
             | Self::BindFeePaid { .. }
-            | Self::BindFeeSet { .. } => None,
+            | Self::BindFeeSet { .. }
+            | Self::SourceFeeSet { .. }
+            | Self::SourceFeeRecipientSet { .. } => None,
         }
     }
 
@@ -566,7 +583,9 @@ impl NamesEvent {
             Self::BindFeePaid { receiver, .. } => vec![(*receiver, Role::FeeReceiver)],
             Self::HandleRevealed { .. }
             | Self::ProofVerifierConfigured { .. }
-            | Self::BindFeeSet { .. } => Vec::new(),
+            | Self::BindFeeSet { .. }
+            | Self::SourceFeeSet { .. }
+            | Self::SourceFeeRecipientSet { .. } => Vec::new(),
             Self::Escrow(event) => event.parties(),
         }
     }
@@ -848,7 +867,8 @@ impl NamesEvent {
     /// initialization — are unknown topics here. A `depositToHandle`'s
     /// `HandleRevealed` decodes as the registry's does. `Deposited` and
     /// `Forwarded` decode in both shapes, with a source (and a `Deposited`'s
-    /// fee) and as code before it logged them, which has none.
+    /// fee) and as code before it logged them, which has none. The source
+    /// fee settings decode as their own events.
     pub fn from_escrow(log: &Log) -> Result<Option<(Self, LogPosition)>, DecodeError> {
         let position = LogPosition::of(log)?;
         let Some(&topic0) = log.topic0() else {
@@ -856,6 +876,22 @@ impl NamesEvent {
         };
         if topic0 == HandleRevealed::SIGNATURE_HASH {
             return Ok(Some((NamesEvent::from_revealed(log)?, position)));
+        }
+        if topic0 == HandleEscrow::SourceFeeSet::SIGNATURE_HASH {
+            let d: HandleEscrow::SourceFeeSet = log.payload("SourceFeeSet")?;
+            let event = NamesEvent::SourceFeeSet {
+                platform: d.platform,
+                fee: d.fee,
+            };
+            return Ok(Some((event, position)));
+        }
+        if topic0 == HandleEscrow::SourceFeeRecipientSet::SIGNATURE_HASH {
+            let d: HandleEscrow::SourceFeeRecipientSet =
+                log.payload("SourceFeeRecipientSet")?;
+            let event = NamesEvent::SourceFeeRecipientSet {
+                recipient: d.recipient,
+            };
+            return Ok(Some((event, position)));
         }
 
         let event = if topic0 == HandleEscrow::Deposited::SIGNATURE_HASH {

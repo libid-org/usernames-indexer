@@ -106,11 +106,9 @@ const REGISTRY_UNREAD: &[Unread] = &[
     Unread::of::<IdentityRegistry::Upgraded>(),
 ];
 
-/// The escrow's proxy, ownership and source fee settings: a deposit logs
-/// the fee it paid.
+/// The escrow's proxy and ownership events.
 const ESCROW_UNREAD: &[Unread] = &[
     Unread::of::<HandleEscrow::Initialized>(),
-    Unread::of::<HandleEscrow::SourceFeeSet>(),
     Unread::of::<HandleEscrow::OwnershipTransferStarted>(),
     Unread::of::<HandleEscrow::OwnershipTransferred>(),
     Unread::of::<HandleEscrow::Upgraded>(),

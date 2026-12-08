@@ -245,6 +245,10 @@ impl Shape for AddressHistory {
                     HistoryEvent::Refunded { .. } => EventKind::Refunded,
                     HistoryEvent::Referred { .. } => EventKind::Referred,
                     HistoryEvent::BindFeeSet { .. } => EventKind::BindFeeSet,
+                    HistoryEvent::SourceFeeSet { .. } => EventKind::SourceFeeSet,
+                    HistoryEvent::SourceFeeRecipientSet { .. } => {
+                        EventKind::SourceFeeRecipientSet
+                    }
                 };
                 (
                     kind,

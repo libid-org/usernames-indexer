@@ -126,18 +126,22 @@ Every read spans every chain the store holds, and every result carries its
 or contracts is configured on the API: the indexers wrote it.
 
 **Protocol values.** Each chain in `/v1/status` carries what its contracts
-answer about binding there, all read at one block, `protocolBlock`: the
-registry's `operationDomain`, `nodeKeyed` and `proofVerifier`, the
-splitter's `bindFee` and `shareBps`, and per platform (`platform`,
-`platformId`) `acceptsBindings`, the `verifier` in the Proof Verifier's
-slot 1, `quote` (the registry's `quoteBind`: the Notary Fees a bind
-forwards), `proofLifetime` in seconds, and the `notaryService` and its
-`notaryFee`, or the `jwtRoots` list of a signed-token platform. A value
-whose view reverted, or whose contract is unset, is absent. The indexer
-reads them through Multicall3 once a catch-up reaches its target, after it
-starts and after a window that logged a change to one (a fee, a share, a
-verifier slot, trust or JWT roots, a Notary Service's fee or keys, the
-Proof Verifier, an upgrade). A failed read is tried again on the next
+answer about binding and paying there, all read at one block,
+`protocolBlock`: the registry's `operationDomain`, `nodeKeyed` and
+`proofVerifier`, the splitter's `bindFee` and `shareBps`, the escrow's
+`sourceFeeRecipient`, and per platform (`platform`, `platformId`)
+`acceptsBindings`, the `verifier` in the Proof Verifier's slot 1, `quote`
+(the registry's `quoteBind`: the Notary Fees a bind forwards),
+`proofLifetime` in seconds, the `notaryService` and its `notaryFee`, or the
+`jwtRoots` list of a signed-token platform, and `sourceFee`, what a deposit
+whose source is on the platform pays the escrow on top of its amount (`"0"`
+while unset). A value whose view reverted, or whose contract is unset, is
+absent. The indexer reads them through Multicall3 once a catch-up reaches
+its target, after it starts and after a window that logged a change to one
+(a fee, a share, a verifier slot, trust or JWT roots, a Notary Service's fee
+or keys, the Proof Verifier, a source fee or its recipient, an upgrade). The
+escrow's `source_fee_set` and `source_fee_recipient_set` events are in the
+chain's history too. A failed read is tried again on the next
 catch-up; after a change it withdraws the values, so `protocolBlock` and
 every value answer null until a read succeeds.
 
@@ -350,6 +354,7 @@ nobody used:
       "operationDomain": null,
       "nodeKeyed": null,
       "shareBps": null,
+      "sourceFeeRecipient": null,
       "platforms": []
     }
   ]

@@ -158,6 +158,14 @@ fn every_event_reads_back_from_its_columns() {
             Some(alice),
         ),
         (NamesEvent::BindFeeSet { fee: U256::MAX }, None),
+        (
+            NamesEvent::SourceFeeSet {
+                platform: x.id(),
+                fee: big,
+            },
+            None,
+        ),
+        (NamesEvent::SourceFeeRecipientSet { recipient: b }, None),
     ];
     for (event, handle_node) in events {
         let row = EventColumns::of(&event, handle_node).unwrap();

@@ -1,13 +1,15 @@
 //! Deposit sources against a real chain: the escrow's proxy runs the code
 //! before `Deposited` and `Forwarded` logged a source, then the code after,
-//! with a source fee set, and the indexer's own loop indexes both shapes into
-//! Postgres, where the API answers.
+//! with a recipient and an X source fee set, and the indexer's own loop
+//! indexes both shapes and the fee settings into Postgres, where the API
+//! answers.
 //!
 //! Runs against the Postgres at `DATABASE_URL` and `anvil` on PATH, and
 //! fails without either.
 
 use alloy::{
     primitives::{
+        Address,
         Bytes,
         B256,
         U256,
@@ -66,9 +68,12 @@ fn paid(event: &HistoryEvent) -> (&'static str, U256, Option<Source>, U256) {
     }
 }
 
-/// What a deposit with a source pays on top of its amount once the owner
-/// sets it.
+/// What a deposit with an X source pays on top of its amount once the
+/// owner sets it.
 const SOURCE_FEE: u64 = 7;
+
+/// Who receives every source fee.
+const RECIPIENT: Address = Address::repeat_byte(0x5F);
 
 #[tokio::test]
 async fn indexes_deposits_logged_before_and_after_the_source() {
@@ -160,11 +165,18 @@ async fn indexes_deposits_logged_before_and_after_the_source() {
         .call()
         .await
         .expect("the escrow's owner");
-    let set_fee = libid
-        .escrow
-        .setSourceFee(U256::from(SOURCE_FEE), owner)
-        .into_transaction_request();
-    provider.mined(set_fee.from(owner)).await;
+    for request in [
+        libid
+            .escrow
+            .setSourceFeeRecipient(RECIPIENT)
+            .into_transaction_request(),
+        libid
+            .escrow
+            .setSourceFee(x.id(), U256::from(SOURCE_FEE))
+            .into_transaction_request(),
+    ] {
+        provider.mined(request.from(owner)).await;
+    }
     let sourced_held = deposit_with_source(held, 3).await;
     let sourced_forwarded = deposit_with_source(owned, 4).await;
     let plain_held = deposit(held, 5).await;
@@ -210,6 +222,29 @@ async fn indexes_deposits_logged_before_and_after_the_source() {
     // The fee a deposit paid for its source is a decimal string.
     assert_eq!(sourced["sourceFee"], json!(SOURCE_FEE.to_string()));
     assert_eq!(wire(legacy_held).await["sourceFee"], json!("0"));
+
+    // /v1/status serves the recipient and each platform's fee, "0" unset.
+    let (status, body) = pool.served("/v1/status").await;
+    assert!(status.is_success(), "{status}");
+    let body: Value = serde_json::from_slice(&body).expect("JSON");
+    let indexed = body["chains"]
+        .as_array()
+        .expect("chains")
+        .iter()
+        .find(|entry| entry["chainId"] == json!(CHAIN))
+        .expect("the indexed chain");
+    assert_eq!(indexed["sourceFeeRecipient"], json!(RECIPIENT));
+    let fee_of = |platform: KnownPlatform| {
+        indexed["platforms"]
+            .as_array()
+            .expect("platforms")
+            .iter()
+            .find(|entry| entry["platformId"] == json!(platform.id()))
+            .expect("the platform")["sourceFee"]
+            .clone()
+    };
+    assert_eq!(fee_of(x), json!(SOURCE_FEE.to_string()));
+    assert_eq!(fee_of(KnownPlatform::GitHub), json!("0"));
 
     // The handle's history lists the same sources, newest first.
     let history: HandleHistory = pool

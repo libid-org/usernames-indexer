@@ -396,7 +396,7 @@ async fn an_unknown_escrow_topic_stops_the_index_before_it() {
     let error = stopped.window_error.expect("the failed window's error");
     assert!(
         error.contains(&format!(
-            "unknown event topic {topic} from the escrow {escrow} at block Some({logged})"
+            "unknown event topic {topic} from the escrow {escrow} at block {logged}:"
         )),
         "{error}"
     );

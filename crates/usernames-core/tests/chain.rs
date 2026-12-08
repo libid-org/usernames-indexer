@@ -291,6 +291,7 @@ async fn a_window_past_ten_contracts_reads_through_filters_of_ten() {
                 notary_service: Some(Address::repeat_byte(byte + 0x04)),
                 notary_fee: None,
                 jwt_roots: Some(Address::repeat_byte(0x20 * byte - 0x17)),
+                source_fee: None,
             })
             .collect(),
         ..Protocol::default()

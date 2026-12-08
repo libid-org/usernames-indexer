@@ -392,6 +392,39 @@ fn a_fee_set_decodes_as_the_bind_fee() {
 }
 
 #[test]
+fn the_escrow_s_source_fee_settings_decode_as_their_own_events() {
+    let platform = KnownPlatform::X.id();
+    let recipient = Address::repeat_byte(0x5F);
+    for (data, expected, kind) in [
+        (
+            HandleEscrow::SourceFeeSet {
+                platform,
+                fee: U256::from(7u64),
+            }
+            .encode_log_data(),
+            NamesEvent::SourceFeeSet {
+                platform,
+                fee: U256::from(7u64),
+            },
+            EventKind::SourceFeeSet,
+        ),
+        (
+            HandleEscrow::SourceFeeRecipientSet { recipient }.encode_log_data(),
+            NamesEvent::SourceFeeRecipientSet { recipient },
+            EventKind::SourceFeeRecipientSet,
+        ),
+    ] {
+        let (event, _) = NamesEvent::from_escrow(&mined(data))
+            .unwrap()
+            .expect("a known topic");
+        assert_eq!(event, expected);
+        assert_eq!(event.kind(), kind);
+        assert!(event.parties().is_empty());
+        assert_eq!(event.handle_node(), None);
+    }
+}
+
+#[test]
 fn a_referral_decodes_with_its_outcome_and_binder() {
     let (event, _) = NamesEvent::from_splitter(&referred(1))
         .unwrap()
