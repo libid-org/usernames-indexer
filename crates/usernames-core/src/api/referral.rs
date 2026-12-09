@@ -32,6 +32,7 @@ impl Referrer {
     fn of(code: Code, handle_node: B256, rows: Vec<ReferrerRow>) -> Option<Self> {
         let platform_id = rows.first()?.platform_id;
         let primary_handle = rows.iter().find_map(|row| row.published_handle.clone());
+        let handle = rows.first()?.handle.clone();
         let chains = rows
             .iter()
             .filter(|row| row.owner.is_some())
@@ -43,6 +44,7 @@ impl Referrer {
             platform_id,
             handle_node,
             primary_handle,
+            handle,
             chains,
         })
     }

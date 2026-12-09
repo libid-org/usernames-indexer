@@ -163,6 +163,8 @@ pub const STATS_REFOLDS: &str = include_str!("../../sql/stats_refolds.sql");
 /// The bound handle nodes; the caller bounds them by a referral code's prefix
 /// and takes two.
 pub const REFERRAL_CODE_OWNER: &str = include_str!("../../sql/referral_code_owner.sql");
+/// A referrer's node on every chain that bound it; the caller appends the
+/// node's [`HANDLE_TEXT`], binds the node and orders by chain.
 pub const REFERRAL_CODE_REFERRER: &str =
     include_str!("../../sql/referral_code_referrer.sql");
 /// An address's unclaimed totals per chain and named token.
