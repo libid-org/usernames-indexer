@@ -111,6 +111,7 @@ pub use self::{
     },
     referral::{
         CodeOwner,
+        ReferrerNode,
         ReferrerRow,
     },
     referrals::{

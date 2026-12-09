@@ -417,6 +417,10 @@ pub struct Referrer {
     /// The handle's text, where a holder published it as its name; `None`
     /// keeps the handle hidden.
     pub primary_handle: Option<String>,
+    /// The handle's text, once any chain disclosed it: a reveal, a publish or
+    /// a payment to the handle by text through the escrow; `None` while no
+    /// chain has.
+    pub handle: Option<String>,
     /// The chains the handle is bound on now; empty once retired everywhere,
     /// when the code still names it.
     pub chains: Vec<i64>,
