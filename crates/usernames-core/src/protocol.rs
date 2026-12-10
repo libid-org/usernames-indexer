@@ -3,8 +3,8 @@
 //! escrow's source fee recipient, and per platform its verifier, its price,
 //! its proof lifetime, the Notary Service it pays and its source fee. Each
 //! value is read from the contract that owns it, all at one block, and read
-//! again whenever a watched contract logs an event that can change one. The index copies no formula: a price is the contract's own
-//! answer.
+//! again whenever a watched contract logs an event that can change one. The
+//! index copies no formula: a price is the contract's own answer.
 
 use std::marker::PhantomData;
 
