@@ -521,21 +521,27 @@ async fn a_catch_up_reads_the_protocol_values_once_at_its_target() {
 }
 
 /// The indexer reads a window in one `eth_getLogs` per `max_log_addresses`
-/// watched contracts: at one, a catch-up in a single window, before any
-/// protocol values are known, asks once per contract.
+/// watched contracts: at two, a catch-up in a single window, before any
+/// protocol values are known, asks once per two contracts. A limit of one
+/// or of ten, wherever it comes from, asks a different number of times.
 #[tokio::test]
 async fn a_window_asks_once_per_max_log_addresses_contracts() {
     let chain = Chain::start(43133).await;
     let head = chain.head().await;
+    let limit = NonZeroUsize::new(2).expect("two");
     let running = chain.run(IndexerConfig {
         max_block_range: head + 1,
+        max_log_addresses: limit,
         ..chain.config(0)
     });
     chain.wait_for_index(head).await;
 
     let watched = chain.libid.contracts().watched().len();
-    assert!(watched > 1, "one contract makes no split");
-    assert_eq!(chain.relay.count("eth_getLogs"), watched);
+    assert!(watched > limit.get(), "the watched set fits one filter");
+    assert_eq!(
+        chain.relay.count("eth_getLogs"),
+        watched.div_ceil(limit.get())
+    );
     chain.stop(running).await;
 }
 
