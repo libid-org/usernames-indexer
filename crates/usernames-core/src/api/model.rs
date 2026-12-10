@@ -28,6 +28,7 @@ use serde_with::{
     SerializeDisplay,
 };
 
+use super::prices::Price;
 pub use crate::events::{
     Delivery,
     Outcome,
@@ -1438,6 +1439,37 @@ pub struct TokenValue {
     pub value: Option<String>,
     /// The amount in USD, truncated to the cent.
     pub usd: Option<Usd>,
+}
+
+/// `GET /v1/prices`: the coin prices the served `/v1/stats` answer values
+/// its amounts at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PriceList {
+    /// One entry per priced coin, by `chainId`, then `token`; a coin
+    /// without a confident price under a day old is absent.
+    pub prices: Vec<TokenPrice>,
+}
+
+/// One coin's price.
+#[serde_as]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenPrice {
+    /// The chain.
+    pub chain_id: i64,
+    /// The token; EIP-7528 `0xEeee…EEeE` is the chain's own coin.
+    pub token: Address,
+    /// The token's symbol, as its creator wrote it: text to show, never
+    /// markup. Absent when not plain.
+    pub symbol: Option<String>,
+    /// The token's decimals.
+    pub decimals: u8,
+    /// USD per whole token, as a decimal string at up to 18 places.
+    #[serde_as(as = "DisplayFromStr")]
+    pub price_usd: Price,
+    /// Unix seconds the price was taken at.
+    pub priced_at: i64,
 }
 
 /// The movements of every token `/v1/stats` does not name, together: a

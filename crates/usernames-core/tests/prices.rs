@@ -36,6 +36,31 @@ fn a_price_parses_exactly_in_either_notation() {
     }
 }
 
+/// A price displays as USD per whole token: no exponent, no trailing zeros,
+/// every one of its 18 places kept, and parses back to itself.
+#[test]
+fn a_price_displays_in_plain_decimals() {
+    for (text, shown) in [
+        ("3412.53", "3412.53"),
+        ("1.2e-5", "0.000012"),
+        ("4.732E-06", "0.000004732"),
+        ("2000.50", "2000.5"),
+        ("1", "1"),
+        ("0", "0"),
+        ("1e-18", "0.000000000000000001"),
+        ("1e-19", "0"),
+        ("12345678901234567890.5", "12345678901234567890.5"),
+    ] {
+        let price: Price = text.parse().expect("a price");
+        assert_eq!(price.to_string(), shown, "{text}");
+        assert_eq!(
+            shown.parse::<Price>().expect("its display"),
+            price,
+            "{text}"
+        );
+    }
+}
+
 #[test]
 fn a_price_source_parses_back_from_its_display() {
     let source: PriceSource = "defillama".parse().expect("a source");

@@ -215,6 +215,7 @@ impl AppState {
             .route("/v1/escrow/totals/{address}", get(totals::totals))
             .route("/v1/tx/{chain}/{hash}", get(tx::escrow))
             .route("/v1/stats", get(stats::stats))
+            .route("/v1/prices", get(stats::prices))
             .route("/v1/stats/days", get(stats::days))
             .route("/v1/referral/code/{code}", get(referral::code))
             .route("/v1/referral/node/{node}/code", get(referral::node_code))

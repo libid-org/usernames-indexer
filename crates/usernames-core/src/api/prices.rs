@@ -39,6 +39,8 @@ use tokio::task::JoinSet;
 use url::Url;
 
 use super::model::{
+    PriceList,
+    TokenPrice,
     TokenValue,
     Usd,
 };
@@ -81,6 +83,9 @@ const MAX_DECIMALS: u32 = 77;
 /// [`CANDIDATES_PER_CHAIN`](crate::db::CANDIDATES_PER_CHAIN) new ones, a computation asks at most 141 coins
 /// per chain.
 pub const KEPT_PER_CHAIN: usize = 100;
+
+/// The places of a [`Price`]: it counts units of 10^-18 USD.
+const PRICE_DECIMALS: u8 = 18;
 
 /// The longest symbol served; a token's creator writes it.
 const MAX_SYMBOL: usize = 32;
@@ -329,7 +334,7 @@ impl FromStr for Price {
         }
         let fraction_len = i32::try_from(fraction.len()).map_err(|_| refused())?;
         let shift = exponent
-            .checked_add(18)
+            .checked_add(i32::from(PRICE_DECIMALS))
             .and_then(|shift| shift.checked_sub(fraction_len))
             .ok_or_else(refused)?;
         let digits = U512::from_str_radix(&digits, 10).map_err(|_| refused())?;
@@ -339,6 +344,40 @@ impl FromStr for Price {
             ten_to(shift.unsigned_abs()).map(|divisor| digits / divisor)
         };
         scaled.map(Self).ok_or_else(refused)
+    }
+}
+
+impl fmt::Display for Price {
+    /// USD per whole token, at up to 18 places: `3412.53`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        Decimal {
+            units: self.0,
+            decimals: PRICE_DECIMALS,
+        }
+        .fmt(f)
+    }
+}
+
+/// `units` after `decimals` places, trailing zeros dropped: `1500000` at 6
+/// decimals is `1.5`.
+struct Decimal {
+    units: U512,
+    decimals: u8,
+}
+
+impl fmt::Display for Decimal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let digits = self.units.to_string();
+        let decimals = usize::from(self.decimals);
+        if decimals == 0 {
+            return f.write_str(&digits);
+        }
+        let padded = format!("{digits:0>width$}", width = decimals + 1);
+        let (whole, fraction) = padded.split_at(padded.len() - decimals);
+        match fraction.trim_end_matches('0') {
+            "" => f.write_str(whole),
+            fraction => write!(f, "{whole}.{fraction}"),
+        }
     }
 }
 
@@ -365,17 +404,11 @@ impl Quote {
     /// `amount` token units after the decimals, as a decimal string:
     /// `1500000` at 6 decimals is `1.5`.
     pub(crate) fn value(&self, amount: U512) -> String {
-        let digits = amount.to_string();
-        let decimals = usize::from(self.decimals);
-        if decimals == 0 {
-            return digits;
+        Decimal {
+            units: amount,
+            decimals: self.decimals,
         }
-        let padded = format!("{digits:0>width$}", width = decimals + 1);
-        let (whole, fraction) = padded.split_at(padded.len() - decimals);
-        match fraction.trim_end_matches('0') {
-            "" => whole.to_string(),
-            fraction => format!("{whole}.{fraction}"),
-        }
+        .to_string()
     }
 
     /// `amount` token units in USD, truncated to the cent; `None` when the
@@ -781,5 +814,25 @@ impl TokenValue {
     /// when the arithmetic overflows.
     pub(crate) fn of(amount: U512, quote: Option<&Quote>) -> Self {
         quote.map_or_else(Self::default, |quote| quote.token_value(amount))
+    }
+}
+
+impl From<&Quotes> for PriceList {
+    /// One entry per quote, by chain, then token.
+    fn from(quotes: &Quotes) -> Self {
+        let mut prices: Vec<TokenPrice> = quotes
+            .0
+            .iter()
+            .map(|(coin, quote)| TokenPrice {
+                chain_id: coin.chain_id,
+                token: coin.address,
+                symbol: quote.symbol.clone(),
+                decimals: quote.decimals,
+                price_usd: quote.price,
+                priced_at: quote.at,
+            })
+            .collect();
+        prices.sort_by_key(|price| (price.chain_id, price.token));
+        Self { prices }
     }
 }
