@@ -1,12 +1,15 @@
-//! `GET /v1/stats` and `GET /v1/stats/days` as the stats suites read them:
+//! `GET /v1/stats`, `GET /v1/stats/days` and `GET /v1/prices` as the stats
+//! suites read them:
 //! from a router of their own, whose cache lives as long as it does, one
 //! chain's entry at a time.
 
 use std::future::Future;
 
+use crate::Reply;
 use axum::{
     body::Body,
     http::{
+        header::CACHE_CONTROL,
         Request,
         StatusCode,
     },
@@ -38,6 +41,11 @@ pub trait StatsRoute {
     /// The status and code of one GET refused.
     fn refusal(&self, path: &str)
         -> impl Future<Output = (StatusCode, ErrorCode)> + Send;
+    /// One GET, and the `Cache-Control` it was answered with.
+    fn cached<T: DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> impl Future<Output = (Reply<T>, Option<String>)> + Send;
 }
 
 impl StatsRoute for Router {
@@ -81,6 +89,30 @@ impl StatsRoute for Router {
         let refused: ErrorBody =
             serde_json::from_slice(&body.to_bytes()).expect("the refusal's shape");
         (status, refused.error.code)
+    }
+
+    async fn cached<T: DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> (Reply<T>, Option<String>) {
+        let request = Request::get(path).body(Body::empty()).expect("a request");
+        let response = self.clone().oneshot(request).await.expect("request");
+        let status = response.status();
+        let cache_control = response
+            .headers()
+            .get(CACHE_CONTROL)
+            .map(|value| value.to_str().expect("an ASCII header").to_string());
+        let body = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        let body = match status.is_success() {
+            true => Ok(serde_json::from_slice(&body).expect("the answer's shape")),
+            false => Err(serde_json::from_slice(&body).expect("the refusal's shape")),
+        };
+        (Reply { status, body }, cache_control)
     }
 }
 

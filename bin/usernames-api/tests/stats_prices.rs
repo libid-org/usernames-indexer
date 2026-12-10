@@ -6,7 +6,8 @@
 //! leaves out is not priced, a token priced once keeps its place among
 //! the coins asked, fee income is valued at the chain coin's price, and
 //! escrow amounts are valued at the prices served, or answer unpriced when
-//! the computation fails.
+//! the computation fails. `GET /v1/prices` lists the prices served, and
+//! refuses uncached while the computation fails.
 //!
 //! Runs against the Postgres at `DATABASE_URL`, and fails without it.
 //! The suite's chain is its own, listed by the source as
@@ -63,10 +64,12 @@ use usernames_core::{
             FeeSum,
             HandleAmounts,
             OtherTokens,
+            PriceList,
             Stats,
             StatsDays,
             TokenFlow,
             TokenFlows,
+            TokenPrice,
             TokenTotals,
             TokenValue,
             Totals,
@@ -76,6 +79,7 @@ use usernames_core::{
         PriceSource,
         Prices,
         KEPT_PER_CHAIN,
+        STATS_DEADLINE,
         STATS_TTL,
     },
     db::{
@@ -1305,6 +1309,116 @@ async fn a_confidence_dip_keeps_a_token_asked() {
     mock.price(USDC, Coin::priced(1.0, 6, "USDC"));
     assert!(usdc_named(api().stats().await));
     assert!(mock.asked().contains(&coin_id(USDC)));
+    suite.store().forget().await;
+    suite.done();
+}
+
+/// `GET /v1/prices` lists each coin the served totals are valued at, by
+/// token, at its USD price per whole token; a token without a confident
+/// price is absent. Clients may keep the answer for the stats' time to live.
+#[tokio::test]
+async fn prices_list_the_coins_the_totals_are_valued_at() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let mock = MockSource::start().await;
+    let priced_at = now() - 60;
+    let at = |coin: Coin| Coin {
+        timestamp: priced_at,
+        ..coin
+    };
+    mock.price(NATIVE, at(Coin::priced(2000.5, 18, "ETH")));
+    mock.price(USDC, at(Coin::priced(0.9998, 6, "USDC")));
+    mock.price(DAI, at(Coin::priced(1.2e-5, 18, "DAI")));
+    mock.price(
+        SPAM,
+        Coin {
+            confidence: 0.5,
+            ..Coin::priced(3.0, 18, "SPAM")
+        },
+    );
+    let deposits = vec![
+        NamesEvent::deposited(NATIVE, SENDER, ether(15)),
+        NamesEvent::deposited(USDC, PAYER, U256::from(1_234_567u64)),
+        NamesEvent::deposited(DAI, PAYER, ether(10)),
+        NamesEvent::deposited(SPAM, SENDER, U256::from(5u64)),
+    ];
+    suite.apply_tx(10, deposits).await;
+
+    let (reply, cache_control) = AppState::new(Store::new(suite.pool.clone()))
+        .pricing(mock.source())
+        .router()
+        .cached::<PriceList>("/v1/prices")
+        .await;
+    let price = |token, symbol: &str, decimals, usd: &str| TokenPrice {
+        chain_id: CHAIN,
+        token,
+        symbol: Some(symbol.to_string()),
+        decimals,
+        price_usd: usd.parse().expect("a price"),
+        priced_at,
+    };
+    assert_eq!(
+        reply.answer(),
+        PriceList {
+            prices: vec![
+                price(USDC, "USDC", 6, "0.9998"),
+                price(DAI, "DAI", 18, "0.000012"),
+                price(NATIVE, "ETH", 18, "2000.5"),
+            ],
+        }
+    );
+    assert_eq!(cache_control.as_deref(), Some("public, max-age=300"));
+    suite.store().forget().await;
+    suite.done();
+}
+
+/// Without a price source the list is empty, and clients keep it for the
+/// time to live the API runs with.
+#[tokio::test]
+async fn prices_are_kept_for_the_stats_time_to_live() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let (reply, cache_control) = AppState::new(Store::new(suite.pool.clone()))
+        .stats_timing(Duration::from_secs(90), STATS_DEADLINE)
+        .router()
+        .cached::<PriceList>("/v1/prices")
+        .await;
+    assert_eq!(reply.answer(), PriceList { prices: vec![] });
+    assert_eq!(cache_control.as_deref(), Some("public, max-age=90"));
+    suite.done();
+}
+
+/// While the stats computation fails, `GET /v1/prices` refuses in the error
+/// envelope, never with an empty list, and no client keeps the refusal.
+#[tokio::test]
+async fn a_failed_computation_refuses_prices_uncached() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let mock = MockSource::start().await;
+    mock.price(NATIVE, Coin::priced(2000.5, 18, "ETH"));
+    suite
+        .apply(10, NamesEvent::deposited(NATIVE, SENDER, ether(15)))
+        .await;
+    let mut lock = suite.pool.begin().await.expect("a transaction");
+    sqlx::query("LOCK TABLE names.stats_totals IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .expect("the stats rollups locked");
+    let api = AppState::new(Store::new(suite.pool.clone()))
+        .pricing(mock.source())
+        .stats_timing(STATS_TTL, Duration::from_secs(1))
+        .router();
+
+    let (failed, failed_cache) = api.cached::<PriceList>("/v1/prices").await;
+    let (backing_off, backing_off_cache) = api.cached::<PriceList>("/v1/prices").await;
+    lock.rollback().await.expect("the lock released");
+    assert_eq!(
+        failed.refusal(),
+        (StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::Internal)
+    );
+    assert_eq!(
+        backing_off.refusal(),
+        (StatusCode::SERVICE_UNAVAILABLE, ErrorCode::StatsBackingOff)
+    );
+    assert_eq!(failed_cache.as_deref(), Some("no-store"));
+    assert_eq!(backing_off_cache.as_deref(), Some("no-store"));
     suite.store().forget().await;
     suite.done();
 }
