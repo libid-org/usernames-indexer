@@ -247,9 +247,10 @@ impl Contracts {
     /// The logs of the watched contracts, and of the ones `protocol` names,
     /// over the window `blocks`, each of the watched contracts' with its
     /// block's time, in no set order. One `eth_getLogs` per
-    /// `max_log_addresses` contracts reads the same window; the caller sizes
-    /// windows with its `max_block_range`. A failed read fails the window so the cursor stays
-    /// put and the same blocks are retried next cycle.
+    /// `max_log_addresses` contracts reads the same window; the caller
+    /// sizes windows with its `max_block_range`. A failed read fails the
+    /// window so the cursor stays put and the same blocks are retried next
+    /// cycle.
     ///
     /// `blockTimestamp` is not part of `eth_getLogs`'s standard answer, and
     /// an endpoint that omits it is asked for the block's header instead:
