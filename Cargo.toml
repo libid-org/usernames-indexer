@@ -22,27 +22,27 @@ clap = { version = "4", features = ["derive", "env"] }
 dotenvy = "0.15"
 futures-util = "0.3"
 hex = "0.4"
-hmac = "0.12"
+hmac = "0.13"
 http-body-util = "0.1"
 humantime = "2"
-libid-contracts = "0.23"
-libid-identity = { version = "0.23", features = ["node"] }
-libid-profiles = "0.23"
-libid-signer = "0.7"
+libid-contracts = "0.24"
+libid-identity = { version = "0.24", features = ["node"] }
+libid-profiles = "0.24"
+libid-signer = "0.9"
 # Tells apart the failures in alloy's HTTP transport errors, which carry
 # the reqwest error underneath, and asks the price source for /v1/stats.
 reqwest = { version = "0.13", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_with = "3"
-sha2 = "0.10"
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "chrono", "json", "macros", "migrate"] }
+sha2 = "0.11"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "chrono", "json", "macros", "migrate"] }
 subtle = "2"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync"] }
 tokio-util = "0.7"
 tower = "0.5"
-tower-http = { version = "0.6", features = ["cors"] }
+tower-http = { version = "0.7", features = ["cors"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
