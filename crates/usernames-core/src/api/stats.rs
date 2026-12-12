@@ -191,6 +191,7 @@ impl AppState {
         let AppState {
             store,
             prices,
+            listed_tokens,
             fee_receivers,
             stats,
             max_lag_blocks: _,
@@ -208,7 +209,9 @@ impl AppState {
                 let (snapshot, quotes) = store
                     .stats(&listing, deadline, |candidates| async move {
                         match prices.as_deref() {
-                            Some(source) => source.quotes(&candidates).await,
+                            Some(source) => {
+                                source.quotes(&candidates, &listed_tokens).await
+                            }
                             None => Quotes::default(),
                         }
                     })

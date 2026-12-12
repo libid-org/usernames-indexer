@@ -94,12 +94,14 @@ use crate::{
 
 /// What every handler needs: the store. Which chains it holds, and which
 /// contract each was indexed from, is read from what the indexers wrote.
-/// Beside it, the source `/v1/stats` prices tokens from, the fee receivers
-/// it names and its latest answer, shared by every clone.
+/// Beside it, the source `/v1/stats` prices tokens from, the tokens the
+/// deployment lists, the fee receivers it names and its latest answer,
+/// shared by every clone.
 #[derive(Clone)]
 pub struct AppState {
     store: Store,
     prices: Option<Arc<Prices>>,
+    listed_tokens: Arc<[ListedAddress]>,
     fee_receivers: Arc<[ListedAddress]>,
     stats: StatsCache,
     max_lag_blocks: u64,
@@ -113,6 +115,7 @@ impl AppState {
         Self {
             store,
             prices: None,
+            listed_tokens: Arc::new([]),
             fee_receivers: Arc::new([]),
             stats: StatsCache::default(),
             max_lag_blocks: DEFAULT_MAX_LAG_BLOCKS,
@@ -124,6 +127,16 @@ impl AppState {
     pub fn pricing(self, prices: Arc<Prices>) -> Self {
         Self {
             prices: Some(prices),
+            ..self
+        }
+    }
+
+    /// The same state, with `tokens` asked a price for whether the escrow
+    /// moved them or not, each kept beside the [`KEPT_PER_CHAIN`] most moved,
+    /// so `/v1/prices` serves each one the source prices with confidence.
+    pub fn listed_tokens(self, tokens: Vec<ListedAddress>) -> Self {
+        Self {
+            listed_tokens: tokens.into(),
             ..self
         }
     }

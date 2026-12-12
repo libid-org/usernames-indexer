@@ -81,7 +81,8 @@ const MAX_DECIMALS: u32 = 77;
 /// confident prices. A deposit of dust cannot buy a place, and a token that
 /// lost its price cannot hold one against a token that has one. With
 /// [`CANDIDATES_PER_CHAIN`](crate::db::CANDIDATES_PER_CHAIN) new ones, a computation asks at most 141 coins
-/// per chain.
+/// per chain, and the deployment's listed tokens beside them, which take
+/// none of these places.
 pub const KEPT_PER_CHAIN: usize = 100;
 
 /// The places of a [`Price`]: it counts units of 10^-18 USD.
@@ -572,18 +573,30 @@ impl Book {
         }
     }
 
-    /// Keep each chain's own coin and, per chain, the [`KEPT_PER_CHAIN`]
-    /// known `candidates` ranked by whether they value now, then by the USD
-    /// they moved at their last confident quote, ties by token; forget the
-    /// rest. A coin that lost its price never outranks one that has one.
-    pub fn keep<'a>(&mut self, candidates: impl IntoIterator<Item = &'a Candidate>) {
+    /// Keep each chain's own coin, each known `listed` coin, moved or not,
+    /// and, per chain, the [`KEPT_PER_CHAIN`] other known `candidates`
+    /// ranked by whether they value now, then by the USD they moved at their
+    /// last confident quote, ties by token; forget the rest. A coin that lost
+    /// its price never outranks one that has one, and a listed coin takes
+    /// none of those places.
+    pub fn keep<'a>(
+        &mut self,
+        candidates: impl IntoIterator<Item = &'a Candidate>,
+        listed: &[ListedAddress],
+    ) {
         let oldest = Self::oldest();
         let mut chains: HashMap<i64, Vec<(bool, U512, ListedAddress)>> = HashMap::new();
-        let mut kept = HashMap::new();
+        let mut kept: HashMap<ListedAddress, Known> = listed
+            .iter()
+            .filter_map(|coin| Some((*coin, self.0.get(coin)?.clone())))
+            .collect();
         for candidate in candidates {
             let Some(known) = self.0.get(&candidate.coin) else {
                 continue;
             };
+            if kept.contains_key(&candidate.coin) {
+                continue;
+            }
             if candidate.coin.address == NATIVE_COIN {
                 kept.insert(candidate.coin, known.clone());
                 continue;
@@ -691,23 +704,25 @@ impl Prices {
         names
     }
 
-    /// Prices for `candidates`, asked now on the chains the source lists.
-    /// A coin the source prices with confidence takes the new quote, and
-    /// one it answers otherwise is not valued until it is again; a request
-    /// that fails keeps the quotes of its coins. A quote older than a day
-    /// values nothing. Each listed chain keeps the [`KEPT_PER_CHAIN`] priced
-    /// coins that moved the most USD; the rest, and every coin of a chain
-    /// the list no longer names, are forgotten and not valued.
-    pub(crate) async fn quotes(&self, candidates: &[Candidate]) -> Quotes {
+    /// Prices for `candidates` and the deployment's `listed` coins, asked
+    /// now on the chains the source lists. A coin the source prices with
+    /// confidence takes the new quote, and one it answers otherwise is not
+    /// valued until it is again; a request that fails keeps the quotes of
+    /// its coins. A quote older than a day values nothing. Each listed chain
+    /// keeps its priced `listed` coins and the [`KEPT_PER_CHAIN`] other
+    /// priced coins that moved the most USD; the rest, and every coin of a
+    /// chain the list no longer names, are forgotten and not valued.
+    pub(crate) async fn quotes(
+        &self,
+        candidates: &[Candidate],
+        listed: &[ListedAddress],
+    ) -> Quotes {
         let chains = self.chains().await;
         let ids: HashMap<String, ListedAddress> = candidates
             .iter()
-            .filter_map(|candidate| {
-                Some((
-                    self.source.coin_id(&chains, &candidate.coin)?,
-                    candidate.coin,
-                ))
-            })
+            .map(|candidate| &candidate.coin)
+            .chain(listed)
+            .filter_map(|coin| Some((self.source.coin_id(&chains, coin)?, *coin)))
             .collect();
         let mut asked: Vec<&String> = ids.keys().collect();
         asked.sort();
@@ -735,10 +750,16 @@ impl Prices {
                 book.learn(*coin, quote);
             }
         }
+        let listed: Vec<ListedAddress> = listed
+            .iter()
+            .filter(|coin| chains.name(coin.chain_id).is_some())
+            .copied()
+            .collect();
         book.keep(
             candidates
                 .iter()
                 .filter(|candidate| chains.name(candidate.coin.chain_id).is_some()),
+            &listed,
         );
         let quotes = book.quotes();
         drop(book);
