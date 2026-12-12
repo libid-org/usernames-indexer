@@ -83,6 +83,7 @@ use usernames_core::{
         STATS_TTL,
     },
     db::{
+        ListedAddress,
         Store,
         CANDIDATES_PER_CHAIN,
     },
@@ -116,6 +117,8 @@ const USDC: Address = Address::repeat_byte(0x05);
 /// Priced, and sorted between `USDC` and `SPAM`.
 const DAI: Address = Address::repeat_byte(0x07);
 const SPAM: Address = Address::repeat_byte(0x0B);
+/// Listed by the deployment, and never moved through the escrow.
+const USDT: Address = Address::repeat_byte(0x0D);
 
 const SENDER: Address = Address::repeat_byte(0x51);
 const PAYER: Address = Address::repeat_byte(0x52);
@@ -1367,6 +1370,51 @@ async fn prices_list_the_coins_the_totals_are_valued_at() {
         }
     );
     assert_eq!(cache_control.as_deref(), Some("public, max-age=300"));
+    suite.store().forget().await;
+    suite.done();
+}
+
+/// A token the deployment lists is asked a price for and served by
+/// `GET /v1/prices` though the escrow never moved it; `/v1/stats` names no
+/// flow of it, since there is none.
+#[tokio::test]
+async fn a_listed_token_the_escrow_never_moved_is_priced() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let mock = MockSource::start().await;
+    let priced_at = now() - 60;
+    mock.price(
+        USDT,
+        Coin {
+            timestamp: priced_at,
+            ..Coin::priced(0.9997, 6, "USDT")
+        },
+    );
+    let api = AppState::new(Store::new(suite.pool.clone()))
+        .pricing(mock.source())
+        .listed_tokens(vec![ListedAddress {
+            chain_id: CHAIN,
+            address: USDT,
+        }])
+        .router();
+
+    let (reply, _) = api.cached::<PriceList>("/v1/prices").await;
+    let stats = api.stats().await;
+
+    assert!(mock.asked().contains(&coin_id(USDT)));
+    assert_eq!(
+        reply.answer(),
+        PriceList {
+            prices: vec![TokenPrice {
+                chain_id: CHAIN,
+                token: USDT,
+                symbol: Some("USDT".to_string()),
+                decimals: 6,
+                price_usd: "0.9997".parse().expect("a price"),
+                priced_at,
+            }],
+        }
+    );
+    assert!(stats.chain(CHAIN).total.escrow.deposits.tokens.is_empty());
     suite.store().forget().await;
     suite.done();
 }

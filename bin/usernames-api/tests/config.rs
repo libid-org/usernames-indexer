@@ -1,10 +1,16 @@
 //! A configuration the server refuses before it serves.
 
+use std::io::Write;
+
+use alloy::primitives::address;
 use clap::Parser;
 
 use sqlx::postgres::PgPoolOptions;
 use usernames_api::*;
-use usernames_core::db::DEFAULT_API_CONNECTIONS;
+use usernames_core::db::{
+    ListedAddress,
+    DEFAULT_API_CONNECTIONS,
+};
 use usernames_fixtures::database_url;
 
 /// A pool that never dials. Every case below is refused before any query
@@ -139,4 +145,81 @@ fn no_connections_is_refused() {
         refused.to_string().contains("--database-max-connections"),
         "{refused}"
     );
+}
+
+/// A `STATS_LISTED_TOKENS` file, removed when dropped.
+struct ListedFile(tempfile::NamedTempFile);
+
+impl ListedFile {
+    /// A file holding `text`.
+    fn holding(text: &str) -> Self {
+        let mut file = tempfile::NamedTempFile::new().expect("a temporary file");
+        file.write_all(text.as_bytes()).expect("written");
+        Self(file)
+    }
+
+    /// A configuration naming this file as its `STATS_LISTED_TOKENS`.
+    fn config(&self) -> Config {
+        Config::try_parse_from([
+            "usernames-api",
+            "--database-url",
+            "postgres://u:p@127.0.0.1:5432/db",
+            "--stats-listed-tokens",
+            self.0.path().to_str().expect("a UTF-8 path"),
+        ])
+        .expect("parse")
+    }
+}
+
+/// The listed tokens are the file's lines, comments and blank lines
+/// skipped; unset, there are none.
+#[test]
+fn listed_tokens_are_read_from_their_file() {
+    let file = ListedFile::holding(
+        "# from the site's token list\n\
+         1:0xdAC17F958D2ee523a2206206994597C13D831ec7\n\
+         \n\
+         10:0x94b008aA00579c1307B0EF2c499aD98a8ce58e58\n",
+    );
+    assert_eq!(
+        file.config().listed_tokens().expect("read"),
+        [
+            ListedAddress {
+                chain_id: 1,
+                address: address!("dAC17F958D2ee523a2206206994597C13D831ec7"),
+            },
+            ListedAddress {
+                chain_id: 10,
+                address: address!("94b008aA00579c1307B0EF2c499aD98a8ce58e58"),
+            },
+        ]
+    );
+    let unset = Config::try_parse_from([
+        "usernames-api",
+        "--database-url",
+        "postgres://u:p@127.0.0.1:5432/db",
+    ])
+    .expect("parse");
+    assert_eq!(unset.listed_tokens().expect("none"), []);
+}
+
+/// A line that is not `<chain id>:<address>` refuses the start, naming its
+/// line, and so does a file that cannot be read.
+#[test]
+fn a_listed_tokens_file_that_does_not_parse_is_refused() {
+    let file =
+        ListedFile::holding("1:0xdAC17F958D2ee523a2206206994597C13D831ec7\n1:USDT\n");
+    let refused = file
+        .config()
+        .listed_tokens()
+        .expect_err("a bad line")
+        .to_string();
+    assert!(refused.contains("line 2"), "{refused}");
+
+    let config = file.config();
+    let path = file.0.path().to_path_buf();
+    drop(file);
+    assert!(!path.exists());
+    let refused = config.listed_tokens().expect_err("no file").to_string();
+    assert!(refused.contains("STATS_LISTED_TOKENS"), "{refused}");
 }

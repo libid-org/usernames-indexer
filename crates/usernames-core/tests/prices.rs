@@ -184,7 +184,7 @@ fn coins_without_a_price_cannot_push_out_those_with_one() {
             "1000000000000000000000000",
         );
     }
-    book.keep(&candidates);
+    book.keep(&candidates, &[]);
     let quotes = book.quotes();
     assert!(
         quotes.0.contains_key(&candidates[0].coin),
@@ -195,4 +195,46 @@ fn coins_without_a_price_cannot_push_out_those_with_one() {
         "the valued token"
     );
     assert_eq!(book.0.len(), 1 + KEPT_PER_CHAIN);
+}
+
+/// A listed coin keeps its place beside the chain's [`KEPT_PER_CHAIN`]
+/// most moved: a full chain does not push it out, it is kept whether it
+/// moved or not, and it takes none of their places when it moved too.
+#[test]
+fn listed_coins_keep_places_of_their_own() {
+    let now = unix_now();
+    let listed = [Address::repeat_byte(0x0D), Address::repeat_byte(0x0E)]
+        .map(|token| known(token, 1, now, true));
+    let mut book = Book::default();
+    let mut candidates = Vec::new();
+    for i in 0..KEPT_PER_CHAIN as u64 {
+        let (coin, known) = known(
+            Address::from_word(U256::from(1_000 + i).into()),
+            1,
+            now,
+            true,
+        );
+        book.0.insert(coin, known);
+        candidates.push(Candidate {
+            coin,
+            moved: "1000000000000000000000000".to_string(),
+        });
+    }
+    for (coin, known) in &listed {
+        book.0.insert(*coin, known.clone());
+    }
+    let (moved_listed, _) = &listed[1];
+    candidates.push(Candidate {
+        coin: *moved_listed,
+        moved: "1000000000000000000000000000".to_string(),
+    });
+    let coins = listed.map(|(coin, _)| coin);
+
+    book.keep(&candidates, &coins);
+
+    let quotes = book.quotes();
+    for coin in &coins {
+        assert!(quotes.0.contains_key(coin), "{coin}");
+    }
+    assert_eq!(book.0.len(), KEPT_PER_CHAIN + coins.len());
 }

@@ -16,8 +16,10 @@
 pub mod ens;
 
 use std::{
+    fs,
     io,
     net::SocketAddr,
+    path::PathBuf,
     sync::Arc,
     time::Duration,
 };
@@ -171,6 +173,15 @@ pub struct Config {
     #[arg(long, env = "STATS_FEE_RECEIVERS", value_delimiter = ',')]
     pub stats_fee_receivers: Vec<ListedAddress>,
 
+    /// A file of the tokens the deployment's site lists, one
+    /// `<chain id>:<address>` per line, read at start; blank lines and lines
+    /// starting with `#` are skipped. Each is asked a price for whether the
+    /// escrow moved it or not, and kept beside the most moved, so
+    /// `/v1/prices` serves every one the source prices with confidence.
+    /// Unset, only the tokens the escrow moved are asked.
+    #[arg(long, env = "STATS_LISTED_TOKENS")]
+    pub stats_listed_tokens: Option<PathBuf>,
+
     /// The partners the campaign route answers, comma-separated
     /// `<partner>:<hex SHA-256 of its API key>`, each partner and hash
     /// once. With `CAMPAIGN_PERSON_SECRET` it turns the route on; unset,
@@ -305,6 +316,8 @@ impl Config {
                 )
             }
         }
+        let listed_tokens = self.listed_tokens()?;
+        tracing::info!(tokens = listed_tokens.len(), "listed tokens read");
         let campaign = self.campaign()?;
         match &campaign {
             Some(campaign) => tracing::info!(
@@ -318,6 +331,7 @@ impl Config {
             campaign,
             api: api::AppState::new(store)
                 .pricing(Arc::new(Prices::new(self.price_source)))
+                .listed_tokens(listed_tokens)
                 .fee_receivers(self.stats_fee_receivers)
                 .stats_timing(self.stats_ttl.into(), self.stats_deadline.into())
                 .max_lag_blocks(self.ens_max_lag_blocks),
@@ -376,6 +390,32 @@ impl Config {
                 missing.join(" and ")
             ),
         }
+    }
+
+    /// The tokens `STATS_LISTED_TOKENS` lists, or none when it is unset. A
+    /// file that cannot be read, or a line that is not `<chain id>:<address>`,
+    /// is refused, so a deployment that meant to list tokens does not start
+    /// without them.
+    pub fn listed_tokens(&self) -> anyhow::Result<Vec<ListedAddress>> {
+        let Some(path) = &self.stats_listed_tokens else {
+            return Ok(Vec::new());
+        };
+        let text = fs::read_to_string(path).map_err(|e| {
+            anyhow::anyhow!("STATS_LISTED_TOKENS {}: {e}", path.display())
+        })?;
+        text.lines()
+            .enumerate()
+            .map(|(index, line)| (index + 1, line.trim()))
+            .filter(|(_, line)| !line.is_empty() && !line.starts_with('#'))
+            .map(|(number, line)| {
+                line.parse().map_err(|e| {
+                    anyhow::anyhow!(
+                        "STATS_LISTED_TOKENS {} line {number}: {e}",
+                        path.display()
+                    )
+                })
+            })
+            .collect()
     }
 
     /// The read pool, connected: `connect`, not `connect_and_migrate`, since
