@@ -148,17 +148,25 @@ impl Indexer {
                         applied += 1;
                     }
                 }
-                Ok(None) => match self.config.contracts.unread(log) {
+                Ok(None) => match contracts.unread(log) {
                     Some(event) => tracing::debug!(
                         emitter = %log.address(),
                         event,
                         block = log.block_number,
                         "event the index does not read; skipped"
                     ),
-                    // A topic this build does not read. The contracts are
-                    // upgradeable, so this is survivable, but it is not
-                    // silent: a new event type usually means the read model
-                    // is due for a version bump.
+                    None if contracts.reads_every_topic(log.address()) => anyhow::bail!(
+                        "unknown event topic {} from the escrow {} at block {}: \
+                         run an indexer built against the escrow that logs it",
+                        log.topic0()
+                            .map_or("(none)".to_owned(), ToString::to_string),
+                        log.address(),
+                        block_of(log)
+                    ),
+                    // A topic this build does not read from the registry or
+                    // the splitter: survivable, but not silent, since a new
+                    // event type usually means the read model is due for a
+                    // version bump.
                     None => tracing::warn!(
                         emitter = %log.address(),
                         topic0 = ?log.topic0(),
@@ -167,7 +175,7 @@ impl Indexer {
                     ),
                 },
                 Err(e) => {
-                    anyhow::bail!("undecodable log at block {:?}: {e}", log.block_number)
+                    anyhow::bail!("undecodable log at block {}: {e}", block_of(log))
                 }
             }
         }
@@ -213,6 +221,12 @@ impl Indexer {
         tracing::info!("usernames indexer shutting down");
         Ok(())
     }
+}
+
+/// A log's block number for a message, or "(pending)" without one.
+fn block_of(log: &Log) -> String {
+    log.block_number
+        .map_or("(pending)".to_owned(), |block| block.to_string())
 }
 
 /// An error and its causes as one line.

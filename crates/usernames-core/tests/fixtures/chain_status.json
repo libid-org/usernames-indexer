@@ -18,6 +18,7 @@
   "operationDomain": "0x0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
   "nodeKeyed": true,
   "shareBps": 2000,
+  "sourceFeeRecipient": "0x5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f",
   "platforms": [
     {
       "platform": "x",
@@ -28,7 +29,8 @@
       "proofLifetime": 3600,
       "notaryService": "0x2222222222222222222222222222222222222222",
       "notaryFee": "7",
-      "jwtRoots": null
+      "jwtRoots": null,
+      "sourceFee": "5"
     },
     {
       "platform": "github",
@@ -39,7 +41,8 @@
       "proofLifetime": 3600,
       "notaryService": null,
       "notaryFee": null,
-      "jwtRoots": null
+      "jwtRoots": null,
+      "sourceFee": "0"
     },
     {
       "platform": "google",
@@ -50,7 +53,8 @@
       "proofLifetime": 3600,
       "notaryService": null,
       "notaryFee": null,
-      "jwtRoots": "0x3333333333333333333333333333333333333333"
+      "jwtRoots": "0x3333333333333333333333333333333333333333",
+      "sourceFee": "0"
     },
     {
       "platform": "telegram",
@@ -61,7 +65,8 @@
       "proofLifetime": 3600,
       "notaryService": null,
       "notaryFee": null,
-      "jwtRoots": null
+      "jwtRoots": null,
+      "sourceFee": "0"
     }
   ]
 }

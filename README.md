@@ -128,18 +128,23 @@ Every read spans every chain the store holds, and every result carries its
 or contracts is configured on the API: the indexers wrote it.
 
 **Protocol values.** Each chain in `/v1/status` carries what its contracts
-answer about binding there, all read at one block, `protocolBlock`: the
-registry's `operationDomain`, `nodeKeyed` and `proofVerifier`, the
-splitter's `bindFee` and `shareBps`, and per platform (`platform`,
-`platformId`) `acceptsBindings`, the `verifier` in the Proof Verifier's
-slot 1, `quote` (the registry's `quoteBind`: the Notary Fees a bind
-forwards), `proofLifetime` in seconds, and the `notaryService` and its
-`notaryFee`, or the `jwtRoots` list of a signed-token platform. A value
-whose view reverted, or whose contract is unset, is absent. The indexer
-reads them through Multicall3 once a catch-up reaches its target, after it
-starts and after a window that logged a change to one (a fee, a share, a
-verifier slot, trust or JWT roots, a Notary Service's fee or keys, the
-Proof Verifier, an upgrade). A failed read is tried again on the next
+answer about binding and paying there, all read at one block,
+`protocolBlock`: the registry's `operationDomain`, `nodeKeyed` and
+`proofVerifier`, the splitter's `bindFee` and `shareBps`, the escrow's
+`sourceFeeRecipient`, and per platform (`platform`, `platformId`)
+`acceptsBindings`, the `verifier` in the Proof Verifier's slot 1, `quote`
+(the registry's `quoteBind`: the Notary Fees a bind forwards),
+`proofLifetime` in seconds, the `notaryService` and its `notaryFee`, or the
+`jwtRoots` list of a signed-token platform, and `sourceFee`, what a deposit
+whose source is on the platform pays the escrow on top of its amount (`"0"`
+while unset), for the platforms the indexer knows. A value whose view
+reverted, or whose contract is unset, is absent. The indexer reads them
+through Multicall3 once a catch-up reaches its target, after it starts and
+after a window that logged a change to one (a fee, a share, a verifier slot,
+trust or JWT roots, a Notary Service's fee or keys, the Proof Verifier, a
+source fee or its recipient, an upgrade). The escrow's `source_fee_set` and
+`source_fee_recipient_set` events are in the chain's history too, the only
+place a fee for another source platform shows. A failed read is tried again on the next
 catch-up; after a change it withdraws the values, so `protocolBlock` and
 every value answer null until a read succeeds.
 
@@ -155,6 +160,22 @@ at all. Each entry carries the event in `event`, tagged by `kind`
 handle it concerns. Amounts and rounds are `uint256` decimal strings; the
 chain's own coin is the EIP-7528 token `0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE`.
 Anybody can deposit a token they wrote, so show the tokens you recognize.
+
+A `deposited` or `forwarded` event carries `source`, the post the sender
+says it pays for, as the log gave it: `{ "platform", "id" }`, both 32-byte
+0x-hex, the platform's key and the raw post id (a numeric id is the
+big-endian integer, text is left-aligned and zero-padded). It is `null` when
+the log carried `(0, 0)`, and for a deposit the escrow logged before it
+logged a source; the indexer decodes both shapes of the two events. The
+libID spec's per-platform template makes the link, and the API builds none:
+show no link for a platform the spec does not define, or an id that does not
+match its platform's format. Anybody can log any pair with a 1-wei deposit.
+
+A `deposited` event also carries `sourceFee`, the log's `fee`: what the
+sender paid the escrow for the source, in the chain's own coin and apart from
+`amount`, as a decimal string. It is `"0"` without a source, while the
+escrow's fee is 0, and for a deposit logged before the fee. A `forwarded`
+event has none: the escrow returns the fee of a deposit it pays through.
 
 Every escrow amount (claimable, awaiting, refundable, a handle's and the
 unclaimed list) of a token `/v1/stats` prices also carries its `symbol`,
@@ -336,6 +357,7 @@ nobody used:
       "operationDomain": null,
       "nodeKeyed": null,
       "shareBps": null,
+      "sourceFeeRecipient": null,
       "platforms": []
     }
   ]
@@ -535,7 +557,9 @@ chain; a second deployment can share the database):
   what the histories list: one typed column per event parameter, set for the
   kinds that carry it, and the handle node the event concerns, which a handle
   history reads. It holds no handle text: a disclosure's text is in
-  `handle_nodes` alone. `CeremonyBound` and `BindFeePaid` have no projection of
+  `handle_nodes` alone. A deposit's or a forward's `source_platform` and
+  `source_id` are both NULL for no source; a deposit's `source_fee` is 0
+  then. `CeremonyBound` and `BindFeePaid` have no projection of
   their own: nothing resolves by which client authenticated a binding or what
   fee it paid
 - `ids` — mirrors `idBindings` + `handleNodeById`: id node → holder, current
@@ -631,6 +655,15 @@ edits `001` and runs on a new empty database, where every chain replays from
 its deployment block. To reuse a refused database instead, stop every process
 on it and run `DROP SCHEMA names CASCADE; DROP TABLE _sqlx_migrations;`
 first; that keeps `pg_trgm`, which a least-privilege role cannot create.
+
+A release that reads a new HandleEscrow event shape goes out before the
+escrow's proxy is upgraded to the code that logs it: deploy it, let every
+chain replay, then upgrade the escrow. An older indexer would skip the new
+events, and this one stops at an escrow topic it does not read: the window
+fails, `/v1/status` shows it as `lastWindowError`, and the cursor stays
+before the log until an indexer that reads it runs. The release whose
+deposits carry a `source` and its fee changes migration `001`, so it needs a new
+database and a full replay, not a rolling update.
 
 Probes belong to the API: `GET /health` for liveness; for readiness gate on
 the status code of `GET /v1/status`, which is 200 whenever the database

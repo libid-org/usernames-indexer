@@ -29,6 +29,11 @@ fn chain() -> ChainStatus {
         notary_fee: (platform == KnownPlatform::X).then(|| U256::from(7u64)),
         jwt_roots: (platform == KnownPlatform::Google)
             .then(|| Address::repeat_byte(0x33)),
+        source_fee: Some(U256::from(if platform == KnownPlatform::X {
+            5u64
+        } else {
+            0
+        })),
     };
     ChainStatus {
         chain_id: 8453,
@@ -48,6 +53,7 @@ fn chain() -> ChainStatus {
         operation_domain: Some(B256::repeat_byte(0x0D)),
         node_keyed: Some(true),
         share_bps: Some(2_000),
+        source_fee_recipient: Some(Address::repeat_byte(0x5F)),
         platforms: KnownPlatform::ALL.iter().copied().map(platform).collect(),
     }
 }

@@ -160,6 +160,8 @@ impl Journey for NamesEvent {
             round: U256::ZERO,
             amount: U256::from(amount),
             refundable_at: 1_800_000_000,
+            source: None,
+            source_fee: U256::ZERO,
         })
     }
 
@@ -209,6 +211,7 @@ impl ReferredBind<'_> {
                     holder: REFERRER,
                     amount: U256::from(SHARE),
                     received: U256::from(SHARE),
+                    source: None,
                 }));
                 Outcome::Paid
             }
@@ -424,6 +427,7 @@ async fn the_journal_adds_up_per_chain_and_day() {
         holder: ALICE,
         amount: U256::from(5u64),
         received: U256::from(5u64),
+        source: None,
     });
     suite.apply(IN_B + 2, forward).await;
     let refund = NamesEvent::Escrow(EscrowEvent::Refunded {
@@ -920,8 +924,8 @@ async fn days_come_thirty_to_a_page() {
 
 /// The referral splitter sends every paid share through the escrow: its
 /// deposits and forwards count as such, and it counts as no user and among
-/// no movement's wallets. A referral and a bind fee's setting count nowhere:
-/// the bind's own fee counts once, as `BindFeePaid`.
+/// no movement's wallets. A referral and a fee's setting count nowhere: the
+/// bind's own fee counts once, as `BindFeePaid`.
 #[tokio::test]
 async fn the_referral_splitter_is_no_user() {
     let suite = Suite::open(&SUITE, CHAIN).await;
@@ -939,6 +943,7 @@ async fn the_referral_splitter_is_no_user() {
         holder: REFERRER,
         amount: U256::from(5u64),
         received: U256::from(5u64),
+        source: None,
     });
     suite.apply(IN_A + 1, forward).await;
     let held = NamesEvent::deposited("dave", NATIVE, SPLITTER, 7);
@@ -959,6 +964,15 @@ async fn the_referral_splitter_is_no_user() {
         fee: U256::from(FEE),
     };
     suite.apply(IN_B + 1, price).await;
+    let source_fee = NamesEvent::SourceFeeSet {
+        platform: X.id(),
+        fee: U256::from(FEE),
+    };
+    suite.apply(IN_B + 2, source_fee).await;
+    let recipient = NamesEvent::SourceFeeRecipientSet {
+        recipient: Address::repeat_byte(0x5F),
+    };
+    suite.apply(IN_B + 3, recipient).await;
     let api = suite.api();
     let after = api.stats().await;
     let days: Vec<DayActivity> = api.days(Some(CHAIN)).await;

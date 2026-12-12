@@ -196,6 +196,8 @@ pub struct ChainState {
     pub node_keyed: Option<bool>,
     /// The splitter's share in basis points, at `protocol_block`.
     pub share_bps: Option<i32>,
+    /// The escrow's source fee recipient, at `protocol_block`.
+    pub source_fee_recipient: Option<Address>,
     /// Each platform's values, at `protocol_block`.
     pub platforms: Option<Json<StoredPlatforms>>,
 }
@@ -222,6 +224,7 @@ impl ChainState {
             proof_verifier: self.proof_verifier,
             bind_fee: self.bind_fee.as_deref().and_then(|fee| fee.parse().ok()),
             share_bps: self.share_bps.and_then(|bps| u16::try_from(bps).ok()),
+            source_fee_recipient: self.source_fee_recipient,
             platforms: self
                 .platforms
                 .as_ref()
@@ -1112,6 +1115,7 @@ impl Window {
             .bind(protocol.proof_verifier)
             .bind(protocol.bind_fee.map(|fee| fee.to_string()))
             .bind(protocol.share_bps.map(i32::from))
+            .bind(protocol.source_fee_recipient)
             .bind(Json(&protocol.platforms))
             .execute(&mut *self.tx)
             .await?;
@@ -1234,13 +1238,15 @@ impl Window {
 
             // No projection of their own: nothing resolves by a ceremony's
             // client or a bind's fee, and the journal and histories hold
-            // them. The Proof Verifier and the splitter's fee are protocol
-            // values, which the window reads from the contracts after their
-            // events ([`Window::set_protocol`]).
+            // them. The Proof Verifier, the splitter's fee and the escrow's
+            // source fees are protocol values, which the window reads from
+            // the contracts after their events ([`Window::set_protocol`]).
             NamesEvent::CeremonyBound { .. }
             | NamesEvent::BindFeePaid { .. }
             | NamesEvent::ProofVerifierConfigured { .. }
-            | NamesEvent::BindFeeSet { .. } => {}
+            | NamesEvent::BindFeeSet { .. }
+            | NamesEvent::SourceFeeSet { .. }
+            | NamesEvent::SourceFeeRecipientSet { .. } => {}
 
             NamesEvent::Escrow(escrow) => {
                 self.book_escrow(escrow, &at).await?;

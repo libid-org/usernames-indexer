@@ -376,6 +376,7 @@ fn forward(token: Address, amount: u64) -> NamesEvent {
         holder: ALICE,
         amount: U256::from(amount),
         received: U256::from(amount),
+        source: None,
     })
 }
 
@@ -389,6 +390,8 @@ fn deposit(sender: Address, handle: &str) -> NamesEvent {
         round: U256::ZERO,
         amount: U256::from(3),
         refundable_at: 1_800_000_000,
+        source: None,
+        source_fee: U256::ZERO,
     })
 }
 

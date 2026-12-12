@@ -10,7 +10,10 @@ use alloy::{
     sol_types::SolEvent,
 };
 use libid_contracts::bindings::{
-    escrow::HandleEscrow,
+    escrow::{
+        HandleEscrow,
+        IHandleEscrowLegacyEvents,
+    },
     identity::{
         IdentityRegistry,
         IdentityRegistry::HandleRevealed,
@@ -107,8 +110,9 @@ fn handle_unpublished_decodes() {
     assert_eq!(position.block_time, 1_700_000_000);
 }
 
-/// The same fixed points for `HandleEscrow.sol`'s own four events, and
-/// the `HandleRevealed` it shares with the registry.
+/// The same fixed points for `HandleEscrow.sol`'s own four events, the
+/// `HandleRevealed` it shares with the registry, and the `Deposited` and
+/// `Forwarded` of `IHandleEscrowLegacyEvents.sol`, without a source.
 #[test]
 fn escrow_topics_match_the_contract() {
     assert_eq!(
@@ -117,10 +121,18 @@ fn escrow_topics_match_the_contract() {
     );
     assert_eq!(
         HandleEscrow::Deposited::SIGNATURE_HASH,
-        b256!("590730108e214366abd2912d060c6195480c59b924619145601d0d07ab14a61d")
+        b256!("81416fb530393fa52bbf596dac97a2f91b24a4bb897a5fd52641c3a325895282")
     );
     assert_eq!(
         HandleEscrow::Forwarded::SIGNATURE_HASH,
+        b256!("221130ea391465b9bf465929cef48b460986c24ed5a15a12017d7faa8c380c07")
+    );
+    assert_eq!(
+        IHandleEscrowLegacyEvents::Deposited::SIGNATURE_HASH,
+        b256!("590730108e214366abd2912d060c6195480c59b924619145601d0d07ab14a61d")
+    );
+    assert_eq!(
+        IHandleEscrowLegacyEvents::Forwarded::SIGNATURE_HASH,
         b256!("afdf4d834a7c59206d8f48e1bb08e8625d11809b936b1eea92c3333534bdf7c3")
     );
     assert_eq!(
@@ -146,6 +158,9 @@ fn a_deposit_decodes_with_its_sender_and_refund_date() {
             round: U256::from(2u64),
             amount: U256::MAX,
             refundableAt: u64::MAX,
+            sourcePlatform: B256::ZERO,
+            sourceId: B256::ZERO,
+            fee: U256::ZERO,
         }
         .encode_log_data(),
     );
@@ -159,6 +174,73 @@ fn a_deposit_decodes_with_its_sender_and_refund_date() {
         NamesEvent::Escrow(EscrowEvent::Deposited { refundable_at, .. })
             if refundable_at == u64::MAX
     ));
+}
+
+/// The legacy shape decodes as the same event, with no source and no fee;
+/// the new one with the pair it logged, which only `(0, 0)` leaves out, and
+/// its fee.
+#[test]
+fn a_deposit_decodes_in_both_shapes() {
+    let (node, token, payer) = (
+        B256::repeat_byte(0x0D),
+        Address::repeat_byte(0xEE),
+        Address::repeat_byte(0xB0),
+    );
+    let decoded = |log| match NamesEvent::from_escrow(&mined(log))
+        .unwrap()
+        .expect("a known topic")
+        .0
+    {
+        NamesEvent::Escrow(EscrowEvent::Deposited {
+            source, source_fee, ..
+        }) => (source, source_fee),
+        other => panic!("{other:?}"),
+    };
+    let legacy = IHandleEscrowLegacyEvents::Deposited {
+        handleNode: node,
+        token,
+        sender: payer,
+        round: U256::ZERO,
+        amount: U256::from(1u64),
+        refundableAt: 1,
+    };
+    assert_eq!(decoded(legacy.encode_log_data()), (None, U256::ZERO));
+    let sourced = |platform, id, fee| {
+        HandleEscrow::Deposited {
+            handleNode: node,
+            token,
+            sender: payer,
+            round: U256::ZERO,
+            amount: U256::from(1u64),
+            refundableAt: 1,
+            sourcePlatform: platform,
+            sourceId: id,
+            fee,
+        }
+        .encode_log_data()
+    };
+    let (platform, id, fee) = (
+        B256::repeat_byte(0x0A),
+        B256::repeat_byte(0x0B),
+        U256::from(7u64),
+    );
+    assert_eq!(
+        decoded(sourced(B256::ZERO, B256::ZERO, U256::ZERO)),
+        (None, U256::ZERO)
+    );
+    assert_eq!(
+        decoded(sourced(platform, id, fee)),
+        (Some(Source { platform, id }), fee)
+    );
+    // The escrow refuses a platform without an id; the indexer does not
+    // re-check that pairing.
+    assert_eq!(
+        decoded(sourced(platform, B256::ZERO, fee)).0,
+        Some(Source {
+            platform,
+            id: B256::ZERO
+        })
+    );
 }
 
 /// An escrow topic means nothing from the registry, and the reverse: each
@@ -307,6 +389,39 @@ fn a_fee_set_decodes_as_the_bind_fee() {
     assert_eq!(event.kind(), EventKind::BindFeeSet);
     assert!(event.parties().is_empty());
     assert_eq!(event.handle_node(), None);
+}
+
+#[test]
+fn the_escrow_s_source_fee_settings_decode_as_their_own_events() {
+    let platform = KnownPlatform::X.id();
+    let recipient = Address::repeat_byte(0x5F);
+    for (data, expected, kind) in [
+        (
+            HandleEscrow::SourceFeeSet {
+                platform,
+                fee: U256::from(7u64),
+            }
+            .encode_log_data(),
+            NamesEvent::SourceFeeSet {
+                platform,
+                fee: U256::from(7u64),
+            },
+            EventKind::SourceFeeSet,
+        ),
+        (
+            HandleEscrow::SourceFeeRecipientSet { recipient }.encode_log_data(),
+            NamesEvent::SourceFeeRecipientSet { recipient },
+            EventKind::SourceFeeRecipientSet,
+        ),
+    ] {
+        let (event, _) = NamesEvent::from_escrow(&mined(data))
+            .unwrap()
+            .expect("a known topic");
+        assert_eq!(event, expected);
+        assert_eq!(event.kind(), kind);
+        assert!(event.parties().is_empty());
+        assert_eq!(event.handle_node(), None);
+    }
 }
 
 #[test]

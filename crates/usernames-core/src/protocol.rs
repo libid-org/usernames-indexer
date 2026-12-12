@@ -1,10 +1,10 @@
-//! What a chain's contracts answer about binding on it: the registry's
-//! domain and Proof Verifier, the splitter's fee and share, and per platform
-//! its verifier, its price, its proof lifetime and the Notary Service it
-//! pays. Each value is read from the contract that owns it, all at one
-//! block, and read again whenever a watched contract logs an event that can
-//! change one. The index copies no formula: a price is the contract's own
-//! answer.
+//! What a chain's contracts answer about binding and paying on it: the
+//! registry's domain and Proof Verifier, the splitter's fee and share, the
+//! escrow's source fee recipient, and per platform its verifier, its price,
+//! its proof lifetime, the Notary Service it pays and its source fee. Each
+//! value is read from the contract that owns it, all at one block, and read
+//! again whenever a watched contract logs an event that can change one. The
+//! index copies no formula: a price is the contract's own answer.
 
 use std::marker::PhantomData;
 
@@ -38,6 +38,7 @@ use libid_contracts::bindings::{
         NotaryService,
         PlatformVerifierBase,
     },
+    escrow::HandleEscrow,
     identity::IdentityRegistry,
     referral::ReferralSplitter,
 };
@@ -62,8 +63,9 @@ pub const VERIFIER_VERSION: u16 = 1;
 /// Every event after which some value of a [`Protocol`] may differ: the
 /// splitter's fee and share, a Notary Service's fee and trusted keys, a
 /// verifier slot, a verifier's trust roots and key list, the registry's
-/// Proof Verifier, and a new implementation behind any proxy.
-const CHANGES: [B256; 9] = [
+/// Proof Verifier, the escrow's source fees and their recipient, and a new
+/// implementation behind any proxy.
+const CHANGES: [B256; 11] = [
     ReferralSplitter::FeeSet::SIGNATURE_HASH,
     ReferralSplitter::ShareSet::SIGNATURE_HASH,
     NotaryService::FeeChanged::SIGNATURE_HASH,
@@ -73,6 +75,8 @@ const CHANGES: [B256; 9] = [
     GooglePlatformVerifier::JwtRootsChanged::SIGNATURE_HASH,
     IdentityRegistry::ProofVerifierConfigured::SIGNATURE_HASH,
     IdentityRegistry::Upgraded::SIGNATURE_HASH,
+    HandleEscrow::SourceFeeSet::SIGNATURE_HASH,
+    HandleEscrow::SourceFeeRecipientSet::SIGNATURE_HASH,
 ];
 
 /// A chain's protocol values, as its contracts answered them at `block`.
@@ -93,6 +97,8 @@ pub struct Protocol {
     pub bind_fee: Option<U256>,
     /// The splitter's `shareBps()`: the referrer's part of that fee.
     pub share_bps: Option<u16>,
+    /// The escrow's `sourceFeeRecipient()`, unset as the zero address.
+    pub source_fee_recipient: Option<Address>,
     /// One entry per platform this build knows, in [`KnownPlatform::ALL`]'s
     /// order.
     pub platforms: Vec<PlatformState>,
@@ -121,6 +127,9 @@ pub struct PlatformState {
     pub notary_fee: Option<U256>,
     /// The verifier's `jwtRoots()`, on the signed-token platforms.
     pub jwt_roots: Option<Address>,
+    /// The escrow's `sourceFee(platformId)`: what a deposit whose source is
+    /// on this platform pays on top of its amount, 0 for none.
+    pub source_fee: Option<U256>,
 }
 
 /// The platforms as a chain's row stores them. An entry this build cannot
@@ -182,6 +191,9 @@ impl Protocol {
                 chain.add(splitter, ReferralSplitter::shareBpsCall {}),
             )
         });
+        let recipient = contracts
+            .escrow
+            .map(|escrow| chain.add(escrow, HandleEscrow::sourceFeeRecipientCall {}));
         let per_platform: Vec<_> = ids
             .iter()
             .map(|&id| {
@@ -197,6 +209,9 @@ impl Protocol {
                             verifierVersion: VERIFIER_VERSION,
                         },
                     ),
+                    contracts.escrow.map(|escrow| {
+                        chain.add(escrow, HandleEscrow::sourceFeeCall { platform: id })
+                    }),
                 )
             })
             .collect();
@@ -270,7 +285,7 @@ impl Protocol {
             .iter()
             .enumerate()
             .map(|(i, &platform)| {
-                let (accepts, quote) = per_platform[i];
+                let (accepts, quote, source_fee) = per_platform[i];
                 let (notary_service, proof_lifetime, jwt_roots) =
                     answered[i].unwrap_or_default();
                 PlatformState {
@@ -282,6 +297,7 @@ impl Protocol {
                     notary_service,
                     notary_fee: fee[i].and_then(|f| fees.get(f)),
                     jwt_roots,
+                    source_fee: source_fee.and_then(|fee| chain.get(fee)),
                 }
             })
             .collect();
@@ -292,6 +308,9 @@ impl Protocol {
             proof_verifier,
             bind_fee: splitter.and_then(|(fee, _)| chain.get(fee)),
             share_bps: splitter.and_then(|(_, share)| chain.get(share)),
+            source_fee_recipient: recipient
+                .and_then(|recipient| chain.get(recipient))
+                .filter(|a| !a.is_zero()),
             platforms,
         })
     }
