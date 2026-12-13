@@ -61,6 +61,7 @@ use self::{
         HandleKey,
         PageParams,
         Param,
+        SEARCH_PAGE,
     },
     stats::StatsCache,
 };
@@ -82,8 +83,10 @@ use crate::{
         self,
         ChainStatusRow,
         HandleNodeRow,
+        InvalidCursor,
         ListedAddress,
         Search,
+        SearchCursor,
         Store,
     },
     lag::{
@@ -486,10 +489,9 @@ struct SearchParams {
     chain: Option<String>,
     limit: Option<String>,
     offset: Option<String>,
+    after: Option<String>,
 }
 
-/// The page size a search may ask for: at most this many hits per request.
-const SEARCH_MAX_LIMIT: i64 = 50;
 /// The fewest letters and digits a search by text alone takes: a trigram
 /// index is built from those alone and cannot narrow fewer, so the match
 /// would read every disclosed handle. A search by owner reads that wallet's
@@ -502,32 +504,35 @@ pub const SEARCH_MAX_QUERY: usize = 64;
 /// The most bytes a raw `q` holds before folding, so folding reads a bounded
 /// text whatever spaces or `@` a client sends.
 pub const SEARCH_MAX_QUERY_BYTES: usize = 256;
-/// A search page holds this many hits when the request names no `limit`.
-const SEARCH_DEFAULT_LIMIT: i64 = 10;
-/// How far into a ranked list a search may page. Deeper pages are a scan the
-/// database repeats per request; a client that far in wants a narrower
-/// query.
-const SEARCH_MAX_OFFSET: i64 = 10_000;
 
-/// `GET /v1/search?q=gre&platform=x&owner=0x…&chain=8453&limit=10&offset=0`
+/// `GET /v1/search?q=gre&platform=x&owner=0x…&chain=8453&limit=10&offset=0&after=<next>`
 /// — live, disclosed handles matching a partial query (exact first, then prefix,
 /// substring and fuzzy), linked to a wallet, or both, across every chain
-/// the store holds or the one named. One of `q` and `owner` is required;
-/// `limit` and `offset` page through the ranked list.
+/// the store holds or the one named. One of `q` and `owner` is required.
+/// A page resumes after the cursor `after`, which the previous page handed
+/// out as `next`, and skips `offset` hits past it. Each skipped hit costs an
+/// index entry read; a cursor costs nothing per page already served.
 async fn search(
     State(state): State<AppState>,
     ApiQuery(params): ApiQuery<SearchParams>,
 ) -> Result<Json<SearchResults>, ApiError> {
-    let chain = ChainFilter {
-        chain: params.chain,
+    let SearchParams {
+        q,
+        platform,
+        owner,
+        chain,
+        limit,
+        offset,
+        after,
+    } = params;
+    let page = PageParams {
+        chain,
+        before: after,
+        limit,
     }
-    .chain_id()?;
-    let owner = params
-        .owner
-        .as_deref()
-        .map(str::parse_address)
-        .transpose()?;
-    let query = match params.q.as_deref() {
+    .page_within::<SearchCursor>(SEARCH_PAGE)?;
+    let owner = owner.as_deref().map(str::parse_address).transpose()?;
+    let query = match q.as_deref() {
         Some(raw) => {
             raw.refuse_nul("q")?;
             if raw.len() > SEARCH_MAX_QUERY_BYTES {
@@ -562,52 +567,46 @@ async fn search(
             "q or owner is required",
         ));
     }
-    let limit = params
-        .limit
-        .as_deref()
-        .map(|limit| limit.parse_count("limit"))
-        .transpose()?
-        .unwrap_or(SEARCH_DEFAULT_LIMIT)
-        .clamp(1, SEARCH_MAX_LIMIT);
-    let offset = params
-        .offset
+    if let Some(cursor) = &page.before {
+        if !cursor.fits(query.is_some()) {
+            return Err(InvalidCursor.into());
+        }
+    }
+    let offset = offset
         .as_deref()
         .map(|offset| offset.parse_count("offset"))
         .transpose()?
-        .unwrap_or(0)
-        .clamp(0, SEARCH_MAX_OFFSET);
-    let platform_id = params
-        .platform
+        .unwrap_or(0);
+    let platform_id = platform
         .as_deref()
         .map(str::parse_platform)
         .transpose()?
         .map(|p| p.id());
-    state.synced(chain).await?;
+    state.synced(page.chain).await?;
 
-    let rows = state
+    let limit = page.limit;
+    let (hits, next) = state
         .store
         .search_handles(&Search {
-            chain,
+            page,
             platform_id,
             owner,
             folded_query: query.as_deref(),
-            limit,
             offset,
         })
-        .await?;
-    let hits = rows
-        .iter()
-        .map(|row| SearchHit {
-            chain_id: row.chain_id,
-            platform: nodes::Platform::known_of(row.platform_id),
-            platform_id: row.platform_id,
-            handle: row.handle.clone(),
-            handle_node: row.handle_node,
-            owner: row.owner,
-            id_node: row.id_node,
-            published: row.published,
-        })
-        .collect();
+        .await?
+        .served(|row| {
+            Ok(SearchHit {
+                chain_id: row.chain_id,
+                platform: nodes::Platform::known_of(row.platform_id),
+                platform_id: row.platform_id,
+                handle: row.handle,
+                handle_node: row.handle_node,
+                owner: row.owner,
+                id_node: row.id_node,
+                published: row.published,
+            })
+        })?;
 
     Ok(Json(SearchResults {
         query,
@@ -615,5 +614,6 @@ async fn search(
         limit,
         offset,
         hits,
+        next,
     }))
 }

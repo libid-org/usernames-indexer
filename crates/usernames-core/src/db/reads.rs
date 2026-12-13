@@ -123,26 +123,6 @@ pub struct HandleNodeRow {
     pub handle: Option<String>,
 }
 
-/// One search hit: a live, disclosed handle, its owner, and the id node it
-/// pairs with.
-#[derive(sqlx::FromRow)]
-pub struct SearchRow {
-    /// The chain the handle is bound on.
-    pub chain_id: i64,
-    /// The platform the handle lives on.
-    pub platform_id: B256,
-    /// The storage key the chain filed the handle under.
-    pub handle_node: B256,
-    /// The account id node behind it (`idNodeByHandle`).
-    pub id_node: B256,
-    /// The handle's text.
-    pub handle: String,
-    /// The holder it resolves to (retired handles never match).
-    pub owner: Address,
-    /// Whether this handle is the owner's name.
-    pub published: bool,
-}
-
 impl Store {
     /// The chain a name belongs to, if any chain's indexer declared it.
     pub async fn chain_named(&self, name: &str) -> Result<Option<i64>, sqlx::Error> {
@@ -222,20 +202,6 @@ impl Store {
             .fetch_optional(&self.pool)
             .await
     }
-
-    /// Live, disclosed handles a search lists, across the chains in scope:
-    /// those a wallet holds, those matching a folded partial query — exact
-    /// first, then prefix, then substring, then trigram-fuzzy — or both.
-    pub async fn search_handles(
-        &self,
-        search: &Search<'_>,
-    ) -> Result<Vec<SearchRow>, sqlx::Error> {
-        search
-            .lookup("")
-            .build_query_as()
-            .fetch_all(&self.pool)
-            .await
-    }
 }
 
 impl ChainStore {
@@ -263,7 +229,7 @@ impl ChainStore {
 }
 
 /// A lookup narrowed, or not, to one chain.
-trait Scoped {
+pub(crate) trait Scoped {
     /// `AND column = chain`, when a chain is named.
     fn scoped(&mut self, column: &'static str, chain: Option<i64>);
 }
@@ -347,75 +313,6 @@ impl Scope {
         statement.push_bind(owner);
         statement.scoped("i.chain_id", self.0);
         statement.push(" ORDER BY i.chain_id, i.platform_id, i.id_node");
-        statement
-    }
-}
-
-/// A search: live, disclosed handles in the chains in scope, narrowed by
-/// whatever the caller named.
-#[derive(Clone, Copy, Debug)]
-pub struct Search<'a> {
-    /// The chain searched, or every chain.
-    pub chain: Option<i64>,
-    /// The platform searched, or every platform.
-    pub platform_id: Option<B256>,
-    /// The holder whose handles are listed, or anyone's.
-    pub owner: Option<Address>,
-    /// Folded partial text: hits rank exact first, then prefix, then
-    /// substring, then trigram similarity.
-    pub folded_query: Option<&'a str>,
-    /// How many hits to answer.
-    pub limit: i64,
-    /// How many hits to skip: a ranking is not a key order.
-    pub offset: i64,
-}
-
-impl Search<'_> {
-    /// The search's statement behind `prefix`, ranked by the text when there
-    /// is one and by handle and chain otherwise.
-    pub fn lookup(&self, prefix: &str) -> Statement {
-        let mut statement =
-            QueryBuilder::new(format!("{prefix}{}", sql::SEARCH_PROJECTION));
-        statement.scoped("h.chain_id", self.chain);
-        if let Some(platform_id) = self.platform_id {
-            statement
-                .push(" AND v.platform_id = ")
-                .push_bind(platform_id);
-        }
-        if let Some(owner) = self.owner {
-            statement.push(" AND h.owner = ").push_bind(owner);
-        }
-        match self.folded_query {
-            Some(query) => {
-                // LIKE metacharacters escaped, so the text matches itself.
-                let like = query
-                    .replace('\\', "\\\\")
-                    .replace('%', "\\%")
-                    .replace('_', "\\_");
-                statement
-                    .push(" AND (v.handle LIKE '%' || ")
-                    .push_bind(like.clone())
-                    .push(r#" || '%' ESCAPE '\' OR v.handle % "#)
-                    .push_bind(query.to_string())
-                    .push(") ORDER BY (v.handle = ")
-                    .push_bind(query.to_string())
-                    .push(") DESC, (v.handle LIKE ")
-                    .push_bind(like.clone())
-                    .push(r#" || '%' ESCAPE '\') DESC, (v.handle LIKE '%' || "#)
-                    .push_bind(like)
-                    .push(r#" || '%' ESCAPE '\') DESC, similarity(v.handle, "#)
-                    .push_bind(query.to_string())
-                    .push(") DESC, v.handle ASC, h.chain_id ASC");
-            }
-            None => {
-                statement.push(" ORDER BY v.handle ASC, h.chain_id ASC");
-            }
-        }
-        statement
-            .push(" LIMIT ")
-            .push_bind(self.limit)
-            .push(" OFFSET ")
-            .push_bind(self.offset);
         statement
     }
 }

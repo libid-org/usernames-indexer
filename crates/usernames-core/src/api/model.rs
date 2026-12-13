@@ -381,10 +381,15 @@ pub struct SearchResults {
     pub owner: Option<Address>,
     /// The page size served.
     pub limit: i64,
-    /// The page start served; a page shorter than `limit` is the last one.
+    /// How many hits the page skipped past `after`, or from the top.
     pub offset: i64,
-    /// Ranked: exact, prefix, substring, fuzzy; then handle and chain.
+    /// Ranked: exact matches by chain and node; then prefix and substring
+    /// matches, shortest first; then fuzzy matches, most similar first;
+    /// ties by handle, chain and node. A holder's handles with no `q` are by
+    /// handle, chain and node.
     pub hits: Vec<SearchHit>,
+    /// Pass as `after` for the next page; absent on the last one.
+    pub next: Option<String>,
 }
 
 /// The handle an event, an amount or a request concerns.

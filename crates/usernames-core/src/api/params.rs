@@ -49,6 +49,12 @@ pub(crate) const LIST_PAGE: Limits = Limits {
     max: 100,
 };
 
+/// A search page: 10 hits, at most 50.
+pub(crate) const SEARCH_PAGE: Limits = Limits {
+    default: 10,
+    max: 50,
+};
+
 /// A page of days: the last 30, at most a year's 366.
 pub const DAYS_PAGE: Limits = Limits {
     default: 30,
@@ -59,9 +65,9 @@ pub const DAYS_PAGE: Limits = Limits {
 /// one the previous page handed out.
 #[derive(Deserialize)]
 pub struct PageParams {
-    chain: Option<String>,
-    before: Option<String>,
-    limit: Option<String>,
+    pub(crate) chain: Option<String>,
+    pub(crate) before: Option<String>,
+    pub(crate) limit: Option<String>,
 }
 
 impl PageParams {

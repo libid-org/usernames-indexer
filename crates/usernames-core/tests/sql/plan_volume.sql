@@ -93,6 +93,9 @@ FROM generate_series(1, 1000) i;
 INSERT INTO names.handle_nodes (chain_id, handle_node, platform_id, handle)
 SELECT 1, handle_node, platform_id, md5(handle_node::text)
 FROM names.handles WHERE chain_id = 1;
+UPDATE names.handles h SET handle = v.handle
+FROM names.handle_nodes v
+WHERE v.chain_id = h.chain_id AND v.handle_node = h.handle_node;
 -- Escrow slots on five chains, as on mainnet, one of the tokens the probes'
 -- 0xee..ee: a list on one chain and in one token then has the other chains'
 -- slots of that token to pass if it seeks across them.
@@ -162,7 +165,7 @@ SELECT 1, 10000 + i, 3, 10000 + i, sha256('spam node'::bytea),
        decode(repeat('ee', 20), 'hex'), 0
 FROM generate_series(1, 10000) i;
 -- Vacuum moves a GIN index's pending entries into it; the rows above wait there.
-SELECT gin_clean_pending_list('names.handle_nodes_handle_trgm_idx');
+SELECT gin_clean_pending_list('names.handles_handle_trgm_idx');
 ANALYZE names.handles, names.ids, names.published, names.events,
         names.address_events, names.handle_nodes,
         names.escrow_held, names.escrow_refundable, names.referrals;
