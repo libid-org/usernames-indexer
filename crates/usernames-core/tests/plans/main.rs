@@ -238,6 +238,9 @@ impl Plan {
     }
 }
 
+/// `EXPLAIN` that runs the statement and counts what each node read.
+pub(crate) const RUN: &str = "EXPLAIN (ANALYZE, TIMING OFF, BUFFERS OFF) ";
+
 /// `EXPLAIN` in front of a statement file.
 pub(crate) fn explain(sql: &str) -> String {
     format!("EXPLAIN {sql}")
