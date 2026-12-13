@@ -928,15 +928,29 @@ async fn search_ranks_exact_prefix_substring() {
         .await
         .answer();
     assert_eq!(page.handles(), ["alicorn"]);
-    // A cursor this search never hands out is refused: not one at all, or a
-    // holder's list cursor on a text search.
+    // A negative offset is refused before it reaches the database.
+    assert_eq!(
+        chains
+            .pool
+            .get_on::<SearchResults>(CHAIN, "/v1/search?q=ali&offset=-1")
+            .await
+            .refusal(),
+        (StatusCode::BAD_REQUEST, ErrorCode::InvalidArgument)
+    );
+    // A cursor this search never hands out is refused: not one at all, a
+    // holder's list cursor on a text search, or a handle holding a NUL.
     let held = SearchCursor {
         group: SearchGroup::Held,
         handle: "ali".to_owned(),
         chain_id: CHAIN,
         handle_node: x.handle_node("ali").unwrap(),
     };
-    for after in ["nonsense".to_owned(), held.to_string()] {
+    let nul = SearchCursor {
+        group: SearchGroup::Exact,
+        handle: "ali\0".to_owned(),
+        ..held.clone()
+    };
+    for after in ["nonsense".to_owned(), held.to_string(), nul.to_string()] {
         assert_eq!(
             chains
                 .pool
