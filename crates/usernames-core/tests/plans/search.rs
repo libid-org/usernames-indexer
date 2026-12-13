@@ -10,7 +10,10 @@ use usernames_core::db::{
     SearchGroup,
 };
 
-use crate::Plan;
+use crate::{
+    Plan,
+    RUN,
+};
 
 /// The prefix group's hits a deep page starts past.
 const DEPTH: i64 = 15_000;
@@ -23,8 +26,6 @@ const PREFIXED: i64 = 20_000;
 /// The hit at [`DEPTH`]: shortest first, so after the 9999 shorter ones and
 /// 5001 of length 9 ('deep10000' to 'deep15000').
 const AT_DEPTH: &str = "deep15000";
-/// `EXPLAIN` that runs the statement and counts what each node read.
-const RUN: &str = "EXPLAIN (ANALYZE, TIMING OFF, BUFFERS OFF) ";
 
 /// Deep search pages over tests/sql/plan_search.sql, run.
 pub(crate) trait SearchPlans {

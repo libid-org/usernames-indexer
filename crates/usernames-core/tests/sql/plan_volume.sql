@@ -164,6 +164,23 @@ SELECT 1, 10000 + i, 3, 10000 + i, sha256('spam node'::bytea),
        CASE WHEN i % 2 = 0 THEN 'held' ELSE 'claimed' END,
        decode(repeat('ee', 20), 'hex'), 0
 FROM generate_series(1, 10000) i;
+-- A busy sender, 0x5a..5a: 5000 deposits over the five chains, each with
+-- its history row. A history page that walked its rows would read them all,
+-- and over several chains a read that skips over the key's leading chain
+-- pays a descent per chain, as in production.
+INSERT INTO names.events
+    (chain_id, block_number, log_index, tx_hash, block_time, kind, handle_node,
+     token, sender, round, amount, refundable_at)
+SELECT 1 + i % 5, 20000 + i, 0, sha256(('busy' || i)::bytea), 20000 + i,
+       'deposited', sha256(('node' || i % 1000)::bytea),
+       substring(sha256(('token' || i % 5)::bytea) FROM 1 FOR 20),
+       decode(repeat('5a', 20), 'hex'), 0, i, i
+FROM generate_series(1, 5000) i;
+INSERT INTO names.address_events
+    (chain_id, address, block_number, log_index, block_time, roles)
+SELECT 1 + i % 5, decode(repeat('5a', 20), 'hex'), 20000 + i, 0, 20000 + i,
+       ARRAY['sender']
+FROM generate_series(1, 5000) i;
 -- Vacuum moves a GIN index's pending entries into it; the rows above wait there.
 SELECT gin_clean_pending_list('names.handles_handle_trgm_idx');
 ANALYZE names.handles, names.ids, names.published, names.events,

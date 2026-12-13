@@ -17,6 +17,7 @@ use sqlx::PgConnection;
 use crate::{
     explain,
     Plan,
+    RUN,
 };
 use usernames_core::db::history::*;
 /// The histories' reads, planned.
@@ -35,13 +36,16 @@ impl HistoryPlans for PgConnection {
             block_number: 10,
             log_index: 0,
         });
+        let limit = 20;
         let page = |chain, before| Page {
             chain,
             before,
-            limit: 20,
+            limit,
         };
         let across: &[&str] = &["address_events_history_idx"];
-        let one: &[&str] = &["address_events_pkey"];
+        // Over five chains, the history index with the chain in its
+        // condition costs about what the key does.
+        let one: &[&str] = &["address_events_pkey|address_events_history_idx"];
         let handle: &[&str] = &["events_handle_history_idx"];
         let mut plans = Vec::new();
         for (name, seeks, statement) in [
@@ -87,6 +91,44 @@ impl HistoryPlans for PgConnection {
             ),
         ] {
             plans.push(Plan::of(self, name, Some(seeks), statement).await);
+        }
+        // The volume's busy sender: a page reads its own rows and the one
+        // that proves more exist, however many the address holds.
+        let busy = Address::repeat_byte(0x5a);
+        let midway = Some(HistoryCursor {
+            block_time: 22_500,
+            chain_id: 3,
+            block_number: 22_500,
+            log_index: 0,
+        });
+        for (name, seeks, statement) in [
+            (
+                "a busy address's history",
+                across,
+                page(None, None).address_lookup(RUN, busy),
+            ),
+            (
+                "a busy address's history, past a cursor",
+                across,
+                page(None, midway).address_lookup(RUN, busy),
+            ),
+            (
+                "a busy address's history, one chain",
+                one,
+                page(Some(1), None).address_lookup(RUN, busy),
+            ),
+            (
+                "a busy address's history, one chain, past a cursor",
+                one,
+                page(Some(1), midway).address_lookup(RUN, busy),
+            ),
+        ] {
+            plans.push(
+                Plan::of(self, name, Some(seeks), statement)
+                    .await
+                    .reading_at_most("address_events_history_idx", limit + 1)
+                    .reading_at_most("address_events_pkey", limit + 1),
+            );
         }
 
         let on_chain = ChainEvents {
