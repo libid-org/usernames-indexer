@@ -211,7 +211,7 @@ expired, it trails the target by more than `ENS_MAX_LAG_BLOCKS`, or it cannot
 say. A request across chains answers from every chain however current,
 each entry naming its chain; `/v1/status` gives each chain's lag. `/health`
 and `/v1/status` never answer `stale`. `stats_backing_off` is the 503 for `STATS_DEADLINE` after a failed
-`/v1/stats` computation, and `busy` the 503 of a request still unanswered at `REQUEST_TIMEOUT`;
+`/v1/stats` computation, and `busy` the 503 of a request still unanswered at `REQUEST_TIMEOUT` or of a read the database stopped at its statement timeout or a `/v1/stats` computation's `STATS_DEADLINE`;
 bad input is `invalid_platform`, `invalid_address`, `invalid_node`,
 `invalid_tx_hash`, `invalid_chain`, `invalid_cursor`, `invalid_argument`, or, for a path or query
 string that does not parse at all, `invalid_path` and `invalid_query`;

@@ -7,13 +7,11 @@ use std::time::Duration;
 
 use usernames_core::db::{
     self,
+    campaign::QUERY_CANCELED,
     stats::Deadline,
     INDEXER_CONNECTIONS,
 };
 use usernames_fixtures::database_url;
-
-/// Postgres' code for a statement its `statement_timeout` cancelled.
-const QUERY_CANCELED: &str = "57014";
 
 /// The read API's statement timeout, short enough for a test to pass it.
 const STATEMENT: Duration = Duration::from_millis(200);
