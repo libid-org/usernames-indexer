@@ -127,6 +127,37 @@ impl Plan {
         self
     }
 
+    /// Panics if the scans of `index` touch more than `most` buffers in all,
+    /// hit or read: the pages a scan steps through, which its row counts
+    /// leave out. Needs [`TOUCH`] output.
+    pub(crate) fn touching_at_most(self, index: &str, most: i64) -> Self {
+        let lines: Vec<&str> = self.text.lines().collect();
+        let touched: i64 = self
+            .scans(index)
+            .into_iter()
+            .filter_map(|at| {
+                let buffers = lines[at + 1..]
+                    .iter()
+                    .take_while(|line| !line.contains("->"))
+                    .find_map(|line| line.trim().strip_prefix("Buffers: shared "))?;
+                Some(
+                    buffers
+                        .split(' ')
+                        .filter_map(|count| count.split_once('='))
+                        .filter(|(kind, _)| matches!(*kind, "hit" | "read"))
+                        .filter_map(|(_, pages)| pages.parse::<i64>().ok())
+                        .sum::<i64>(),
+                )
+            })
+            .sum();
+        let Self { name, text, .. } = &self;
+        assert!(
+            touched <= most,
+            "{name} touches {touched} buffers of {index}, more than {most}:\n{text}"
+        );
+        self
+    }
+
     /// Panics unless the plan cuts the page before it seeks `index`: no scan
     /// of it sits under the outermost `Limit`, so the join runs once per row
     /// served rather than once per row the page was cut from.
@@ -240,6 +271,9 @@ impl Plan {
 
 /// `EXPLAIN` that runs the statement and counts what each node read.
 pub(crate) const RUN: &str = "EXPLAIN (ANALYZE, TIMING OFF, BUFFERS OFF) ";
+/// `EXPLAIN` that runs the statement and counts the buffers each node
+/// touched.
+pub(crate) const TOUCH: &str = "EXPLAIN (ANALYZE, TIMING OFF, BUFFERS) ";
 
 /// `EXPLAIN` in front of a statement file.
 pub(crate) fn explain(sql: &str) -> String {

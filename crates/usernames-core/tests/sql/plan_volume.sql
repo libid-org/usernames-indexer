@@ -244,3 +244,20 @@ FROM generate_series(0, 5) chain, generate_series(1, 20) w,
                                 ELSE 'users' END AS measure) m;
 ANALYZE names.stats_counts, names.stats_totals, names.stats_wallet_days,
         names.stats_firsts;
+-- A lopsided sender, 0x6c..6c: its 10 oldest deposits on chain 1 and 5000
+-- newer ones on chain 2, after the statistics, as an address outside them
+-- looks: the planner sizes it at a few rows on either index.
+INSERT INTO names.events
+    (chain_id, block_number, log_index, tx_hash, block_time, kind, handle_node,
+     token, sender, round, amount, refundable_at)
+SELECT CASE WHEN i <= 10 THEN 1 ELSE 2 END, 30000 + i, 0,
+       sha256(('lopsided' || i)::bytea), 30000 + i, 'deposited',
+       sha256(('node' || i % 1000)::bytea),
+       substring(sha256(('token' || i % 5)::bytea) FROM 1 FOR 20),
+       decode(repeat('6c', 20), 'hex'), 0, i, i
+FROM generate_series(1, 5010) i;
+INSERT INTO names.address_events
+    (chain_id, address, block_number, log_index, block_time, roles)
+SELECT CASE WHEN i <= 10 THEN 1 ELSE 2 END, decode(repeat('6c', 20), 'hex'),
+       30000 + i, 0, 30000 + i, ARRAY['sender']
+FROM generate_series(1, 5010) i;

@@ -18,6 +18,7 @@ use crate::{
     explain,
     Plan,
     RUN,
+    TOUCH,
 };
 use usernames_core::db::history::*;
 /// The histories' reads, planned.
@@ -43,9 +44,7 @@ impl HistoryPlans for PgConnection {
             limit,
         };
         let across: &[&str] = &["address_events_history_idx"];
-        // Over five chains, the history index with the chain in its
-        // condition costs about what the key does.
-        let one: &[&str] = &["address_events_pkey|address_events_history_idx"];
+        let one: &[&str] = &["address_events_pkey"];
         let handle: &[&str] = &["events_handle_history_idx"];
         let mut plans = Vec::new();
         for (name, seeks, statement) in [
@@ -128,6 +127,33 @@ impl HistoryPlans for PgConnection {
                     .await
                     .reading_at_most("address_events_history_idx", limit + 1)
                     .reading_at_most("address_events_pkey", limit + 1),
+            );
+        }
+        // The volume's lopsided sender, which the statistics have not seen:
+        // its page on the chain where it holds few rows touches a few pages
+        // of the key, not every entry it holds on the other chain.
+        let lopsided = Address::repeat_byte(0x6c);
+        let newest_few = Some(HistoryCursor {
+            block_time: 30_005,
+            chain_id: 1,
+            block_number: 30_005,
+            log_index: 0,
+        });
+        for (name, statement) in [
+            (
+                "a lopsided address's history, one chain",
+                page(Some(1), None).address_lookup(TOUCH, lopsided),
+            ),
+            (
+                "a lopsided address's history, one chain, past a cursor",
+                page(Some(1), newest_few).address_lookup(TOUCH, lopsided),
+            ),
+        ] {
+            plans.push(
+                Plan::of(self, name, Some(one), statement)
+                    .await
+                    .touching_at_most("address_events_pkey", 10)
+                    .touching_at_most("address_events_history_idx", 10),
             );
         }
 
