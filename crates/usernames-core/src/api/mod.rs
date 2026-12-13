@@ -577,6 +577,12 @@ async fn search(
         .map(|offset| offset.parse_count("offset"))
         .transpose()?
         .unwrap_or(0);
+    if offset < 0 {
+        return Err(ApiError::bad_request(
+            ErrorCode::InvalidArgument,
+            "offset must not be negative",
+        ));
+    }
     let platform_id = platform
         .as_deref()
         .map(str::parse_platform)

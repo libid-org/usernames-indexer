@@ -147,9 +147,11 @@ impl FromStr for SearchCursor {
         let mut parts = CursorText::of(raw);
         let group = parts.next()?;
         let handle: String = parts.next()?;
+        // No stored handle holds a NUL, and Postgres refuses one in TEXT.
         let handle = hex::decode(handle)
             .ok()
             .and_then(|bytes| String::from_utf8(bytes).ok())
+            .filter(|handle| !handle.contains('\0'))
             .ok_or(InvalidCursor)?;
         let cursor = Self {
             group,
