@@ -5,10 +5,15 @@
 #   docker build --target api     -t usernames-api     .
 
 # === Builder ===
+# Both base images are pinned by the digest of their multi-platform index, so
+# the pin covers every architecture and a build reads the same bytes until
+# Dependabot moves the digest. The builder's Rust is CI's `RUST_VERSION`, and
+# both builds take `--locked`, so they compile exactly Cargo.lock.
+#
 # Pin the builder to bookworm so its glibc matches the bookworm-slim runtime
 # below. A bare `-slim` tag floats to newer Debian, producing binaries that
 # need a newer glibc than the runtime image carries.
-FROM rust:1.97-slim-bookworm AS builder
+FROM rust:1.97.1-slim-bookworm@sha256:2775a09d208ff0d7c1f50490c45b62db929e87ba1dcbc3f2132ac71a704bcdd3 AS builder
 
 RUN apt-get update && apt-get install -y pkg-config && rm -rf /var/lib/apt/lists/*
 
@@ -30,7 +35,7 @@ RUN mkdir -p crates/usernames-core/src crates/usernames-fixtures/src bin/usernam
          echo 'fn main() {}' > "bin/$b/src/main.rs"; \
          touch "bin/$b/src/lib.rs"; \
        done \
-    && cargo build --release -p usernames-indexer -p usernames-api \
+    && cargo build --locked --release -p usernames-indexer -p usernames-api \
     && rm -rf crates/usernames-core/src crates/usernames-fixtures/src bin/usernames-indexer/src bin/usernames-api/src
 
 # ── Layer 2: the real build ──────────────────────────────────────────────────
@@ -44,10 +49,10 @@ COPY crates/usernames-fixtures/src crates/usernames-fixtures/src
 COPY bin/usernames-indexer/src bin/usernames-indexer/src
 COPY bin/usernames-api/src bin/usernames-api/src
 RUN find crates bin -name '*.rs' -exec touch {} + \
-    && cargo build --release -p usernames-indexer -p usernames-api
+    && cargo build --locked --release -p usernames-indexer -p usernames-api
 
 # === Runtime base ===
-FROM debian:bookworm-slim AS runtime
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
 # rustls (postgres TLS and HTTPS RPC alike) reads the system trust store.
 RUN apt-get update && apt-get install -y ca-certificates && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 usernames
