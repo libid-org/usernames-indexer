@@ -36,6 +36,7 @@ use usernames_core::{
         HandleHistory,
         HandleResolution,
         Stats,
+        Status,
     },
     db::{
         self,
@@ -47,6 +48,7 @@ use usernames_core::{
     indexer::{
         Indexer,
         IndexerConfig,
+        RpcUrl,
     },
     nodes::KnownPlatform,
 };
@@ -154,8 +156,13 @@ impl Chain {
 
     /// Run the indexer over the relay.
     fn run(&self, config: IndexerConfig) -> Running {
+        self.run_over(self.relay.url(), config)
+    }
+
+    /// Run the indexer over `rpc`.
+    fn run_over(&self, rpc: RpcUrl, config: IndexerConfig) -> Running {
         let cancel = CancellationToken::new();
-        let indexer = Indexer::new(self.writer.clone(), self.relay.url(), config);
+        let indexer = Indexer::new(self.writer.clone(), rpc, config);
         let task = tokio::spawn(indexer.run(cancel.clone()));
         Running { cancel, task }
     }
@@ -342,6 +349,36 @@ async fn a_deaf_endpoint_is_left_and_the_next_session_catches_up() {
     chain.wait_for_index(bound).await;
 
     assert_eq!(chain.resolve("deafened_1").await, Ok(holder));
+    chain.stop(running).await;
+}
+
+/// A failed call's error names the URL it called, without its
+/// `user:password@` but with the key in its path. The stored error and
+/// `/v1/status` name the endpoint by its setting alone.
+#[tokio::test]
+async fn a_failed_window_names_an_endpoint_with_userinfo_by_its_setting() {
+    let chain = Chain::start(43182).await;
+    let rpc = "http://u:MARKER-A@127.0.0.1:1/v2/MARKER-B"
+        .parse()
+        .expect("an http URL");
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    let running = chain.run_over(rpc, chain.config(1));
+    let stored = watch
+        .until(|state| state.window_error.is_some())
+        .await
+        .window_error
+        .expect("the refused call's error was stored");
+    assert!(stored.contains("<RPC_URL>"), "{stored}");
+    assert!(!stored.contains("MARKER"), "{stored}");
+
+    let status: Status = chain.pool.get("/v1/status").await.answer();
+    let shown = status
+        .chains
+        .iter()
+        .find(|c| c.chain_id == 43182)
+        .and_then(|c| c.last_window_error.clone())
+        .unwrap_or_else(|| panic!("the chain shows its error: {status:?}"));
+    assert!(!shown.contains("MARKER"), "{shown}");
     chain.stop(running).await;
 }
 

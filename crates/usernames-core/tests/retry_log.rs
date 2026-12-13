@@ -48,8 +48,9 @@ impl io::Write for Log {
     }
 }
 
-/// A refused connection's error names the URL it called, key and all, and
-/// the retry logs each failed try.
+/// A refused connection's error names the URL it called, without its
+/// `user:password@` but with the key in its path, and the retry logs each
+/// failed try.
 #[tokio::test]
 async fn the_retry_log_names_no_endpoint() {
     let log = Log::default();
@@ -58,7 +59,9 @@ async fn the_retry_log_names_no_endpoint() {
         .with_ansi(false)
         .with_writer(move || writer.clone())
         .finish();
-    let rpc: RpcUrl = "http://127.0.0.1:1/v2/secret".parse().expect("an http URL");
+    let rpc: RpcUrl = "http://u:MARKER-A@127.0.0.1:1/v2/MARKER-B"
+        .parse()
+        .expect("an http URL");
     let config = IndexerConfig {
         contracts: Contracts {
             registry: Address::ZERO,
@@ -82,5 +85,5 @@ async fn the_retry_log_names_no_endpoint() {
     let log = log.text();
     assert!(log.contains("trying again"), "{log}");
     assert!(log.contains("<RPC_URL>"), "{log}");
-    assert!(!log.contains("secret"), "{log}");
+    assert!(!log.contains("MARKER"), "{log}");
 }

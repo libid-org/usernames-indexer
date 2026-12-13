@@ -73,18 +73,19 @@ fn polling(rpc: &str, poll_interval: &str) -> Result<Config, clap::Error> {
     ])
 }
 
-/// The loop polls over HTTP, so a WebSocket URL is a usage error before
-/// anything connects.
+/// A parser's refusal quotes the value it refused, and an endpoint's URL
+/// often holds its API key: any RPC URL parses, and the configuration
+/// prints none of it.
 #[test]
-fn a_websocket_rpc_url_is_refused_at_parse() {
-    assert!(polling("https://node.example/rpc", "5s").is_ok());
-    for rpc in ["wss://node.example/rpc", "ws://127.0.0.1:8546"] {
-        let refused = polling(rpc, "5s").expect_err(rpc);
-        assert_eq!(
-            refused.kind(),
-            clap::error::ErrorKind::ValueValidation,
-            "{rpc}"
-        );
+fn an_rpc_url_parses_whatever_it_holds_and_prints_none_of_it() {
+    for rpc in [
+        "https://u:MARKER-A@node.example/v2/MARKER-B",
+        "wss://node.example/v2/MARKER-B",
+        "MARKER-C, not a URL",
+    ] {
+        let config = polling(rpc, "5s").expect(rpc);
+        let shown = format!("{config:?}");
+        assert!(!shown.contains("MARKER"), "{shown}");
     }
 }
 
