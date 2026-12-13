@@ -139,6 +139,15 @@ impl ApiError {
         )
     }
 
+    /// A request still unanswered when the API's request timeout ran out.
+    pub fn timed_out() -> Self {
+        Self::refusal(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::Busy,
+            "the request took longer than the API allows; retry it",
+        )
+    }
+
     /// A period that holds no time.
     pub(crate) fn empty_period() -> Self {
         Self::bad_request(ErrorCode::InvalidArgument, "`from` must be before `to`")

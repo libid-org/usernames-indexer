@@ -29,15 +29,18 @@ use tokio::sync::{
     MutexGuard,
 };
 use usernames_core::{
-    api::model::{
-        AddressHistory,
-        AddressResolution,
-        ErrorCode,
-        HandleResolution,
-        HistoryEvent,
-        IdResolution,
-        SearchResults,
-        Status,
+    api::{
+        model::{
+            AddressHistory,
+            AddressResolution,
+            ErrorCode,
+            HandleResolution,
+            HistoryEvent,
+            IdResolution,
+            SearchResults,
+            Status,
+        },
+        SEARCH_MAX_QUERY,
     },
     chain::Contracts,
     db::{
@@ -780,6 +783,15 @@ async fn search_ranks_exact_prefix_substring() {
     assert_eq!(exact.handle_node, x.handle_node("ali").unwrap());
     assert!(exact.published);
     assert_eq!(results.query.as_deref(), Some("ali"));
+
+    // A text at the bound is served, the bound counted after folding.
+    let longest = format!("@{}", "A".repeat(SEARCH_MAX_QUERY));
+    let results: SearchResults = chains
+        .pool
+        .get_on(CHAIN, &format!("/v1/search?q={longest}"))
+        .await
+        .answer();
+    assert!(results.hits.is_empty(), "{results:?}");
 
     // Pages walk the same ranked list; a short page is the last one.
     let page: SearchResults = chains

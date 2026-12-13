@@ -103,6 +103,11 @@ pub const STATS_TTL: Duration = Duration::from_secs(5 * 60);
 /// The lock is held through it, and every request behind it waits that long.
 pub const STATS_DEADLINE: Duration = Duration::from_secs(30);
 
+/// How long a browser-facing request may take by default before the API
+/// answers it with a refusal: past [`STATS_DEADLINE`], so a request waiting
+/// behind a stats computation is answered by the computation first.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
+
 /// `GET /v1/stats` — totals per chain and across them, from one snapshot of
 /// the store.
 pub(crate) async fn stats(State(state): State<AppState>) -> Result<Response, ApiError> {

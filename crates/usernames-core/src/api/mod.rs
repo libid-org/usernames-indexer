@@ -72,6 +72,7 @@ pub use self::{
         KEPT_PER_CHAIN,
     },
     stats::{
+        REQUEST_TIMEOUT,
         STATS_DEADLINE,
         STATS_TTL,
     },
@@ -494,6 +495,13 @@ const SEARCH_MAX_LIMIT: i64 = 50;
 /// would read every disclosed handle. A search by owner reads that wallet's
 /// handles first.
 const SEARCH_MIN_QUERY: usize = 3;
+/// The most characters a folded `q` holds: the longest handle a platform
+/// gives, Google's, is 62. The trigram match's work grows with the query, so
+/// a longer one is refused before the store is read.
+pub const SEARCH_MAX_QUERY: usize = 64;
+/// The most bytes a raw `q` holds before folding, so folding reads a bounded
+/// text whatever spaces or `@` a client sends.
+pub const SEARCH_MAX_QUERY_BYTES: usize = 256;
 /// A search page holds this many hits when the request names no `limit`.
 const SEARCH_DEFAULT_LIMIT: i64 = 10;
 /// How far into a ranked list a search may page. Deeper pages are a scan the
@@ -522,7 +530,19 @@ async fn search(
     let query = match params.q.as_deref() {
         Some(raw) => {
             raw.refuse_nul("q")?;
+            if raw.len() > SEARCH_MAX_QUERY_BYTES {
+                return Err(ApiError::bad_request(
+                    ErrorCode::InvalidArgument,
+                    format!("q must be at most {SEARCH_MAX_QUERY_BYTES} bytes"),
+                ));
+            }
             let folded = nodes::fold_search_query(raw);
+            if folded.chars().count() > SEARCH_MAX_QUERY {
+                return Err(ApiError::bad_request(
+                    ErrorCode::InvalidArgument,
+                    format!("q must be at most {SEARCH_MAX_QUERY} characters"),
+                ));
+            }
             let indexed = folded.chars().filter(char::is_ascii_alphanumeric).count();
             if owner.is_none() && indexed < SEARCH_MIN_QUERY {
                 return Err(ApiError::bad_request(
