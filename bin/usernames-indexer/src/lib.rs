@@ -34,7 +34,7 @@ use usernames_core::{
     indexer::{
         Indexer,
         IndexerConfig,
-        RpcUrl,
+        RpcUrlSetting,
     },
     stop::StopSignals,
 };
@@ -48,9 +48,10 @@ pub struct Config {
     #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
     pub database_url: String,
 
-    /// JSON-RPC endpoint of the chain to follow, `http` or `https`.
+    /// JSON-RPC endpoint of the chain to follow, `http` or `https`. Checked
+    /// when the indexer starts, and named by this setting in its messages.
     #[arg(long, env = "RPC_URL", hide_env_values = true)]
-    pub rpc_url: RpcUrl,
+    pub rpc_url: RpcUrlSetting,
 
     /// The IdentityRegistry ERC1967 proxy address. Typed as an address so
     /// garbage is a usage error before anything connects, not a mid-startup
@@ -136,6 +137,7 @@ impl Config {
         // Pure configuration, checked before anything is touched: `prepare`
         // below may wipe the chain's rows on a version bump, and a refusal has
         // to come before that, not after.
+        let rpc_url = self.rpc_url.url().context("RPC_URL")?;
         let config = IndexerConfig {
             contracts,
             confirmations: self.confirmations,
@@ -146,11 +148,11 @@ impl Config {
             stale_after: self.report_validity()?,
         };
 
-        let provider = config.provider(&self.rpc_url);
+        let provider = config.provider(&rpc_url);
         let chain_id = self
             .check_endpoint(&provider, contracts)
             .await
-            .map_err(|e| anyhow::anyhow!(self.rpc_url.redact(&e)))?;
+            .map_err(|e| anyhow::anyhow!(rpc_url.redact(&e)))?;
 
         // The indexer migrates because the indexer writes. The read API only
         // connects.
@@ -168,7 +170,7 @@ impl Config {
 
         // Startup's own connection: every session of the loop opens its own.
         drop(provider);
-        let indexer = Indexer::new(writer, self.rpc_url, config);
+        let indexer = Indexer::new(writer, rpc_url, config);
         tracing::info!(
             chain_id,
             contract = %contracts.registry,
