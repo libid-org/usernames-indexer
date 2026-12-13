@@ -1459,7 +1459,7 @@ async fn a_failed_computation_refuses_prices_uncached() {
     lock.rollback().await.expect("the lock released");
     assert_eq!(
         failed.refusal(),
-        (StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::Internal)
+        (StatusCode::SERVICE_UNAVAILABLE, ErrorCode::Busy)
     );
     assert_eq!(
         backing_off.refusal(),
