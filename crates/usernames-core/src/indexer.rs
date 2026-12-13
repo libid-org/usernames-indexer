@@ -38,6 +38,7 @@ use crate::{
         Superseded,
         WindowError,
     },
+    events::LogBlock,
     protocol::Protocol,
 };
 
@@ -161,7 +162,7 @@ impl Indexer {
                         log.topic0()
                             .map_or("(none)".to_owned(), ToString::to_string),
                         log.address(),
-                        block_of(log)
+                        log.block_label()
                     ),
                     // A topic this build does not read from the registry or
                     // the splitter: survivable, but not silent, since a new
@@ -175,7 +176,7 @@ impl Indexer {
                     ),
                 },
                 Err(e) => {
-                    anyhow::bail!("undecodable log at block {}: {e}", block_of(log))
+                    anyhow::bail!("undecodable log at block {}: {e}", log.block_label())
                 }
             }
         }
@@ -221,12 +222,6 @@ impl Indexer {
         tracing::info!("usernames indexer shutting down");
         Ok(())
     }
-}
-
-/// A log's block number for a message, or "(pending)" without one.
-fn block_of(log: &Log) -> String {
-    log.block_number
-        .map_or("(pending)".to_owned(), |block| block.to_string())
 }
 
 /// An error and its causes as one line.

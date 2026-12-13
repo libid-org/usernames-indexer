@@ -732,6 +732,19 @@ impl Payload for Log {
     }
 }
 
+/// A log's place, for messages.
+pub(crate) trait LogBlock {
+    /// Its block number, or "(pending)" without one.
+    fn block_label(&self) -> String;
+}
+
+impl LogBlock for Log {
+    fn block_label(&self) -> String {
+        self.block_number
+            .map_or("(pending)".to_owned(), |block| block.to_string())
+    }
+}
+
 impl DisclosedHandle {
     /// The text a `HandleRevealed` carried, when it is a handle hashing to the
     /// node the event names. Other text is dropped and logged without itself.

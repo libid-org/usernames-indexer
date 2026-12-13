@@ -30,6 +30,7 @@ use usernames_core::{
         HandleHistory,
         HistoryEvent,
         Source,
+        Status,
         TxEscrow,
     },
     db,
@@ -51,20 +52,26 @@ use usernames_fixtures::{
 /// The indexed chain, apart from every other suite's.
 const CHAIN: u64 = 43191;
 
-/// The kind, amount, source and source fee of an escrow payment entry; a
-/// forward logs no fee.
-fn paid(event: &HistoryEvent) -> (&'static str, U256, Option<Source>, U256) {
-    match event {
-        HistoryEvent::Deposited {
-            amount,
-            source,
-            source_fee,
-            ..
-        } => ("deposited", *amount, *source, *source_fee),
-        HistoryEvent::Forwarded { amount, source, .. } => {
-            ("forwarded", *amount, *source, U256::ZERO)
+/// An escrow payment entry, as the suite compares it.
+trait Payment {
+    /// The kind, amount, source and source fee; a forward logs no fee.
+    fn paid(&self) -> (&'static str, U256, Option<Source>, U256);
+}
+
+impl Payment for HistoryEvent {
+    fn paid(&self) -> (&'static str, U256, Option<Source>, U256) {
+        match self {
+            Self::Deposited {
+                amount,
+                source,
+                source_fee,
+                ..
+            } => ("deposited", *amount, *source, *source_fee),
+            Self::Forwarded { amount, source, .. } => {
+                ("forwarded", *amount, *source, U256::ZERO)
+            }
+            other => panic!("not a payment: {other:?}"),
         }
-        other => panic!("not a payment: {other:?}"),
     }
 }
 
@@ -193,7 +200,12 @@ async fn indexes_deposits_logged_before_and_after_the_source() {
     ] {
         let path = format!("/v1/tx/{chain_id}/{tx}");
         let answer: TxEscrow = pool.get(&path).await.answer();
-        let entries: Vec<_> = answer.entries.events().into_iter().map(paid).collect();
+        let entries: Vec<_> = answer
+            .entries
+            .events()
+            .into_iter()
+            .map(|event| event.paid())
+            .collect();
         let (kind, amount, source, fee) = expected;
         assert_eq!(
             entries,
@@ -224,34 +236,35 @@ async fn indexes_deposits_logged_before_and_after_the_source() {
     assert_eq!(wire(legacy_held).await["sourceFee"], json!("0"));
 
     // /v1/status serves the recipient and each platform's fee, "0" unset.
-    let (status, body) = pool.served("/v1/status").await;
-    assert!(status.is_success(), "{status}");
-    let body: Value = serde_json::from_slice(&body).expect("JSON");
-    let indexed = body["chains"]
-        .as_array()
-        .expect("chains")
-        .iter()
-        .find(|entry| entry["chainId"] == json!(CHAIN))
+    let status: Status = pool.get("/v1/status").await.answer();
+    let indexed = status
+        .chains
+        .into_iter()
+        .find(|chain| chain.chain_id == CHAIN as i64)
         .expect("the indexed chain");
-    assert_eq!(indexed["sourceFeeRecipient"], json!(RECIPIENT));
+    assert_eq!(indexed.source_fee_recipient, Some(RECIPIENT));
     let fee_of = |platform: KnownPlatform| {
-        indexed["platforms"]
-            .as_array()
-            .expect("platforms")
+        indexed
+            .platforms
             .iter()
-            .find(|entry| entry["platformId"] == json!(platform.id()))
-            .expect("the platform")["sourceFee"]
-            .clone()
+            .find(|entry| entry.platform == platform)
+            .expect("the platform")
+            .source_fee
     };
-    assert_eq!(fee_of(x), json!(SOURCE_FEE.to_string()));
-    assert_eq!(fee_of(KnownPlatform::GitHub), json!("0"));
+    assert_eq!(fee_of(x), Some(U256::from(SOURCE_FEE)));
+    assert_eq!(fee_of(KnownPlatform::GitHub), Some(U256::ZERO));
 
     // The handle's history lists the same sources, newest first.
     let history: HandleHistory = pool
         .get_on(chain_id, "/v1/history/handle/x/nobody_s")
         .await
         .answer();
-    let deposits: Vec<_> = history.entries.events().into_iter().map(paid).collect();
+    let deposits: Vec<_> = history
+        .entries
+        .events()
+        .into_iter()
+        .map(|event| event.paid())
+        .collect();
     assert_eq!(
         deposits,
         [
