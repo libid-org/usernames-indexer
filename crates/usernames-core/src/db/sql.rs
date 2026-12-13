@@ -83,9 +83,16 @@ pub const HANDLE_PROJECTION: &str = include_str!("../../sql/handle_projection.sq
 /// and the chain.
 pub const HANDLE_NODE_PROJECTION: &str =
     include_str!("../../sql/handle_node_projection.sql");
-/// Live, disclosed handles with their id node and display flag; the caller
-/// narrows, orders and pages.
-pub const SEARCH_PROJECTION: &str = include_str!("../../sql/search_projection.sql");
+/// A search page's head: its hits' rows, read for the keys the groups that
+/// follow select; [`SEARCH_PAGE_END`] closes it.
+pub const SEARCH_PAGE: &str = include_str!("../../sql/search_page.sql");
+/// A search page's end: the join from its keys to their rows, in rank order.
+pub const SEARCH_PAGE_END: &str = include_str!("../../sql/search_page_end.sql");
+/// The keys of live, disclosed handles; a search group appends its filters.
+pub const SEARCH_LIVE: &str = include_str!("../../sql/search_live.sql");
+/// The longest live, disclosed handle's length: where a prefix group's walk
+/// over lengths ends.
+pub const SEARCH_LONGEST: &str = include_str!("../../sql/search_longest.sql");
 pub const ESCROW_DEPOSIT: &str = include_str!("../../sql/escrow_deposit.sql");
 pub const ESCROW_BOOK_REFUNDABLE: &str =
     include_str!("../../sql/escrow_book_refundable.sql");

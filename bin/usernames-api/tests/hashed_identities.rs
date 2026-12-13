@@ -309,7 +309,8 @@ async fn unlisted_binds_show_no_text_and_disclosures_stay_shown() {
     assert_eq!(payers.entries.len(), 2, "{payers:?}");
 
     // 5. The privacy scan: no id anywhere, no undisclosed handle anywhere,
-    //    and the disclosed ones only beside their nodes.
+    //    and the disclosed ones only beside their nodes: the disclosure
+    //    and the search copy on the bound handle's row.
     for id in [ALICE_ID, BOB_ID, DAVE_ID] {
         assert_eq!(h.where_found(id).await, Vec::<String>::new(), "id {id}");
     }
@@ -323,7 +324,7 @@ async fn unlisted_binds_show_no_text_and_disclosures_stay_shown() {
     for handle in ["alice_1", "bob_2"] {
         assert_eq!(
             h.where_found(handle).await,
-            ["handle_nodes.handle"],
+            ["handles.handle", "handle_nodes.handle"],
             "{handle}"
         );
     }

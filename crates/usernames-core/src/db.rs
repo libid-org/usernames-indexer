@@ -65,6 +65,7 @@ pub mod page;
 pub mod reads;
 pub mod referral;
 pub mod referrals;
+pub mod search;
 // Each statement is named by its file under `sql/`, which says what it does.
 #[allow(missing_docs)]
 pub mod sql;
@@ -110,8 +111,6 @@ pub use self::{
         HandleNodeRow,
         HandleRow,
         IdentityRow,
-        Search,
-        SearchRow,
     },
     referral::{
         CodeOwner,
@@ -121,6 +120,12 @@ pub use self::{
     referrals::{
         ReferralRow,
         Referrer,
+    },
+    search::{
+        Search,
+        SearchCursor,
+        SearchGroup,
+        SearchRow,
     },
     stats::{
         Candidate,

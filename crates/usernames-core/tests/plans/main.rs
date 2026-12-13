@@ -8,6 +8,7 @@ mod history;
 mod links;
 mod referral;
 mod referrals;
+mod search;
 mod stats;
 mod totals;
 
@@ -25,10 +26,7 @@ use sqlx::{
 use usernames_fixtures::database_url;
 
 use usernames_core::db::{
-    reads::{
-        Scope,
-        Search,
-    },
+    reads::Scope,
     *,
 };
 
@@ -40,6 +38,7 @@ use crate::{
     links::ReferralLinkPlans,
     referral::ReferralPlans,
     referrals::ReferralHistoryPlans,
+    search::SearchPlans,
     stats::StatsPlans,
     totals::TotalsPlans,
 };
@@ -51,6 +50,8 @@ const VOLUME: &str = include_str!("../sql/plan_volume.sql");
 const VACUUM: &str = include_str!("../sql/plan_vacuum.sql");
 /// The campaign read's heavy keys, beside the volume.
 const CAMPAIGN: &str = include_str!("../sql/plan_campaign.sql");
+/// A deep prefix group for the search pages, beside the volume.
+const SEARCH: &str = include_str!("../sql/plan_search.sql");
 
 /// One statement's plan, and the indexes it must seek: `a|b` where either
 /// seeks exactly, `None` where only the row count decides between them.
@@ -93,6 +94,35 @@ impl Plan {
         assert_eq!(
             reads, 1,
             "{name} reads the holder's handles {reads} times:\n{text}"
+        );
+        self
+    }
+
+    /// Panics unless the run plan's scans of `index` read at most `most`
+    /// entries in all: each scan's rows times its loops.
+    pub(crate) fn reading_at_most(self, index: &str, most: i64) -> Self {
+        let read: i64 = self
+            .scans(index)
+            .into_iter()
+            .filter_map(|at| {
+                let line = self.text.lines().nth(at)?;
+                let counts = line.split("(actual ").nth(1)?;
+                let field = |name: &str| -> Option<i64> {
+                    counts
+                        .split(name)
+                        .nth(1)?
+                        .split(|c: char| !c.is_ascii_digit())
+                        .next()?
+                        .parse()
+                        .ok()
+                };
+                Some(field("rows=")? * field("loops=")?)
+            })
+            .sum();
+        let Self { name, text, .. } = &self;
+        assert!(
+            read <= most,
+            "{name} reads {read} entries of {index}, more than {most}:\n{text}"
         );
         self
     }
@@ -269,24 +299,30 @@ impl StorePlans for PgConnection {
                 "search by wallet, any chain",
                 Some(&["handles_owner_chain_node_idx"][..]),
                 Search {
-                    chain: None,
+                    page: Page {
+                        chain: None,
+                        before: None,
+                        limit: 10,
+                    },
                     platform_id: None,
                     owner: Some(owner),
                     folded_query: None,
-                    limit: 10,
                     offset: 0,
                 }
                 .lookup("EXPLAIN "),
             ),
             (
                 "search by wallet on a platform, one chain",
-                Some(&["handles_owner_chain_node_idx"][..]),
+                Some(&["handles_owner_chain_node_idx|handles_live_idx"][..]),
                 Search {
-                    chain: Some(1),
+                    page: Page {
+                        chain: Some(1),
+                        before: None,
+                        limit: 10,
+                    },
                     platform_id: Some(platform),
                     owner: Some(owner),
                     folded_query: None,
-                    limit: 10,
                     offset: 0,
                 }
                 .lookup("EXPLAIN "),
@@ -295,37 +331,46 @@ impl StorePlans for PgConnection {
                 "search by wallet and a short text, any chain",
                 Some(&["handles_owner_chain_node_idx"][..]),
                 Search {
-                    chain: None,
+                    page: Page {
+                        chain: None,
+                        before: None,
+                        limit: 10,
+                    },
                     platform_id: None,
                     owner: Some(owner),
                     folded_query: Some("a"),
-                    limit: 10,
                     offset: 0,
                 }
                 .lookup("EXPLAIN "),
             ),
             (
                 "search by text, any chain",
-                Some(&["handle_nodes_handle_trgm_idx"][..]),
+                Some(&["handles_search_idx", "handles_handle_trgm_idx"][..]),
                 Search {
-                    chain: None,
+                    page: Page {
+                        chain: None,
+                        before: None,
+                        limit: 10,
+                    },
                     platform_id: None,
                     owner: None,
                     folded_query: Some("ali"),
-                    limit: 10,
                     offset: 0,
                 }
                 .lookup("EXPLAIN "),
             ),
             (
                 "search by text on a platform, one chain",
-                Some(&["handle_nodes_handle_trgm_idx"][..]),
+                Some(&["handles_platform_search_idx", "handles_handle_trgm_idx"][..]),
                 Search {
-                    chain: Some(1),
+                    page: Page {
+                        chain: Some(1),
+                        before: None,
+                        limit: 10,
+                    },
                     platform_id: Some(platform),
                     owner: None,
                     folded_query: Some("ali"),
-                    limit: 10,
                     offset: 0,
                 }
                 .lookup("EXPLAIN "),
@@ -417,6 +462,10 @@ async fn every_read_over_the_big_tables_seeks_its_index() {
         .execute(&mut *conn)
         .await
         .expect("the campaign's keys load");
+    sqlx::raw_sql(SEARCH)
+        .execute(&mut *conn)
+        .await
+        .expect("the search's deep group loads");
 
     let mut all = conn.store_plans().await;
     all.extend(conn.history_plans().await);
@@ -428,6 +477,7 @@ async fn every_read_over_the_big_tables_seeks_its_index() {
     all.extend(conn.referral_link_plans().await);
     all.extend(conn.totals_plans().await);
     all.extend(conn.campaign_plans().await);
+    all.extend(conn.search_plans().await);
     for plan in all {
         plan.check();
     }
