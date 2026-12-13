@@ -223,3 +223,34 @@ fn a_listed_tokens_file_that_does_not_parse_is_refused() {
     let refused = config.listed_tokens().expect_err("no file").to_string();
     assert!(refused.contains("STATS_LISTED_TOKENS"), "{refused}");
 }
+
+/// The time limits start only in order: a statement shorter than a stats
+/// computation, and that shorter than a request.
+#[test]
+fn the_time_limits_start_only_in_order() {
+    let parse = |extra: &[&str]| {
+        let mut argv = vec![
+            "usernames-api",
+            "--database-url",
+            "postgres://u:p@127.0.0.1:5432/db",
+        ];
+        argv.extend_from_slice(extra);
+        Config::try_parse_from(argv).expect("parse")
+    };
+    parse(&[])
+        .check_limits()
+        .expect("the defaults are in order");
+    for out_of_order in [
+        &["--database-statement-timeout", "30s"][..],
+        &["--database-statement-timeout", "40s"],
+        &["--stats-deadline", "45s"],
+        &["--request-timeout", "30s"],
+        &["--request-timeout", "5s"],
+    ] {
+        let refused = parse(out_of_order)
+            .check_limits()
+            .expect_err("out of order")
+            .to_string();
+        assert!(refused.contains("must be shorter than"), "{refused}");
+    }
+}

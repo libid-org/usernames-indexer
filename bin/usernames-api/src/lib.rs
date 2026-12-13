@@ -30,7 +30,9 @@ use tokio::{
 
 use alloy::primitives::Address;
 use axum::{
+    error_handling::HandleErrorLayer,
     http::Method,
+    BoxError,
     Router,
 };
 use clap::Parser;
@@ -39,6 +41,10 @@ use libid_signer::{
     SignerSource,
 };
 use tokio_util::sync::CancellationToken;
+use tower::{
+    timeout::TimeoutLayer,
+    ServiceBuilder,
+};
 use tower_http::cors::{
     Any,
     CorsLayer,
@@ -52,8 +58,10 @@ use usernames_core::{
             PartnerKey,
             PersonSecret,
         },
+        error::ApiError,
         PriceSource,
         Prices,
+        REQUEST_TIMEOUT,
         STATS_DEADLINE,
         STATS_TTL,
     },
@@ -62,6 +70,7 @@ use usernames_core::{
         ListedAddress,
         Store,
         DEFAULT_API_CONNECTIONS,
+        DEFAULT_API_STATEMENT_TIMEOUT,
     },
     ens::{
         Domain,
@@ -95,6 +104,22 @@ pub struct Config {
         value_parser = clap::value_parser!(u32).range(1..),
     )]
     pub database_max_connections: u32,
+
+    /// How long one statement may run before the database stops it and frees
+    /// its connection: `10s`, `500ms`. Shorter than `STATS_DEADLINE`; the
+    /// stats and campaign reads set their own deadline per statement.
+    #[arg(
+        long,
+        env = "DATABASE_STATEMENT_TIMEOUT",
+        default_value_t = DEFAULT_API_STATEMENT_TIMEOUT.into(),
+    )]
+    pub database_statement_timeout: humantime::Duration,
+
+    /// How long a `/v1` or gateway request may take before it is answered
+    /// 503 `busy` in the error envelope: `45s`. Longer than `STATS_DEADLINE`,
+    /// which requests behind a stats computation wait.
+    #[arg(long, env = "REQUEST_TIMEOUT", default_value_t = REQUEST_TIMEOUT.into())]
+    pub request_timeout: humantime::Duration,
 
     /// Address the read API listens on.
     #[arg(long, env = "LISTEN_ADDR", default_value = "127.0.0.1:8080")]
@@ -241,6 +266,8 @@ pub struct Service {
     pub gateway: Option<ens::Config>,
     /// The campaign route's keys and secret, when this deployment serves it.
     pub campaign: Option<campaign::Config>,
+    /// How long a `/v1` or gateway request may take before it is refused.
+    pub request_timeout: Duration,
 }
 
 impl Service {
@@ -256,13 +283,22 @@ impl Service {
             app = app.nest(ens::ROUTE_PREFIX, ens::GatewayState::new(gateway).router());
         }
         // One layer over the whole router, after every route is on it: a
-        // `layer` wraps only what is already mounted. Any origin may GET, so a
-        // browser UI or ERC-3668 client calls the API cross-origin.
-        let app = app.layer(
-            CorsLayer::new()
-                .allow_origin(Any)
-                .allow_methods([Method::GET]),
-        );
+        // `layer` wraps only what is already mounted. The timeout sits inside
+        // CORS, so a browser can read its refusal too. Any origin may GET, so
+        // a browser UI or ERC-3668 client calls the API cross-origin.
+        let app = app
+            .layer(
+                ServiceBuilder::new()
+                    .layer(HandleErrorLayer::new(|_: BoxError| async {
+                        ApiError::timed_out()
+                    }))
+                    .layer(TimeoutLayer::new(self.request_timeout)),
+            )
+            .layer(
+                CorsLayer::new()
+                    .allow_origin(Any)
+                    .allow_methods([Method::GET]),
+            );
         // Merged after the layer, so no browser may call it cross-origin: its
         // caller is a server holding a key.
         match campaign {
@@ -296,6 +332,7 @@ impl Config {
     /// The socket and the routes this configuration serves: the store
     /// connected, the gateway configured, the port bound.
     async fn start(self) -> anyhow::Result<(TcpListener, Router)> {
+        self.check_limits()?;
         let pool = self.connect().await?;
         let store = Store::new(pool.clone());
 
@@ -336,6 +373,7 @@ impl Config {
                 .stats_timing(self.stats_ttl.into(), self.stats_deadline.into())
                 .max_lag_blocks(self.ens_max_lag_blocks),
             gateway,
+            request_timeout: self.request_timeout.into(),
         }
         .router();
 
@@ -421,7 +459,32 @@ impl Config {
     /// The read pool, connected: `connect`, not `connect_and_migrate`, since
     /// the schema belongs to the writer.
     pub async fn connect(&self) -> Result<sqlx::PgPool, sqlx::Error> {
-        db::connect(&self.database_url, self.database_max_connections).await
+        db::connect(
+            &self.database_url,
+            self.database_max_connections,
+            self.database_statement_timeout.into(),
+        )
+        .await
+    }
+
+    /// The time limits, refused unless each is shorter than the next: a
+    /// statement than a stats computation, and that than a request. A request
+    /// that times out then leaves no statement running on its connection
+    /// for longer than the statement limit.
+    pub fn check_limits(&self) -> anyhow::Result<()> {
+        let statement: Duration = self.database_statement_timeout.into();
+        let stats: Duration = self.stats_deadline.into();
+        let request: Duration = self.request_timeout.into();
+        if statement >= stats || stats >= request {
+            anyhow::bail!(
+                "DATABASE_STATEMENT_TIMEOUT ({}) must be shorter than STATS_DEADLINE ({}), \
+                 and that shorter than REQUEST_TIMEOUT ({})",
+                self.database_statement_timeout,
+                self.stats_deadline,
+                self.request_timeout
+            );
+        }
+        Ok(())
     }
 
     /// The gateway this configuration describes, or `None` when this

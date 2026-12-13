@@ -52,6 +52,7 @@ use usernames_core::{
     api::{
         model::Status,
         AppState,
+        REQUEST_TIMEOUT,
     },
     db::{
         self,
@@ -1139,6 +1140,7 @@ async fn the_merged_router_keeps_both_halves_intact() {
         api: AppState::new(Store::new(gateway.pool.clone())),
         gateway: Some(gateway.config.clone()),
         campaign: None,
+        request_timeout: REQUEST_TIMEOUT,
     }
     .router();
 

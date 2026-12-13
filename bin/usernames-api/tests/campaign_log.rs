@@ -47,6 +47,7 @@ use usernames_core::{
             ROUTE,
         },
         AppState,
+        REQUEST_TIMEOUT,
     },
     db::Store,
     events::NamesEvent,
@@ -178,6 +179,7 @@ async fn the_campaign_log_holds_no_identifier_node_wallet_or_secret() {
             api: AppState::new(Store::new(suite.pool.clone())),
             gateway: None,
             campaign: Some(campaign),
+            request_timeout: REQUEST_TIMEOUT,
         }
         .router(),
     );

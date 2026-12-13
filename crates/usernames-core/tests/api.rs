@@ -221,3 +221,19 @@ async fn a_malformed_list_request_is_refused_in_the_envelope() {
         assert_eq!(refusal(&path).await, expected, "{path}");
     }
 }
+
+/// A search text longer than any handle is refused before the store is read:
+/// past the folded bound, and past the raw bound before folding.
+#[tokio::test]
+async fn a_search_text_past_its_bound_is_refused_in_the_envelope() {
+    let bad = (StatusCode::BAD_REQUEST, ErrorCode::InvalidArgument);
+    let folded_past = "A".repeat(SEARCH_MAX_QUERY + 1);
+    let raw_past = format!("{}ali", "%20".repeat(SEARCH_MAX_QUERY_BYTES - 2));
+    for path in [
+        format!("/v1/search?q={folded_past}"),
+        format!("/v1/search?q=@{folded_past}"),
+        format!("/v1/search?q={raw_past}"),
+    ] {
+        assert_eq!(refusal(&path).await, bad, "{path}");
+    }
+}

@@ -72,6 +72,7 @@ use usernames_core::{
             ErrorCode,
         },
         AppState,
+        REQUEST_TIMEOUT,
     },
     chain::NATIVE_COIN,
     db::{
@@ -264,6 +265,7 @@ impl Campaign {
             api: AppState::new(Store::new(pool)),
             gateway: None,
             campaign: Some(campaign),
+            request_timeout: REQUEST_TIMEOUT,
         }
         .router();
         Self { router }
@@ -1024,6 +1026,7 @@ async fn without_the_settings_the_route_is_not_served() {
         api: AppState::new(Store::new(pool)),
         gateway: None,
         campaign,
+        request_timeout: REQUEST_TIMEOUT,
     }
     .router();
     let request = Request::post(ROUTE)
