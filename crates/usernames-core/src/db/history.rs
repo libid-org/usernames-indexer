@@ -335,12 +335,65 @@ impl Page<HistoryCursor> {
     /// An address's history page.
     pub fn address_lookup(&self, prefix: &str, address: Address) -> Statement {
         let mut statement = QueryBuilder::new(format!(
-            "{prefix}{} WHERE a.address = ",
+            "{prefix}{} WHERE ",
             sql::ADDRESS_HISTORY_PROJECTION
         ));
-        statement.push_bind(address);
-        self.bound(&mut statement, "a");
+        match self.chain {
+            Some(chain) => self.on_the_key(&mut statement, chain, address),
+            None => {
+                statement.push("a.address = ").push_bind(address);
+                self.across_chains(&mut statement, "a");
+            }
+        }
         statement
+    }
+
+    /// The bounds, the order and the fetch limit of an address's page on one
+    /// chain, all written as row comparisons on the key's columns (chain,
+    /// address, time, block, log), so only the key serves them and the page
+    /// never steps over the address's rows on other chains. A plain
+    /// `chain_id =` or `address =` beside them would let the history index
+    /// serve the same order at about the same cost.
+    fn on_the_key(&self, statement: &mut Statement, chain: i64, address: Address) {
+        statement
+            .push("(a.chain_id, a.address) >= (")
+            .push_bind(chain)
+            .push(", ")
+            .push_bind(address)
+            .push(")");
+        match self.before {
+            Some(before) => {
+                statement
+                    .push(
+                        " AND (a.chain_id, a.address, a.block_time, a.block_number, \
+                         a.log_index) < (",
+                    )
+                    .push_bind(chain)
+                    .push(", ")
+                    .push_bind(address)
+                    .push(", ")
+                    .push_bind(before.block_time)
+                    .push(", ")
+                    .push_bind(before.block_number)
+                    .push(", ")
+                    .push_bind(before.log_index)
+                    .push(")");
+            }
+            None => {
+                statement
+                    .push(" AND (a.chain_id, a.address) <= (")
+                    .push_bind(chain)
+                    .push(", ")
+                    .push_bind(address)
+                    .push(")");
+            }
+        }
+        statement
+            .push(
+                " ORDER BY a.chain_id DESC, a.address DESC, a.block_time DESC, \
+                 a.block_number DESC, a.log_index DESC LIMIT ",
+            )
+            .push_bind(self.fetch());
     }
 
     /// A handle's history page.
@@ -396,10 +449,9 @@ impl Page<HistoryCursor> {
     }
 
     /// The chain, the cursor, the order and the fetch limit. On one chain the
-    /// chain leaves the comparison, so the address table's key (chain,
-    /// address, time) or the node's history index serves the page as one
-    /// backward range; across chains the history index does, with the chain
-    /// in the comparison.
+    /// chain leaves the comparison, so the table's index on the chain and
+    /// time serves the page as one backward range; across chains the chain
+    /// joins the comparison.
     pub(crate) fn bound(&self, statement: &mut Statement, table: &str) {
         match self.chain {
             Some(chain) => {
