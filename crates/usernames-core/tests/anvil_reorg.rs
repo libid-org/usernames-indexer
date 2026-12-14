@@ -23,6 +23,7 @@ use usernames_core::{
         AddressHistory,
         AddressReferrals,
         HandleAmounts,
+        HandleHistory,
         HandleResolution,
         HistoryEvent,
     },
@@ -55,6 +56,7 @@ const LAG_CHAIN: u64 = 43180;
 const LOST_CHAIN: u64 = 43181;
 const TEXT_CHAIN: u64 = 43182;
 const SPLIT_CHAIN: u64 = 43183;
+const HIDDEN_CHAIN: u64 = 43184;
 
 /// Anvil's `finalized` tag trails its head by 64 blocks, so under it every
 /// block of a short test can still be replaced.
@@ -562,4 +564,40 @@ async fn logs_of_another_fork_fail_the_window() {
         .await
         .answer();
     assert_eq!(resolved.bindings.len(), 1, "{resolved:?}");
+}
+
+/// What only a removed block named leaves the node: a deposit below the fork
+/// keeps the node, but no remaining event names its platform or text.
+#[tokio::test]
+async fn text_only_a_removed_block_disclosed_is_withdrawn() {
+    let mut reorged = Reorged::start(HIDDEN_CHAIN).await;
+    let &[_, bob, payer, ..] = reorged.chain.node.accounts() else {
+        panic!("anvil has fewer than three accounts");
+    };
+    let handle = Handle(KnownPlatform::X, "reorg_hidden");
+    reorged.chain.libid.deposit(payer, handle, 40).await;
+    reorged.index().await;
+    let disclosed = reorged
+        .chain
+        .libid
+        .bind(bob, proof(handle, "877"), Disclose::Text, U256::ZERO)
+        .await;
+    reorged.index().await;
+    let node = reorged.chain.libid.node(handle).await;
+    let history: HandleHistory = reorged
+        .get(&format!("/v1/history/node/{node}"))
+        .await
+        .answer();
+    assert_eq!(history.handle.handle.as_deref(), Some("reorg_hidden"));
+
+    reorged.replace_from(disclosed).await;
+    reorged.index().await;
+
+    let history: HandleHistory = reorged
+        .get(&format!("/v1/history/node/{node}"))
+        .await
+        .answer();
+    assert_eq!(history.handle.handle, None, "{history:?}");
+    assert_eq!(history.handle.platform_id, None, "{history:?}");
+    assert_eq!(history.entries.len(), 1, "{history:?}");
 }
