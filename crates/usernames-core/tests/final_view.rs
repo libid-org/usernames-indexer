@@ -153,6 +153,30 @@ async fn a_final_view_withholds_a_chain_whose_newest_binding_is_not_final() {
 }
 
 #[tokio::test]
+async fn a_final_view_answers_a_retirement_once_it_is_final() {
+    let suite = bound().await;
+    suite
+        .apply(
+            MOVED_AT,
+            NamesEvent::retire(KnownPlatform::X, "ann_1", HOLDER),
+        )
+        .await;
+    suite.writer.set_chain_final(MOVED_AT - 1).await;
+    assert_eq!(
+        suite.resolved(Some("final")).await,
+        Err(ErrorCode::HandleNotFinal),
+        "the retirement is not final"
+    );
+
+    suite.writer.set_chain_final(MOVED_AT).await;
+    assert_eq!(
+        suite.resolved(Some("final")).await,
+        Err(ErrorCode::HandleRetired)
+    );
+    suite.done();
+}
+
+#[tokio::test]
 async fn a_final_view_of_a_handle_never_bound_is_not_bound() {
     let suite = bound().await;
     suite.writer.set_chain_final(MOVED_AT).await;
