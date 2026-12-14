@@ -1081,7 +1081,8 @@ async fn a_failed_later_page_is_served_uncached() {
 }
 
 /// The answer's calls share one deadline: a page past it is not waited
-/// for, and the pages read are served, incomplete. A first page past it
+/// for, and the pages read are served, incomplete and uncached: the next
+/// request reads again. A first page past it
 /// leaves the chain `failed`.
 #[tokio::test]
 async fn the_deadline_ends_the_answer() {
@@ -1112,6 +1113,9 @@ async fn the_deadline_ends_the_answer() {
         .expect("the suite's chain");
     assert_eq!(chain.status, BalanceStatus::Ok);
     assert_eq!(chain.tokens.len(), 1);
+    assert_eq!(upstream.calls().len(), 2);
+    api.of_wallet(wallet(0xC3)).await;
+    assert_eq!(upstream.calls().len(), 2, "read again, not served held");
 
     upstream.wait(None, Duration::from_secs(30));
     let late = api.of_wallet(wallet(0xC4)).await;
