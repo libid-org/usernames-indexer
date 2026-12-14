@@ -11,7 +11,6 @@ use std::{
     },
     fmt,
     future::Future,
-    ops::RangeInclusive,
     str::FromStr,
     sync::{
         Mutex,
@@ -27,6 +26,15 @@ use std::{
 use alloy::primitives::{
     Address,
     U512,
+};
+use icu_properties::{
+    props::{
+        DefaultIgnorableCodePoint,
+        GeneralCategory,
+        GeneralCategoryGroup,
+    },
+    CodePointMapData,
+    CodePointSetData,
 };
 use serde::{
     de::{
@@ -74,7 +82,7 @@ const MAX_BODY: usize = 1 << 20;
 const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// How far past the computation's clock a quote's time may be: the clocks
-/// of the source and the indexer differ by seconds, and a quote dated later
+/// of the source and the API differ by seconds, and a quote dated later
 /// than this values nothing.
 const MAX_AHEAD: Duration = Duration::from_secs(5 * 60);
 
@@ -97,25 +105,12 @@ const PRICE_DECIMALS: u8 = 18;
 /// The longest symbol served; a token's creator writes it.
 const MAX_SYMBOL: usize = 32;
 
-/// Characters that reorder text, break a line or take no width, which a
-/// symbol could use to pass for another: the soft hyphen, the Mongolian
-/// vowel separator, zero-width spaces and joiners, the bidi marks,
-/// embeddings, overrides and isolates, the line and paragraph separators,
-/// the word joiner and invisible operators, variation selectors, the byte
-/// order mark and tags.
-const HIDDEN: [RangeInclusive<char>; 11] = [
-    '\u{00AD}'..='\u{00AD}',
-    '\u{180E}'..='\u{180E}',
-    '\u{200B}'..='\u{200F}',
-    '\u{2028}'..='\u{2029}',
-    '\u{202A}'..='\u{202E}',
-    '\u{2060}'..='\u{2064}',
-    '\u{2066}'..='\u{2069}',
-    '\u{FE00}'..='\u{FE0F}',
-    '\u{FEFF}'..='\u{FEFF}',
-    '\u{E0000}'..='\u{E007F}',
-    '\u{E0100}'..='\u{E01EF}',
-];
+/// The general categories a symbol may not hold beside the default
+/// ignorable code points: format characters (Cf), which reorder, join or
+/// tag text without width, and the line and paragraph separators (Zl, Zp).
+const HIDDEN: GeneralCategoryGroup = GeneralCategoryGroup::Format
+    .union(GeneralCategoryGroup::LineSeparator)
+    .union(GeneralCategoryGroup::ParagraphSeparator);
 
 /// Where `/v1/stats` reads USD prices and the chains they are for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -303,9 +298,16 @@ impl ChainNames {
             .into_iter()
             .filter(|(_, name)| Self::fits(name))
             .collect();
-        let mut ids: HashMap<&str, BTreeSet<i64>> = HashMap::new();
+        let mut ids: BTreeMap<&str, BTreeSet<i64>> = BTreeMap::new();
         for (chain_id, name) in &named {
             ids.entry(name).or_default().insert(*chain_id);
+        }
+        for (name, ids) in ids.iter().filter(|(_, ids)| ids.len() > 1) {
+            tracing::warn!(
+                name,
+                ?ids,
+                "chain name given to several chain ids: none is priced"
+            );
         }
         let mut chains = BTreeMap::new();
         for (chain_id, name) in &named {
@@ -492,14 +494,19 @@ struct Answer {
 
 impl Priced {
     /// The symbol as served: at most [`MAX_SYMBOL`] characters, none of
-    /// them a control character or one that reorders or hides text.
+    /// them a control character, a default ignorable code point or one in
+    /// [`HIDDEN`], which a symbol could use to pass for another.
     pub fn symbol(&self) -> Option<String> {
+        let ignorable = CodePointSetData::new::<DefaultIgnorableCodePoint>();
+        let category = CodePointMapData::<GeneralCategory>::new();
         self.symbol
             .as_deref()
             .filter(|symbol| {
                 symbol.chars().count() <= MAX_SYMBOL
                     && !symbol.chars().any(|c| {
-                        c.is_control() || HIDDEN.iter().any(|hidden| hidden.contains(&c))
+                        c.is_control()
+                            || ignorable.contains(c)
+                            || HIDDEN.contains(category.get(c))
                     })
             })
             .map(str::to_string)

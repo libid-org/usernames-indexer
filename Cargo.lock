@@ -5688,6 +5688,7 @@ dependencies = [
  "futures-util",
  "hmac 0.12.1",
  "http-body-util",
+ "icu_properties",
  "libid-contracts",
  "libid-identity",
  "libid-profiles",

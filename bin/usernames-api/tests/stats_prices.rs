@@ -1089,7 +1089,7 @@ async fn a_price_older_than_a_day_is_not_used() {
     suite.done();
 }
 
-/// A price dated more than five minutes past the indexer's clock values
+/// A price dated more than five minutes past the API's clock values
 /// nothing, and one a minute ahead still does: the two clocks differ by
 /// seconds.
 #[tokio::test]

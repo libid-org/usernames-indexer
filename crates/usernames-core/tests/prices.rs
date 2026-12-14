@@ -158,6 +158,22 @@ fn a_symbol_is_served_only_short_and_without_control_characters() {
         '\u{E007F}',
         '\u{E0100}',
         '\u{E01EF}',
+        '\u{034F}',
+        '\u{180B}',
+        '\u{180D}',
+        '\u{180F}',
+        '\u{206A}',
+        '\u{206F}',
+        '\u{061C}',
+        '\u{115F}',
+        '\u{1160}',
+        '\u{17B4}',
+        '\u{17B5}',
+        '\u{3164}',
+        '\u{FFA0}',
+        '\u{FFF9}',
+        '\u{FFFA}',
+        '\u{FFFB}',
     ] {
         assert_eq!(
             symbol(&format!("US{hidden}DC")),
@@ -166,7 +182,14 @@ fn a_symbol_is_served_only_short_and_without_control_characters() {
             u32::from(hidden)
         );
     }
-    assert_eq!(symbol("US\u{00AE}DC").as_deref(), Some("US\u{00AE}DC"));
+    for shown in [
+        "US\u{00AE}DC",
+        "\u{039E}ETH",
+        "\u{20AC}URC",
+        "\u{0414}\u{0418}\u{0412}",
+    ] {
+        assert_eq!(symbol(shown).as_deref(), Some(shown));
+    }
 }
 
 /// A known coin of chain 1 with 18 decimals, priced at `dollars` at
