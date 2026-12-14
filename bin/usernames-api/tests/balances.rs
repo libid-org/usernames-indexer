@@ -884,7 +884,8 @@ async fn only_0x_and_40_hex_digits_is_an_address() {
 }
 
 /// A network the page could not read is `failed`, and the answer is served
-/// uncached: the next request calls again.
+/// uncached: the next request calls again. `complete` still says every page
+/// was read.
 #[tokio::test]
 async fn a_failed_network_is_failed_and_not_cached() {
     let chains = Chains::open().await;
@@ -897,22 +898,12 @@ async fn a_failed_network_is_failed_and_not_cached() {
     let chain = reply.chain();
     assert_eq!(chain.status, BalanceStatus::Failed);
     assert!(chain.tokens.is_empty());
-    api.of_wallet(wallet(0xA4)).await;
+    let again = api.of_wallet(wallet(0xA4)).await.answer();
+    assert!(
+        again.complete,
+        "every page was read, so the answer is complete"
+    );
     assert_eq!(upstream.calls().len(), 2);
-    chains.close().await;
-}
-
-/// A last page that reports a network it could not read leaves the answer
-/// incomplete: that chain's tokens are unread, not zero.
-#[tokio::test]
-async fn a_failed_network_on_the_last_page_leaves_the_answer_incomplete() {
-    let chains = Chains::open().await;
-    let upstream = Upstream::start().await;
-    upstream.page(None, Page::last(vec![Holding::of(NATIVE, ETHER)]).failing());
-    let api = Api::keyed(&chains, &upstream, Limits::default());
-
-    let answer = api.of_wallet(wallet(0xAA)).await.answer();
-    assert!(!answer.complete, "a failed chain was read as complete");
     chains.close().await;
 }
 

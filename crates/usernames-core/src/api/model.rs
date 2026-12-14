@@ -1020,9 +1020,9 @@ pub struct AddressBalances {
     /// Unix seconds of the oldest price the balances are valued at, as in
     /// [`AddressTotals`]; absent when none is priced.
     pub priced_at: Option<i64>,
-    /// False when pages were left unread or a chain was not read: a token
-    /// that is absent then is unread, not zero. When true, an absent coin or
-    /// listed token is zero, priced or not.
+    /// False when pages were left unread: a token that is absent then is
+    /// unread, not zero. When true, an absent coin or listed token on an `ok`
+    /// chain is zero, priced or not; a chain that is not `ok` was not read.
     pub complete: bool,
     /// Every chain the API indexes, by chain id.
     pub chains: Vec<ChainBalances>,
