@@ -27,6 +27,7 @@ http-body-util = "0.1"
 humantime = "2"
 # Unicode properties a served token symbol is checked against.
 icu_properties = "2"
+prometheus-client = "0.25"
 libid-contracts = "0.23"
 libid-identity = { version = "0.23", features = ["node"] }
 libid-profiles = "0.23"
