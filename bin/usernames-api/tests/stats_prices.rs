@@ -433,6 +433,17 @@ impl PricedAmounts for AddressAmounts {
     }
 }
 
+/// The deployment's listed `tokens` on the suite's chain.
+fn listed(tokens: &[Address]) -> Vec<ListedAddress> {
+    tokens
+        .iter()
+        .map(|&address| ListedAddress {
+            chain_id: CHAIN,
+            address,
+        })
+        .collect()
+}
+
 fn ether(tenths: u64) -> U256 {
     U256::from(ETHER / 10 * tenths)
 }
@@ -455,6 +466,7 @@ async fn priced_tokens_are_valued_in_usd() {
     let api = || {
         AppState::new(Store::new(suite.pool.clone()))
             .pricing(mock.source())
+            .listed_tokens(listed(&[USDC]))
             .router()
     };
     let before = api().stats().await;
@@ -630,6 +642,7 @@ async fn days_are_valued_at_the_answers_prices() {
     mock.price(USDC, Coin::priced(0.9998, 6, "USDC"));
     let api = AppState::new(Store::new(suite.pool.clone()))
         .pricing(mock.source())
+        .listed_tokens(listed(&[USDC]))
         .router();
     let deposits = vec![
         NamesEvent::deposited(NATIVE, SENDER, ether(15)),
@@ -800,6 +813,7 @@ async fn escrow_amounts_are_valued_at_the_served_prices() {
 
     let api = AppState::new(Store::new(suite.pool.clone()))
         .pricing(mock.source())
+        .listed_tokens(listed(&[USDC]))
         .router();
     let held: HandleAmounts = api
         .answer(&format!("/v1/escrow/handle/x/dave?chain={CHAIN}"))
@@ -862,6 +876,7 @@ async fn totals_are_valued_at_the_served_prices() {
 
     let totals: AddressTotals = AppState::new(Store::new(suite.pool.clone()))
         .pricing(mock.source())
+        .listed_tokens(listed(&[USDC]))
         .router()
         .answer(&format!("/v1/escrow/totals/{HOLDER}"))
         .await;
@@ -1431,7 +1446,8 @@ async fn a_confidence_dip_keeps_a_token_asked() {
 
 /// `GET /v1/prices` lists each coin the served totals are valued at, by
 /// token, at its USD price per whole token; a token without a confident
-/// price is absent. Clients may keep the answer for the stats' time to live.
+/// price is absent, and one the deployment does not list carries no
+/// symbol. Clients may keep the answer for the stats' time to live.
 #[tokio::test]
 async fn prices_list_the_coins_the_totals_are_valued_at() {
     let suite = Suite::open(&SUITE, CHAIN).await;
@@ -1461,13 +1477,14 @@ async fn prices_list_the_coins_the_totals_are_valued_at() {
 
     let (reply, cache_control) = AppState::new(Store::new(suite.pool.clone()))
         .pricing(mock.source())
+        .listed_tokens(listed(&[USDC]))
         .router()
         .cached::<PriceList>("/v1/prices")
         .await;
-    let price = |token, symbol: &str, decimals, usd: &str| TokenPrice {
+    let price = |token, symbol: Option<&str>, decimals, usd: &str| TokenPrice {
         chain_id: CHAIN,
         token,
-        symbol: Some(symbol.to_string()),
+        symbol: symbol.map(str::to_string),
         decimals,
         price_usd: usd.parse().expect("a price"),
         priced_at,
@@ -1476,13 +1493,86 @@ async fn prices_list_the_coins_the_totals_are_valued_at() {
         reply.answer(),
         PriceList {
             prices: vec![
-                price(USDC, "USDC", 6, "0.9998"),
-                price(DAI, "DAI", 18, "0.000012"),
-                price(NATIVE, "ETH", 18, "2000.5"),
+                price(USDC, Some("USDC"), 6, "0.9998"),
+                price(DAI, None, 18, "0.000012"),
+                price(NATIVE, Some("ETH"), 18, "2000.5"),
             ],
         }
     );
     assert_eq!(cache_control.as_deref(), Some("public, max-age=300"));
+    suite.store().forget().await;
+    suite.done();
+}
+
+/// The source's symbol is served for a listed token and a chain's own coin
+/// alone: a token the deployment does not list carries none in
+/// `/v1/prices`, `/v1/stats` or `/v1/escrow/totals`, whatever its creator
+/// named it, and is valued all the same.
+#[tokio::test]
+async fn a_symbol_names_only_a_listed_token_or_a_chains_own_coin() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let mock = MockSource::start().await;
+    mock.price(NATIVE, Coin::priced(2000.0, 18, "ETH"));
+    mock.price(USDC, Coin::priced(1.0, 6, "USDC"));
+    mock.price(
+        DAI,
+        Coin::priced(1.0, 6, "\u{FF35}\u{FF33}\u{FF24}\u{FF23}"),
+    );
+    let deposits = vec![
+        NamesEvent::deposited(NATIVE, SENDER, ether(10)),
+        NamesEvent::deposited(USDC, PAYER, U256::from(2_000_000u64)),
+        NamesEvent::deposited(DAI, PAYER, U256::from(3_000_000u64)),
+    ];
+    suite.apply_tx(10, deposits).await;
+    suite
+        .apply_tx(
+            11,
+            NamesEvent::bind(HOLDER, KnownPlatform::X, "901", "dave", 5_000, false),
+        )
+        .await;
+    let api = AppState::new(Store::new(suite.pool.clone()))
+        .pricing(mock.source())
+        .listed_tokens(listed(&[USDC]))
+        .router();
+
+    let stats = api.stats().await;
+    let (prices, _) = api.cached::<PriceList>("/v1/prices").await;
+    let totals: AddressTotals = api.answer(&format!("/v1/escrow/totals/{HOLDER}")).await;
+
+    let named = BTreeMap::from([
+        (USDC, Some("USDC".to_string())),
+        (DAI, None),
+        (NATIVE, Some("ETH".to_string())),
+    ]);
+    let flows: BTreeMap<Address, Option<String>> = stats
+        .chain(CHAIN)
+        .total
+        .escrow
+        .deposits
+        .tokens
+        .into_iter()
+        .map(|flow| (flow.token, flow.priced.symbol))
+        .collect();
+    assert_eq!(flows, named);
+    let priced: BTreeMap<Address, Option<String>> = prices
+        .answer()
+        .prices
+        .into_iter()
+        .map(|price| (price.token, price.symbol))
+        .collect();
+    assert_eq!(priced, named);
+    let held: BTreeMap<Address, Option<String>> = totals
+        .chains
+        .into_iter()
+        .flat_map(|chain| chain.tokens)
+        .map(|token| (token.token, token.symbol))
+        .collect();
+    assert_eq!(held, named);
+    assert_eq!(
+        totals.usd.claimable,
+        usd("2005.00"),
+        "the unlisted token is valued without a symbol"
+    );
     suite.store().forget().await;
     suite.done();
 }

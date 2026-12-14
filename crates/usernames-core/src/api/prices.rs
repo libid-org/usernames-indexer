@@ -451,6 +451,15 @@ pub struct Quote {
 }
 
 impl Quote {
+    /// This quote with its symbol only when `named`: a listed token or a
+    /// chain's own coin, whose symbol names that one coin.
+    fn named(self, named: bool) -> Self {
+        Self {
+            symbol: self.symbol.filter(|_| named),
+            ..self
+        }
+    }
+
     /// `amount` token units after the decimals, as a decimal string:
     /// `1500000` at 6 decimals is `1.5`.
     pub(crate) fn value(&self, amount: U512) -> String {
@@ -774,7 +783,8 @@ impl Prices {
     }
 
     /// Prices for `candidates` and the deployment's `listed` coins, asked
-    /// now on the chains the source lists. A coin the source prices with
+    /// now on the chains the source lists. A quote keeps the source's symbol
+    /// only for a `listed` coin or a chain's own coin. A coin the source prices with
     /// confidence takes the new quote, and one it answers otherwise is not
     /// valued until it is again; a request that fails keeps the quotes of
     /// its coins. A quote older than a day, or dated more than
@@ -819,7 +829,8 @@ impl Prices {
         let mut book = self.book();
         for (id, quote) in fresh {
             if let Some(coin) = ids.get(&id) {
-                book.learn(*coin, quote);
+                let named = coin.address == NATIVE_COIN || listed.contains(coin);
+                book.learn(*coin, quote.map(|quote| quote.named(named)));
             }
         }
         let listed: Vec<ListedAddress> = listed
