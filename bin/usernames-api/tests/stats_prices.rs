@@ -97,6 +97,7 @@ use usernames_core::{
 use usernames_fixtures::{
     ChainEntry,
     Events,
+    Log,
     StatsRoute,
     Suite,
     SPLITTER,
@@ -1090,11 +1091,14 @@ async fn a_price_older_than_a_day_is_not_used() {
 }
 
 /// A price dated more than five minutes past the API's clock values
-/// nothing, and one a minute ahead still does: the two clocks differ by
-/// seconds.
+/// nothing and logs a warning naming the coin, and one a minute ahead still
+/// values: the two clocks differ by seconds. No other test here dates a
+/// price ahead, so this one alone reaches the warning's callsite.
 #[tokio::test]
 async fn a_price_dated_ahead_of_the_clock_is_not_used() {
     let suite = Suite::open(&SUITE, CHAIN).await;
+    let log = Log::default();
+    let logging = tracing::subscriber::set_default(log.subscriber(tracing::Level::WARN));
     let mock = MockSource::start().await;
     mock.price(
         NATIVE,
@@ -1128,6 +1132,15 @@ async fn a_price_dated_ahead_of_the_clock_is_not_used() {
     );
     let close = api().stats().await;
     assert_eq!(close.chain(CHAIN).total.escrow.deposits.usd, usd("2000.00"));
+    drop(logging);
+    let warned: Vec<String> = log
+        .text()
+        .lines()
+        .filter(|line| line.contains("price dated past the clock"))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(warned[0].contains(&coin_id(NATIVE)), "{warned:?}");
     suite.store().forget().await;
     suite.done();
 }

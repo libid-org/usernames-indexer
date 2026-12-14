@@ -174,6 +174,15 @@ fn a_symbol_is_served_only_short_and_without_control_characters() {
         '\u{FFF9}',
         '\u{FFFA}',
         '\u{FFFB}',
+        '\u{00A0}',
+        '\u{2000}',
+        '\u{200A}',
+        '\u{3000}',
+        '\u{E000}',
+        '\u{F8FF}',
+        '\u{F0000}',
+        '\u{0378}',
+        '\u{2800}',
     ] {
         assert_eq!(
             symbol(&format!("US{hidden}DC")),
@@ -183,6 +192,7 @@ fn a_symbol_is_served_only_short_and_without_control_characters() {
         );
     }
     for shown in [
+        "USD C",
         "US\u{00AE}DC",
         "\u{039E}ETH",
         "\u{20AC}URC",
