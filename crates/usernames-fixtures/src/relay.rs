@@ -78,14 +78,17 @@ struct Shared {
     forked: watch::Sender<Option<u64>>,
 }
 
-/// The hold after a window's `eth_getLogs` answers. A window asks once per
-/// address batch, so the hold starts at the first other call after them.
+/// Where a hold the test armed stands: after a window's `eth_getLogs`
+/// answers, which a window asks once per address batch, so the hold starts
+/// at the first other call after them, or at a request for one block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hold {
     /// Every call relays.
     Off,
     /// Waiting for an `eth_getLogs` answer for a range holding this block.
     Armed(u64),
+    /// Waiting for an `eth_getBlockByNumber` request for this block.
+    BlockArmed(u64),
     /// An `eth_getLogs` answer went out: the next other call holds.
     LogsRead,
     /// Every call waits until the test releases it.
@@ -220,8 +223,13 @@ impl Relay {
         self.shared.hold.send_replace(Hold::Armed(block));
     }
 
-    /// Return once a window's `eth_getLogs` answers have gone out and the
-    /// call after them is held.
+    /// Hold the first `eth_getBlockByNumber` request for `block`, and every
+    /// call after it, until [`Relay::release`].
+    pub fn hold_block(&self, block: u64) {
+        self.shared.hold.send_replace(Hold::BlockArmed(block));
+    }
+
+    /// Return once the call a hold waits for came and is held.
     pub async fn holding(&self) {
         self.shared
             .hold
@@ -295,13 +303,20 @@ impl Shared {
         let method = serde_json::from_slice(&call).map(|Call { method }| method);
         let logs = method.as_ref().is_ok_and(|method| method == "eth_getLogs");
         let window = serde_json::from_slice::<LogsCall>(&call).ok();
+        let requested = serde_json::from_slice::<BlockCall>(&call)
+            .ok()
+            .and_then(|BlockCall { params, .. }| params.0.as_number());
         if !logs {
             shared.hold.send_if_modified(|hold| match hold {
                 Hold::LogsRead => {
                     *hold = Hold::Holding;
                     true
                 }
-                Hold::Off | Hold::Armed(_) | Hold::Holding => false,
+                Hold::BlockArmed(block) if requested == Some(*block) => {
+                    *hold = Hold::Holding;
+                    true
+                }
+                Hold::Off | Hold::Armed(_) | Hold::BlockArmed(_) | Hold::Holding => false,
             });
         }
         shared
@@ -357,7 +372,11 @@ impl Shared {
                     *hold = Hold::LogsRead;
                     true
                 }
-                Hold::Off | Hold::Armed(_) | Hold::LogsRead | Hold::Holding => false,
+                Hold::Off
+                | Hold::Armed(_)
+                | Hold::BlockArmed(_)
+                | Hold::LogsRead
+                | Hold::Holding => false,
             });
         }
         let forked = *shared.forked.borrow();

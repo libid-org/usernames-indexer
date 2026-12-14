@@ -120,6 +120,15 @@ impl IndexerConfig {
     }
 }
 
+/// How a window of the catch-up ended.
+enum Fetched {
+    /// Committed, with this many new events.
+    Committed(usize),
+    /// Not fetched: a reorg found after its hash was read rolled the chain
+    /// back to this block.
+    RolledBack(u64),
+}
+
 /// What a window writes of the stored protocol values.
 enum ProtocolWrite<'a> {
     /// Nothing: the stored values still hold.
@@ -350,10 +359,13 @@ impl<'a> Session<'a> {
             .transpose()?;
         let final_block = config.final_block(head.number, tagged);
         indexer.writer.set_chain_final(final_block).await;
-        if let Some(fork) = self.fork(&head).await? {
-            from = fork + 1;
-        }
         let target = config.target(head.number);
+        // A cycle with a window compares after the first hash it reads.
+        if from > target {
+            if let Some(fork) = self.fork(&head).await? {
+                from = fork + 1;
+            }
+        }
         // `head` is how far the chain has grown, `target` how far this loop
         // intends to get. A reader measuring staleness must use the second:
         // the cursor is never advanced past it.
@@ -363,17 +375,7 @@ impl<'a> Session<'a> {
             .await;
 
         let mut total = 0usize;
-        // Whether the newest kept hash was compared with the chain since it
-        // was kept: a reorg between two windows, or while one is read,
-        // leaves an older fork's hash under a newer one's, which the next
-        // cycle's comparison of the newest alone never reads.
-        let mut compared = true;
         while from <= target && !cancel.is_cancelled() {
-            if !compared {
-                if let Some(fork) = self.fork(&head).await? {
-                    from = fork + 1;
-                }
-            }
             let to = config.window_end(from, target);
             // Renewed before the fetch as well as after the commit: the fetch
             // is the slow part, and a report expiring during it would refuse
@@ -387,9 +389,13 @@ impl<'a> Session<'a> {
             let span = to - from + 1;
             let hash =
                 (to == target || to.saturating_add(span) >= final_block).then_some(&head);
-            compared = hash.is_none();
-            total += self.commit_fetched(from, to, target, hash).await?;
-            from = to + 1;
+            match self.commit_fetched(from, to, target, hash).await? {
+                Fetched::Committed(events) => {
+                    total += events;
+                    from = to + 1;
+                }
+                Fetched::RolledBack(fork) => from = fork + 1,
+            }
         }
         indexer.writer.set_window_error(None).await;
         if total > 0 {
@@ -398,8 +404,10 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
-    /// Fetch blocks `from..=to` and commit them with the cursor; how many
-    /// events were new. An event that can change a protocol value marks the
+    /// Fetch blocks `from..=to` and commit them with the cursor, and how many
+    /// events were new; or, when the window keeps a hash, the block a reorg
+    /// found after that hash was read rolled the chain back to, with nothing
+    /// fetched. An event that can change a protocol value marks the
     /// values stale, and the window that reaches `target` reads them again
     /// at its end, which takes in every change before it: a replay reads
     /// once, at the head, not at blocks an endpoint may no longer hold. The
@@ -410,13 +418,20 @@ impl<'a> Session<'a> {
         to: u64,
         target: u64,
         keep_hash: Option<&Head>,
-    ) -> anyhow::Result<usize> {
+    ) -> anyhow::Result<Fetched> {
         // Read before the logs: a reorg between the two reads then leaves
         // the replaced fork's hash kept, which the next comparison finds.
+        // The newest kept hash is compared after it: a reorg before the read
+        // leaves this window's hash the new fork's, over a kept hash nothing
+        // would compare again.
         let hash = match keep_hash {
-            Some(head) => Some(self.hash_of(head, to).await?.with_context(|| {
-                format!("block {to} is past the chain's head, which moved back while the window was read")
-            })?),
+            Some(head) => {
+                let hash = self.held_hash(head, to).await?;
+                if let Some(fork) = self.fork(head).await? {
+                    return Ok(Fetched::RolledBack(fork));
+                }
+                Some(hash)
+            }
             None => None,
         };
         let logs = self.fetch(from, to).await?;
@@ -450,7 +465,7 @@ impl<'a> Session<'a> {
             self.stale = false;
             self.outdated = false;
         }
-        Ok(applied)
+        Ok(Fetched::Committed(applied))
     }
 
     /// Compare the newest kept hash with the chain, and on a difference walk

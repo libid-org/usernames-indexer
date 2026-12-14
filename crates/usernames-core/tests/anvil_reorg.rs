@@ -58,6 +58,7 @@ const TEXT_CHAIN: u64 = 43182;
 const SPLIT_CHAIN: u64 = 43183;
 const HIDDEN_CHAIN: u64 = 43184;
 const SHORT_CHAIN: u64 = 43185;
+const GAP_CHAIN: u64 = 43186;
 
 /// Anvil's `finalized` tag trails its head by 64 blocks, so under it every
 /// block of a short test can still be replaced.
@@ -391,6 +392,51 @@ async fn a_reorg_while_a_window_is_read_is_rolled_back_before_the_next() {
 
     let (status, _) = reorged
         .get::<HandleResolution>("/v1/resolve/handle/x/reorg_race")
+        .await
+        .refusal();
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// A reorg that lands after the newest kept hash was compared and before
+/// the next window reads its own hash is found by the comparison after that
+/// read: the window's hash is the new fork's, and nothing would compare the
+/// replaced one again.
+#[tokio::test]
+async fn a_reorg_before_a_window_reads_its_hash_is_rolled_back() {
+    let mut reorged = Reorged::start(GAP_CHAIN).await;
+    let alice = reorged.chain.node.accounts()[1];
+    let bound = reorged
+        .chain
+        .libid
+        .bind(
+            alice,
+            proof(Handle(KnownPlatform::X, "reorg_gap"), "899"),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    reorged.index().await;
+    let indexed = reorged.cursor().await;
+    // Three windows of three blocks to catch up: the first ends below the
+    // head, so it reads its hash with a call of its own.
+    let provider = &reorged.chain.node.provider;
+    provider.anvil_mine(Some(9), None).await.expect("mine");
+    let relay = Relay::start(reorged.chain.node.rpc()).await;
+    relay.hold_block(indexed + 3);
+    let mut following = reorged
+        .chain
+        .follow_over(&reorged.pool, REVERSIBLE, relay.url())
+        .await;
+
+    relay.holding().await;
+    reorged.replace_from(bound).await;
+    let head = provider.get_block_number().await.expect("head");
+    relay.release();
+    following.watch.cursor_at(head - 1).await;
+    following.stop().await;
+
+    let (status, _) = reorged
+        .get::<HandleResolution>("/v1/resolve/handle/x/reorg_gap")
         .await
         .refusal();
     assert_eq!(status, StatusCode::NOT_FOUND);
