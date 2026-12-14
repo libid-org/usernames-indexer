@@ -69,8 +69,6 @@ pub const PUBLISH: &str = include_str!("../../sql/publish.sql");
 pub const WITHDRAW_NAME: &str = include_str!("../../sql/withdraw_name.sql");
 pub const PUBLISHED_NAME: &str = include_str!("../../sql/published_name.sql");
 pub const RETIRE_HANDLE: &str = include_str!("../../sql/retire_handle.sql");
-/// The filter a final handle read adds to [`HANDLE_PROJECTION`].
-pub const HANDLE_FINAL: &str = include_str!("../../sql/handle_final.sql");
 pub const ENS_ANSWER: &str = include_str!("../../sql/ens_answer.sql");
 pub const CHAIN_NAMES_TAKEN: &str = include_str!("../../sql/chain_names_taken.sql");
 /// The names the chain goes by in an ENS name.

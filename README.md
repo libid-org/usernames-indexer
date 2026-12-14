@@ -107,7 +107,7 @@ moves.
 
 | Endpoint | Answers |
 |---|---|
-| `GET /v1/resolve/handle/{platform}/{handle}` | The wallet a handle resolves to (`resolveHandle`) on each chain it is bound on, each with the id node it pairs with and the `block` of its last bind, a re-proof included. The handle is hashed here into its node. `?view=final` answers only from chains whose newest binding is at or below their `finalBlock`; a chain with a newer binding, or no final block yet, answers nothing, and when no final binding answers while such a chain exists, the refusal is `handle_not_final` |
+| `GET /v1/resolve/handle/{platform}/{handle}` | The wallet a handle resolves to (`resolveHandle`) on each chain it is bound on, each with the id node it pairs with and the `block` of its last bind, a re-proof included. The handle is hashed here into its node. `?view=final` answers only from chains whose newest binding is at or below their `finalBlock`; a chain with a newer binding, or no final block yet, answers nothing, and names each such chain in `withheld`; a holder read across chains is complete only while `withheld` is empty. When no final binding answers while such a chain exists, the refusal is `handle_not_final` |
 | `GET /v1/resolve/handle-node/{handleNode}` | The same, by node |
 | `GET /v1/resolve/id-node/{idNode}` | The wallet an id node resolves to (`resolveId`) on each chain it is bound on, each with the handle node that account holds now. The client hashes the id (`libid-identity`, or `idNode` in `@libid/contracts`) and sends its node |
 | `GET /v1/resolve/address/{address}` | Every identity a wallet proved on every chain, by id node, with `resolves`, and `published` on the one whose handle is the wallet's name (`primaryHandleOf`) |

@@ -28,6 +28,11 @@ const CHAIN: i64 = 31412;
 
 static SUITE: Mutex<()> = Mutex::const_new(());
 
+/// A second chain, for a handle bound on both.
+const OTHER_CHAIN: i64 = 31413;
+
+static OTHER_SUITE: Mutex<()> = Mutex::const_new(());
+
 const HOLDER: Address = Address::repeat_byte(0xA1);
 
 const NEXT_HOLDER: Address = Address::repeat_byte(0xA2);
@@ -173,6 +178,54 @@ async fn a_final_view_answers_a_retirement_once_it_is_final() {
         suite.resolved(Some("final")).await,
         Err(ErrorCode::HandleRetired)
     );
+    suite.done();
+}
+
+#[tokio::test]
+async fn a_final_view_names_the_chains_it_withheld() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let other = Suite::open(&OTHER_SUITE, OTHER_CHAIN).await;
+    suite
+        .apply_tx(
+            BOUND_AT,
+            NamesEvent::bind(HOLDER, KnownPlatform::X, "7", "fin_w", 1_000, true),
+        )
+        .await;
+    other
+        .apply_tx(
+            MOVED_AT,
+            NamesEvent::bind(NEXT_HOLDER, KnownPlatform::X, "8", "fin_w", 2_000, true),
+        )
+        .await;
+    suite.writer.set_chain_final(BOUND_AT).await;
+    other.writer.set_chain_final(MOVED_AT - 1).await;
+
+    let read = |view: &'static str| {
+        let pool = suite.pool.clone();
+        async move {
+            let reply = pool
+                .get::<HandleResolution>(&format!(
+                    "/v1/resolve/handle/x/fin_w?view={view}"
+                ))
+                .await;
+            let resolution = reply.body.expect("both chains bind the handle");
+            let holders: Vec<(i64, Address)> = resolution
+                .bindings
+                .iter()
+                .map(|binding| (binding.chain_id, binding.owner))
+                .collect();
+            (holders, resolution.withheld)
+        }
+    };
+    assert_eq!(
+        read("final").await,
+        (vec![(CHAIN, HOLDER)], vec![OTHER_CHAIN])
+    );
+    assert_eq!(
+        read("latest").await,
+        (vec![(CHAIN, HOLDER), (OTHER_CHAIN, NEXT_HOLDER)], vec![])
+    );
+    other.done();
     suite.done();
 }
 

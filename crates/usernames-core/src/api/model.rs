@@ -284,6 +284,11 @@ pub struct HandleResolution {
     pub handle_node: B256,
     /// One per chain, in chain order; never empty.
     pub bindings: Vec<HandleBinding>,
+    /// Under `?view=final`: the chains left out because their newest bind
+    /// or retirement at the node is not final yet, in chain order. A holder
+    /// read across chains is complete only while this is empty.
+    #[serde(default)]
+    pub withheld: Vec<i64>,
 }
 
 /// One chain's answer to `resolveId`.
