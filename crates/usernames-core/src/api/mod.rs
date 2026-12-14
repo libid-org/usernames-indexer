@@ -255,13 +255,22 @@ impl AppState {
     ) -> Result<Json<HandleResolution>, ApiError> {
         let rows = self.store.resolve_handle(chain, handle_node, view).await?;
         let Some(first) = rows.first() else {
-            return Err(ApiError::not_found(
-                ErrorCode::HandleNotBound,
-                match view {
-                    View::Latest => "nothing is bound under this node",
-                    View::Final => "no final binding under this node",
-                },
-            ));
+            let pending = view == View::Final
+                && !self
+                    .store
+                    .resolve_handle(chain, handle_node, View::Latest)
+                    .await?
+                    .is_empty();
+            return Err(match pending {
+                true => ApiError::not_found(
+                    ErrorCode::HandleNotFinal,
+                    "the binding under this node is not final yet",
+                ),
+                false => ApiError::not_found(
+                    ErrorCode::HandleNotBound,
+                    "nothing is bound under this node",
+                ),
+            });
         };
         let platform_id = first.platform_id;
         let bindings: Vec<HandleBinding> = rows
