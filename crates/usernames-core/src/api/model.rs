@@ -968,7 +968,8 @@ pub struct TokenTotals {
     /// The token; EIP-7528 `0xEeee…EEeE` is the chain's own coin.
     pub token: Address,
     /// The token's symbol, as its creator wrote it: text to show, never
-    /// markup. Absent when unpriced or not plain.
+    /// markup. Listed tokens and chains' own coins only; absent for any
+    /// other token, when unpriced or when not plain.
     pub symbol: Option<String>,
     /// The token's decimals; absent when unpriced.
     pub decimals: Option<u8>,
@@ -1062,7 +1063,8 @@ pub struct TokenBalance {
     /// The token; EIP-7528 `0xEeee…EEeE` is the chain's own coin.
     pub token: Address,
     /// The token's symbol, as its creator wrote it: text to show, never
-    /// markup. Absent when unpriced or not plain.
+    /// markup. Listed tokens and chains' own coins only; absent for any
+    /// other token, when unpriced or when not plain.
     pub symbol: Option<String>,
     /// The token's decimals; absent when unpriced.
     pub decimals: Option<u8>,
@@ -1486,7 +1488,8 @@ pub struct TokenFlow {
     /// Distinct wallets that made them, as the list that holds this one
     /// names them.
     pub wallets: i64,
-    /// The token's name and `amount`'s worth; absent when unpriced.
+    /// `amount`'s worth, and for a listed token or the chain's coin its
+    /// symbol; absent when unpriced.
     #[serde(flatten)]
     pub priced: TokenValue,
 }
@@ -1497,7 +1500,8 @@ pub struct TokenFlow {
 #[serde(rename_all = "camelCase")]
 pub struct TokenValue {
     /// The token's symbol, as its creator wrote it: text to show, never
-    /// markup. Absent when not plain.
+    /// markup. Listed tokens and chains' own coins only; absent for any
+    /// other token or when not plain.
     pub symbol: Option<String>,
     /// The token's decimals.
     pub decimals: Option<u8>,
@@ -1527,7 +1531,8 @@ pub struct TokenPrice {
     /// The token; EIP-7528 `0xEeee…EEeE` is the chain's own coin.
     pub token: Address,
     /// The token's symbol, as its creator wrote it: text to show, never
-    /// markup. Absent when not plain.
+    /// markup. Listed tokens and chains' own coins only; absent for any
+    /// other token or when not plain.
     pub symbol: Option<String>,
     /// The token's decimals.
     pub decimals: u8,

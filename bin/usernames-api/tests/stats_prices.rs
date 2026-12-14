@@ -6,7 +6,8 @@
 //! leaves out is not priced, a token priced once keeps its place among
 //! the coins asked, fee income is valued at the chain coin's price, and
 //! escrow amounts are valued at the prices served, or answer unpriced when
-//! the computation fails. `GET /v1/prices` lists the prices served, and
+//! the computation fails. A coin with a twin is priced as its twin, on a
+//! chain the source does not list. `GET /v1/prices` lists the prices served, and
 //! refuses uncached while the computation fails.
 //!
 //! Runs against the Postgres at `DATABASE_URL`, and fails without it.
@@ -77,6 +78,8 @@ use usernames_core::{
         },
         AppState,
         PriceSource,
+        PriceTwin,
+        PriceTwins,
         Prices,
         KEPT_PER_CHAIN,
         STATS_DEADLINE,
@@ -111,6 +114,16 @@ const LISTED_NAME: &str = "TestChain";
 const CHAIN_NAME: &str = "testchain";
 
 static SUITE: Mutex<()> = Mutex::const_new(());
+
+/// A mainnet chain the source lists, whose coins the suite chain's coins
+/// may be priced as.
+const MAINNET: i64 = 1;
+/// The mainnet chain's entry in the source's chain list.
+const MAINNET_LISTED_NAME: &str = "Ethereum";
+/// The mainnet chain's name in the source's coin ids.
+const MAINNET_NAME: &str = "ethereum";
+/// USDC on the mainnet chain, the suite chain's `USDC` twin.
+const MAINNET_USDC: Address = Address::repeat_byte(0x15);
 
 /// The chain's own coin, as the escrow names it (EIP-7528).
 const NATIVE: Address = address!("EeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE");
@@ -189,12 +202,17 @@ struct Book {
 
 /// The source's id of a token on the suite's chain.
 fn coin_id(token: Address) -> String {
+    coin_id_on(CHAIN_NAME, token)
+}
+
+/// The source's id of a token on the chain it names `chain`.
+fn coin_id_on(chain: &str, token: Address) -> String {
     let token = if token == NATIVE {
         Address::ZERO
     } else {
         token
     };
-    format!("{CHAIN_NAME}:{token:#x}")
+    format!("{chain}:{token:#x}")
 }
 
 /// `GET /prices/current/<coins>`: the coins the book prices, or a 503
@@ -264,6 +282,14 @@ impl MockSource {
         drop(book);
     }
 
+    /// The source prices `token` on the chain it names `chain` at `coin`
+    /// from now on.
+    fn price_on(&self, chain: &str, token: Address, coin: Coin) {
+        let mut book = self.book.lock().expect("the book");
+        book.coins.insert(coin_id_on(chain, token), coin);
+        drop(book);
+    }
+
     /// The source answers `coin` under `id` in every answer from now on,
     /// asked or not.
     fn answer_unasked(&self, id: &str, coin: Coin) {
@@ -314,6 +340,11 @@ impl MockSource {
     /// Prices from this source.
     fn source(&self) -> Arc<Prices> {
         Arc::new(Prices::mock(PriceSource::DefiLlama, &self.base))
+    }
+
+    /// Prices from this source, each coin of `twins` asked as its twin.
+    fn source_twinned(&self, twins: PriceTwins) -> Arc<Prices> {
+        Arc::new(Prices::mock(PriceSource::DefiLlama, &self.base).twins(twins))
     }
 }
 
@@ -433,6 +464,17 @@ impl PricedAmounts for AddressAmounts {
     }
 }
 
+/// The deployment's listed `tokens` on the suite's chain.
+fn listed(tokens: &[Address]) -> Vec<ListedAddress> {
+    tokens
+        .iter()
+        .map(|&address| ListedAddress {
+            chain_id: CHAIN,
+            address,
+        })
+        .collect()
+}
+
 fn ether(tenths: u64) -> U256 {
     U256::from(ETHER / 10 * tenths)
 }
@@ -455,6 +497,7 @@ async fn priced_tokens_are_valued_in_usd() {
     let api = || {
         AppState::new(Store::new(suite.pool.clone()))
             .pricing(mock.source())
+            .listed_tokens(listed(&[USDC]))
             .router()
     };
     let before = api().stats().await;
@@ -630,6 +673,7 @@ async fn days_are_valued_at_the_answers_prices() {
     mock.price(USDC, Coin::priced(0.9998, 6, "USDC"));
     let api = AppState::new(Store::new(suite.pool.clone()))
         .pricing(mock.source())
+        .listed_tokens(listed(&[USDC]))
         .router();
     let deposits = vec![
         NamesEvent::deposited(NATIVE, SENDER, ether(15)),
@@ -777,9 +821,10 @@ async fn a_failed_first_request_prices_nothing() {
     suite.done();
 }
 
-/// An escrow amount of a priced token carries its symbol, decimals, value
-/// and USD at the prices `/v1/stats` serves, and the answer their
-/// `pricedAt`; any other token answers raw units.
+/// An escrow amount of a priced token carries its decimals, value and USD,
+/// and a listed token or the chain's coin its symbol, at the prices
+/// `/v1/stats` serves, and the answer their `pricedAt`; any other token
+/// answers raw units.
 #[tokio::test]
 async fn escrow_amounts_are_valued_at_the_served_prices() {
     let suite = Suite::open(&SUITE, CHAIN).await;
@@ -800,6 +845,7 @@ async fn escrow_amounts_are_valued_at_the_served_prices() {
 
     let api = AppState::new(Store::new(suite.pool.clone()))
         .pricing(mock.source())
+        .listed_tokens(listed(&[USDC]))
         .router();
     let held: HandleAmounts = api
         .answer(&format!("/v1/escrow/handle/x/dave?chain={CHAIN}"))
@@ -862,6 +908,7 @@ async fn totals_are_valued_at_the_served_prices() {
 
     let totals: AddressTotals = AppState::new(Store::new(suite.pool.clone()))
         .pricing(mock.source())
+        .listed_tokens(listed(&[USDC]))
         .router()
         .answer(&format!("/v1/escrow/totals/{HOLDER}"))
         .await;
@@ -1281,8 +1328,8 @@ async fn a_value_past_the_arithmetic_leaves_its_token_unpriced() {
     suite.done();
 }
 
-/// A symbol is its creator's text: one past 32 characters is not served,
-/// and the token is still valued.
+/// A symbol is its creator's text: a listed token's one past 32 characters
+/// is not served, and the token is still valued.
 #[tokio::test]
 async fn a_long_symbol_is_not_served() {
     let suite = Suite::open(&SUITE, CHAIN).await;
@@ -1297,6 +1344,7 @@ async fn a_long_symbol_is_not_served() {
 
     let stats = AppState::new(Store::new(suite.pool.clone()))
         .pricing(mock.source())
+        .listed_tokens(listed(&[USDC]))
         .router()
         .stats()
         .await;
@@ -1431,7 +1479,8 @@ async fn a_confidence_dip_keeps_a_token_asked() {
 
 /// `GET /v1/prices` lists each coin the served totals are valued at, by
 /// token, at its USD price per whole token; a token without a confident
-/// price is absent. Clients may keep the answer for the stats' time to live.
+/// price is absent, and one the deployment does not list carries no
+/// symbol. Clients may keep the answer for the stats' time to live.
 #[tokio::test]
 async fn prices_list_the_coins_the_totals_are_valued_at() {
     let suite = Suite::open(&SUITE, CHAIN).await;
@@ -1461,13 +1510,14 @@ async fn prices_list_the_coins_the_totals_are_valued_at() {
 
     let (reply, cache_control) = AppState::new(Store::new(suite.pool.clone()))
         .pricing(mock.source())
+        .listed_tokens(listed(&[USDC]))
         .router()
         .cached::<PriceList>("/v1/prices")
         .await;
-    let price = |token, symbol: &str, decimals, usd: &str| TokenPrice {
+    let price = |token, symbol: Option<&str>, decimals, usd: &str| TokenPrice {
         chain_id: CHAIN,
         token,
-        symbol: Some(symbol.to_string()),
+        symbol: symbol.map(str::to_string),
         decimals,
         price_usd: usd.parse().expect("a price"),
         priced_at,
@@ -1476,13 +1526,95 @@ async fn prices_list_the_coins_the_totals_are_valued_at() {
         reply.answer(),
         PriceList {
             prices: vec![
-                price(USDC, "USDC", 6, "0.9998"),
-                price(DAI, "DAI", 18, "0.000012"),
-                price(NATIVE, "ETH", 18, "2000.5"),
+                price(USDC, Some("USDC"), 6, "0.9998"),
+                price(DAI, None, 18, "0.000012"),
+                price(NATIVE, Some("ETH"), 18, "2000.5"),
             ],
         }
     );
     assert_eq!(cache_control.as_deref(), Some("public, max-age=300"));
+    suite.store().forget().await;
+    suite.done();
+}
+
+/// The source's symbol is served for a listed token and a chain's own coin
+/// alone: a token the deployment does not list carries none in
+/// `/v1/prices`, `/v1/stats`, `/v1/escrow/totals` or a paged escrow list,
+/// whatever its creator named it, and is valued all the same.
+#[tokio::test]
+async fn a_symbol_names_only_a_listed_token_or_a_chains_own_coin() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let mock = MockSource::start().await;
+    mock.price(NATIVE, Coin::priced(2000.0, 18, "ETH"));
+    mock.price(USDC, Coin::priced(1.0, 6, "USDC"));
+    mock.price(
+        DAI,
+        Coin::priced(1.0, 6, "\u{FF35}\u{FF33}\u{FF24}\u{FF23}"),
+    );
+    let deposits = vec![
+        NamesEvent::deposited(NATIVE, SENDER, ether(10)),
+        NamesEvent::deposited(USDC, PAYER, U256::from(2_000_000u64)),
+        NamesEvent::deposited(DAI, PAYER, U256::from(3_000_000u64)),
+    ];
+    suite.apply_tx(10, deposits).await;
+    suite
+        .apply_tx(
+            11,
+            NamesEvent::bind(HOLDER, KnownPlatform::X, "901", "dave", 5_000, false),
+        )
+        .await;
+    let api = AppState::new(Store::new(suite.pool.clone()))
+        .pricing(mock.source())
+        .listed_tokens(listed(&[USDC]))
+        .router();
+
+    let stats = api.stats().await;
+    let (prices, _) = api.cached::<PriceList>("/v1/prices").await;
+    let totals: AddressTotals = api.answer(&format!("/v1/escrow/totals/{HOLDER}")).await;
+    let handle: HandleAmounts = api
+        .answer(&format!("/v1/escrow/handle/x/dave?chain={CHAIN}"))
+        .await;
+
+    let named = BTreeMap::from([
+        (USDC, Some("USDC".to_string())),
+        (DAI, None),
+        (NATIVE, Some("ETH".to_string())),
+    ]);
+    let flows: BTreeMap<Address, Option<String>> = stats
+        .chain(CHAIN)
+        .total
+        .escrow
+        .deposits
+        .tokens
+        .into_iter()
+        .map(|flow| (flow.token, flow.priced.symbol))
+        .collect();
+    assert_eq!(flows, named);
+    let priced: BTreeMap<Address, Option<String>> = prices
+        .answer()
+        .prices
+        .into_iter()
+        .map(|price| (price.token, price.symbol))
+        .collect();
+    assert_eq!(priced, named);
+    let held: BTreeMap<Address, Option<String>> = totals
+        .chains
+        .into_iter()
+        .flat_map(|chain| chain.tokens)
+        .map(|token| (token.token, token.symbol))
+        .collect();
+    assert_eq!(held, named);
+    let paged: BTreeMap<Address, Option<String>> = handle
+        .priced()
+        .into_iter()
+        .map(|(token, value)| (token, value.symbol))
+        .collect();
+    assert_eq!(paged, named);
+    assert_eq!(
+        totals.usd.claimable,
+        usd("2005.00"),
+        "the unlisted token is valued without a symbol"
+    );
     suite.store().forget().await;
     suite.done();
 }
@@ -1580,6 +1712,140 @@ async fn a_failed_computation_refuses_prices_uncached() {
     );
     assert_eq!(failed_cache.as_deref(), Some("no-store"));
     assert_eq!(backing_off_cache.as_deref(), Some("no-store"));
+    suite.store().forget().await;
+    suite.done();
+}
+
+/// A coin with a twin is priced as its twin on a chain the source does not
+/// list: the source is asked for the twin's id, and `/v1/prices` and
+/// `/v1/stats` serve the price under the coin's own key, with the coin's
+/// symbol rule. A coin without a twin on that chain is not priced, though
+/// the source prices the same address on the twin's chain.
+#[tokio::test]
+async fn a_twinned_coin_is_priced_as_its_twin() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let mock = MockSource::start().await;
+    mock.unlist();
+    mock.list(MAINNET, MAINNET_LISTED_NAME);
+    let priced_at = now() - 60;
+    let at = |coin: Coin| Coin {
+        timestamp: priced_at,
+        ..coin
+    };
+    mock.price_on(MAINNET_NAME, NATIVE, at(Coin::priced(2000.0, 18, "ETH")));
+    mock.price_on(MAINNET_NAME, MAINNET_USDC, at(Coin::priced(1.0, 6, "USDC")));
+    mock.price_on(MAINNET_NAME, DAI, at(Coin::priced(1.0, 18, "DAI")));
+    let twin = |coin, twin| PriceTwin {
+        coin: ListedAddress {
+            chain_id: CHAIN,
+            address: coin,
+        },
+        twin: ListedAddress {
+            chain_id: MAINNET,
+            address: twin,
+        },
+    };
+    let twins =
+        PriceTwins::of([twin(NATIVE, NATIVE), twin(USDC, MAINNET_USDC)]).expect("twins");
+    let source = mock.source_twinned(twins);
+    let api = || {
+        AppState::new(Store::new(suite.pool.clone()))
+            .pricing(Arc::clone(&source))
+            .listed_tokens(listed(&[USDC]))
+            .router()
+    };
+    let deposits = vec![
+        NamesEvent::deposited(NATIVE, SENDER, ether(10)),
+        NamesEvent::deposited(USDC, PAYER, U256::from(1_000_000u64)),
+        NamesEvent::deposited(DAI, PAYER, ether(10)),
+    ];
+    suite.apply_tx(10, deposits).await;
+
+    let stats = api().stats().await;
+    let mut asked = mock.asked();
+    asked.sort();
+    assert_eq!(
+        asked,
+        [
+            coin_id_on(MAINNET_NAME, NATIVE),
+            coin_id_on(MAINNET_NAME, MAINNET_USDC),
+        ]
+    );
+    let deposits = &stats.chain(CHAIN).total.escrow.deposits;
+    assert_eq!(deposits.usd, usd("2001.00"));
+    assert_eq!(deposits.other, Some(OtherTokens { count: 1 }));
+
+    let (reply, _) = api().cached::<PriceList>("/v1/prices").await;
+    let price = |token, symbol: &str, decimals, usd: &str| TokenPrice {
+        chain_id: CHAIN,
+        token,
+        symbol: Some(symbol.to_string()),
+        decimals,
+        price_usd: usd.parse().expect("a price"),
+        priced_at,
+    };
+    assert_eq!(
+        reply.answer(),
+        PriceList {
+            prices: vec![
+                price(USDC, "USDC", 6, "1"),
+                price(NATIVE, "ETH", 18, "2000"),
+            ],
+        }
+    );
+    suite.store().forget().await;
+    suite.done();
+}
+
+/// A twinned coin is priced only while the source lists its twin's chain:
+/// once the list leaves it out, the coin is forgotten and unpriced at once,
+/// as a coin on any unlisted chain is.
+#[tokio::test]
+async fn a_twin_whose_chain_leaves_the_list_prices_nothing() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let mock = MockSource::start().await;
+    mock.unlist();
+    mock.list(MAINNET, MAINNET_LISTED_NAME);
+    mock.price_on(MAINNET_NAME, NATIVE, Coin::priced(2000.0, 18, "ETH"));
+    let twins = PriceTwins::of([PriceTwin {
+        coin: ListedAddress {
+            chain_id: CHAIN,
+            address: NATIVE,
+        },
+        twin: ListedAddress {
+            chain_id: MAINNET,
+            address: NATIVE,
+        },
+    }])
+    .expect("twins");
+    let source = mock.source_twinned(twins);
+    let api = || {
+        AppState::new(Store::new(suite.pool.clone()))
+            .pricing(Arc::clone(&source))
+            .router()
+    };
+    suite
+        .apply_tx(10, vec![NamesEvent::deposited(NATIVE, SENDER, ether(10))])
+        .await;
+    let listed = api().stats().await;
+    assert_eq!(
+        listed.chain(CHAIN).total.escrow.deposits.usd,
+        usd("2000.00")
+    );
+
+    mock.unlist();
+    mock.asked();
+    let unlisted = api().stats().await;
+    assert_eq!(mock.asked(), Vec::<String>::new());
+    assert_eq!(unlisted.priced_at, None);
+    assert_eq!(
+        unlisted.chain(CHAIN).total.escrow.deposits,
+        TokenFlows {
+            tokens: vec![TokenFlow::unpriced(NATIVE, ether(10).to())],
+            usd: Usd::default(),
+            other: None,
+        }
+    );
     suite.store().forget().await;
     suite.done();
 }

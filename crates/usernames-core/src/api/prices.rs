@@ -8,6 +8,7 @@ use std::{
         BTreeMap,
         BTreeSet,
         HashMap,
+        HashSet,
     },
     fmt,
     future::Future,
@@ -58,6 +59,7 @@ use crate::{
     db::{
         Candidate,
         ListedAddress,
+        ListedAddressError,
         NamedTokens,
     },
 };
@@ -355,6 +357,91 @@ impl ChainNames {
     }
 }
 
+/// A coin priced as another, its twin: a testnet coin, which no source
+/// names, takes the price of the mainnet coin it stands for, decimals
+/// included, so the two share decimals. Written
+/// `<chain id>:<address> <chain id>:<address>`, the coin first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PriceTwin {
+    /// The coin served.
+    pub coin: ListedAddress,
+    /// The coin the source is asked for in its place.
+    pub twin: ListedAddress,
+}
+
+/// Why a price twin does not parse.
+#[derive(Debug, thiserror::Error)]
+pub enum PriceTwinError {
+    /// Not two coins apart.
+    #[error("not `<chain id>:<address> <chain id>:<address>`: {0:?}")]
+    Shape(String),
+    /// A coin that does not parse.
+    #[error(transparent)]
+    Coin(#[from] ListedAddressError),
+}
+
+impl FromStr for PriceTwin {
+    type Err = PriceTwinError;
+
+    fn from_str(text: &str) -> Result<Self, PriceTwinError> {
+        let mut coins = text.split_whitespace();
+        match (coins.next(), coins.next(), coins.next()) {
+            (Some(coin), Some(twin), None) => Ok(Self {
+                coin: coin.parse()?,
+                twin: twin.parse()?,
+            }),
+            _ => Err(PriceTwinError::Shape(text.to_string())),
+        }
+    }
+}
+
+impl fmt::Display for PriceTwin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.coin, self.twin)
+    }
+}
+
+/// Each coin priced as its twin, by coin.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PriceTwins(HashMap<ListedAddress, ListedAddress>);
+
+/// Why a set of price twins is refused.
+#[derive(Debug, thiserror::Error)]
+pub enum PriceTwinsError {
+    /// A coin given two twins.
+    #[error("{0} is given a twin twice")]
+    Twice(ListedAddress),
+    /// A twin that is itself priced as a twin, which would serve its coin
+    /// at another coin's price.
+    #[error("{0} is a twin and has a twin of its own")]
+    Chained(ListedAddress),
+}
+
+impl PriceTwins {
+    /// The `twins`, each coin at most once, and no twin a coin with a twin
+    /// of its own.
+    pub fn of(
+        twins: impl IntoIterator<Item = PriceTwin>,
+    ) -> Result<Self, PriceTwinsError> {
+        let mut by_coin = HashMap::new();
+        for PriceTwin { coin, twin } in twins {
+            if by_coin.insert(coin, twin).is_some() {
+                return Err(PriceTwinsError::Twice(coin));
+            }
+        }
+        if let Some(twin) = by_coin.values().find(|twin| by_coin.contains_key(twin)) {
+            return Err(PriceTwinsError::Chained(*twin));
+        }
+        Ok(Self(by_coin))
+    }
+
+    /// The coin the source is asked for in place of `coin`: its twin, or
+    /// itself.
+    fn asked_as<'a>(&'a self, coin: &'a ListedAddress) -> &'a ListedAddress {
+        self.0.get(coin).unwrap_or(coin)
+    }
+}
+
 /// A price in units of 10^-18 USD.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Price(pub U512);
@@ -440,7 +527,8 @@ fn ten_to(power: u32) -> Option<U512> {
 /// price, with the unix second it was priced at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Quote {
-    /// What the coin is called, when the source names it.
+    /// What the coin is called, as the source names it: kept for a listed
+    /// coin or a chain's own coin only, none for any other.
     pub symbol: Option<String>,
     /// Its decimals.
     pub decimals: u8,
@@ -451,6 +539,15 @@ pub struct Quote {
 }
 
 impl Quote {
+    /// This quote with its symbol only when `kept`: for a listed token or a
+    /// chain's own coin, whose symbol names that one coin.
+    fn keeping_symbol(self, kept: bool) -> Self {
+        Self {
+            symbol: self.symbol.filter(|_| kept),
+            ..self
+        }
+    }
+
     /// `amount` token units after the decimals, as a decimal string:
     /// `1500000` at 6 decimals is `1.5`.
     pub(crate) fn value(&self, amount: U512) -> String {
@@ -711,13 +808,14 @@ impl Book {
     }
 }
 
-/// A price source, the chains it last listed, and the coins it priced with
-/// confidence. The one stats computation running at a time asks it, so it
-/// has one writer.
+/// A price source, the chains it last listed, the coins it prices as
+/// their twins, and the coins it priced with confidence. The one stats
+/// computation running at a time asks it, so it has one writer.
 pub struct Prices {
     source: PriceSource,
     endpoints: Endpoints,
     client: reqwest::Client,
+    twins: PriceTwins,
     chains: Mutex<ChainNames>,
     book: Mutex<Book>,
 }
@@ -739,9 +837,22 @@ impl Prices {
             source,
             endpoints,
             client: reqwest::Client::new(),
+            twins: PriceTwins::default(),
             chains: Mutex::default(),
             book: Mutex::default(),
         }
+    }
+
+    /// The same prices, each coin of `twins` asked as its twin and served
+    /// under its own key.
+    pub fn twins(self, twins: PriceTwins) -> Self {
+        Self { twins, ..self }
+    }
+
+    /// Whether `coin` is priced: the source names the chain of the coin it
+    /// is asked as, its twin's or its own.
+    fn prices(&self, chains: &ChainNames, coin: &ListedAddress) -> bool {
+        chains.name(self.twins.asked_as(coin).chain_id).is_some()
     }
 
     /// The coins priced with confidence before and kept, which stay among
@@ -774,11 +885,13 @@ impl Prices {
     }
 
     /// Prices for `candidates` and the deployment's `listed` coins, asked
-    /// now on the chains the source lists. A coin the source prices with
-    /// confidence takes the new quote, and one it answers otherwise is not
-    /// valued until it is again; a request that fails keeps the quotes of
-    /// its coins. A quote older than a day, or dated more than
-    /// [`MAX_AHEAD`] past now, values nothing. Each listed chain
+    /// now on the chains the source lists, a coin with a twin asked as its
+    /// twin and served under its own key. A quote keeps the source's
+    /// symbol only for a `listed` coin or a chain's own coin. A coin the
+    /// source prices with confidence takes the new quote, and one it answers
+    /// otherwise is not valued until it is again; a request that fails
+    /// keeps the quotes of its coins. A quote older than a day, or dated
+    /// more than [`MAX_AHEAD`] past now, values nothing. Each listed chain
     /// keeps its priced `listed` coins and the [`KEPT_PER_CHAIN`] other
     /// priced coins that moved the most USD; the rest, and every coin of a
     /// chain the list no longer names, are forgotten and not valued.
@@ -788,12 +901,16 @@ impl Prices {
         listed: &[ListedAddress],
     ) -> Quotes {
         let chains = self.chains().await;
-        let ids: HashMap<String, ListedAddress> = candidates
+        let mut ids: HashMap<String, HashSet<ListedAddress>> = HashMap::new();
+        for coin in candidates
             .iter()
             .map(|candidate| &candidate.coin)
             .chain(listed)
-            .filter_map(|coin| Some((self.source.coin_id(&chains, coin)?, *coin)))
-            .collect();
+        {
+            if let Some(id) = self.source.coin_id(&chains, self.twins.asked_as(coin)) {
+                ids.entry(id).or_default().insert(*coin);
+            }
+        }
         let mut asked: Vec<&String> = ids.keys().collect();
         asked.sort();
         let now = unix_now();
@@ -816,21 +933,24 @@ impl Prices {
                 }
             }
         }
+        let listed_coins: HashSet<&ListedAddress> = listed.iter().collect();
         let mut book = self.book();
         for (id, quote) in fresh {
-            if let Some(coin) = ids.get(&id) {
+            for coin in ids.get(&id).into_iter().flatten() {
+                let kept = coin.address == NATIVE_COIN || listed_coins.contains(coin);
+                let quote = quote.clone().map(|quote| quote.keeping_symbol(kept));
                 book.learn(*coin, quote);
             }
         }
         let listed: Vec<ListedAddress> = listed
             .iter()
-            .filter(|coin| chains.name(coin.chain_id).is_some())
+            .filter(|coin| self.prices(&chains, coin))
             .copied()
             .collect();
         book.keep(
             candidates
                 .iter()
-                .filter(|candidate| chains.name(candidate.coin.chain_id).is_some()),
+                .filter(|candidate| self.prices(&chains, &candidate.coin)),
             &listed,
         );
         let quotes = book.quotes();
