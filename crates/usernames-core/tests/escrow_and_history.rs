@@ -48,7 +48,10 @@ use usernames_core::{
         Unclaimed,
     },
     chain::Contracts,
-    db::ApplyError,
+    db::{
+        ApplyError,
+        ChainStore,
+    },
     events::{
         EscrowEvent,
         EventKind,
@@ -61,6 +64,8 @@ use usernames_fixtures::{
     Entries,
     Events,
     Reads,
+    Seed,
+    Sessions,
     Suite,
     Writes,
     REPORT_VALID_FOR,
@@ -70,6 +75,8 @@ const CHAIN: i64 = 31401;
 
 /// The chain's own coin, as the escrow names it (EIP-7528).
 const NATIVE: Address = address!("EeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE");
+/// A chain another suite's test writes beside [`CHAIN`].
+const BESIDE_CHAIN: i64 = 31402;
 const USDC: Address = Address::repeat_byte(0x05);
 const DAI: Address = Address::repeat_byte(0x0D);
 
@@ -1612,6 +1619,62 @@ async fn a_transaction_on_a_chain_with_no_window_is_not_synced() {
         refusal,
         (StatusCode::SERVICE_UNAVAILABLE, ErrorCode::NotSynced)
     );
+    suite.done();
+}
+
+/// A rollback rebuilds its chain's projections before it takes the stats
+/// rollups' exclusive lock: another chain's window commits, its fold
+/// included, while the rollback is still in its replay. Break: clear the
+/// rollups before the replay, and the other chain waits for all of it.
+#[tokio::test]
+async fn another_chain_commits_while_a_rollback_replays() {
+    const ROLLING: &str = "rollback replaying its journal";
+    const HOLDING: &str = "hold of a row the replay writes";
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let sender = Address::with_last_byte(1);
+    let rolling = ChainStore::new(suite.pool.named(ROLLING).await, CHAIN)
+        .writer()
+        .await;
+    rolling
+        .apply_tx(
+            1,
+            NamesEvent::bind(sender, X, "1", "rolled_kept", 1_000, true),
+        )
+        .await;
+    rolling
+        .apply_tx(
+            2,
+            vec![NamesEvent::deposited("rolled_gone", NATIVE, sender, 5)],
+        )
+        .await;
+    let beside = ChainStore::new(suite.pool.clone(), BESIDE_CHAIN);
+    beside.forget().await;
+    let beside = beside.writer().await;
+
+    let holding = suite.pool.named(HOLDING).await;
+    let mut hold = holding.begin().await.expect("a transaction");
+    sqlx::query(include_str!("sql/hold_handle_node.sql"))
+        .bind(CHAIN)
+        .bind(node("rolled_kept").as_slice())
+        .fetch_one(&mut *hold)
+        .await
+        .expect("the kept node's row is held");
+    let window = rolling.begin_window().await.expect("a window");
+    let rollback = tokio::spawn(window.roll_back(1));
+    suite.pool.waits_on(ROLLING, HOLDING).await;
+
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        beside.apply_tx(1, vec![NamesEvent::deposited("beside", NATIVE, sender, 5)]),
+    )
+    .await
+    .expect("the other chain commits while the rollback replays");
+    hold.rollback().await.expect("the hold ends");
+    rollback
+        .await
+        .expect("the rollback task")
+        .expect("the rollback");
+    beside.store().forget().await;
     suite.done();
 }
 

@@ -1240,7 +1240,6 @@ impl Window {
             .bind(to)
             .execute(&mut *self.tx)
             .await?;
-        self.tx.clear_rollups(self.chain_id).await?;
         sqlx::query(sql::CLEAR_PROTOCOL)
             .bind(self.chain_id)
             .execute(&mut *self.tx)
@@ -1264,6 +1263,9 @@ impl Window {
                 self.replay(&event, &row.position()).await?;
             }
         }
+        // After the replay, which touches no rollup: the clear's lock holds
+        // off every other chain's fold until this transaction commits.
+        self.tx.clear_rollups(self.chain_id).await?;
         let mut after = JournalPosition::START;
         while let Some(through) =
             self.tx.page_end(self.chain_id, after, FOLD_PAGE).await?

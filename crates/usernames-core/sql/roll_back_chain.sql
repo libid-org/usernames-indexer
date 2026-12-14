@@ -1,7 +1,8 @@
 -- Chain $1 rolled back to block $2: its journal and kept hashes above it,
 -- and every projection, which the journal that remains rebuilds in the same
 -- transaction, but the handle nodes a reveal that remains disclosed, whose
--- text the journal does not hold. The stats rollups go beside it (stats_clear.sql).
+-- text the journal does not hold. The stats rollups go after the rebuild
+-- (stats_clear.sql).
 WITH events AS (DELETE FROM names.events WHERE chain_id = $1 AND block_number > $2),
      blocks AS (DELETE FROM names.blocks WHERE chain_id = $1 AND block_number > $2),
      ids AS (DELETE FROM names.ids WHERE chain_id = $1),
