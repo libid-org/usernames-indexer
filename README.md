@@ -174,9 +174,11 @@ chain's own coin is the EIP-7528 token `0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEE
 Anybody can deposit a token they wrote, so show the tokens you recognize.
 
 A `deposited` or `forwarded` event carries `source`, the post the sender
-says it pays for, as the log gave it: `{ "platform", "id" }`, both 32-byte
-0x-hex, the platform's key and the raw post id (a numeric id is the
-big-endian integer, text is left-aligned and zero-padded). It is `null` when
+says it pays for, as the log gave it: `{ "platform", "platformId", "id" }`.
+`platform` is the short key (`"x"`) when this build knows the id, else
+`null`; `platformId` and `id` are 32-byte 0x-hex, the platform id and the
+raw post id (a numeric id is the big-endian integer, text is left-aligned
+and zero-padded). It is `null` when
 the log carried `(0, 0)`, and for a deposit the escrow logged before it
 logged a source; the indexer decodes both shapes of the two events. The
 libID spec's per-platform template makes the link, and the API builds none:
