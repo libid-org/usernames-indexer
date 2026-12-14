@@ -211,7 +211,7 @@ struct Metrics {
 }
 
 /// A failure a balance read met, as `balances_failures_total` labels it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Failure {
     /// A page's request or response failed.
     Http,
@@ -378,7 +378,7 @@ impl Balances {
         );
         registry.register(
             "balances_failures",
-            "Failures balance reads met: a failed page, an unread network or balance, a stopped read",
+            "Balance reads that met each kind of failure, once per read: a failed page, an unread network or balance, a stopped read",
             self.metrics.failures.clone(),
         );
     }
@@ -498,21 +498,19 @@ impl Balances {
                 .page(ask.address, &ask.covered, page_key.as_deref(), within)
                 .await
             {
-                Ok(answered) => {
-                    match read.add(answered, &self.networks, &ask.kept, &self.metrics) {
-                        Some(next) => {
-                            read.capped = page + 1 == self.limits.max_pages;
-                            page_key = Some(next);
-                        }
-                        None => {
-                            read.complete = true;
-                            break;
-                        }
+                Ok(answered) => match read.add(answered, &self.networks, &ask.kept) {
+                    Some(next) => {
+                        read.capped = page + 1 == self.limits.max_pages;
+                        page_key = Some(next);
                     }
-                }
+                    None => {
+                        read.complete = true;
+                        break;
+                    }
+                },
                 Err(error) => {
                     tracing::warn!(%error, page, "a balances page failed");
-                    self.metrics.failed(Failure::from(&error));
+                    read.met.insert(Failure::from(&error));
                     if page == 0 {
                         read.failed.extend(
                             ask.covered
@@ -523,6 +521,9 @@ impl Balances {
                     break;
                 }
             }
+        }
+        for kind in &read.met {
+            self.metrics.failed(*kind);
         }
         let whole = read.complete || read.capped;
         Answered::of(AddressBalances::of(ask, &self.networks, read), whole)
@@ -576,27 +577,28 @@ impl Balances {
 struct Read {
     tokens: BTreeMap<i64, BTreeMap<Address, U256>>,
     failed: BTreeSet<i64>,
+    // Each kind of failure the read met, counted once per read: the alert on
+    // `balances_failures_total` is sized in failed reads.
+    met: BTreeSet<Failure>,
     complete: bool,
     capped: bool,
 }
 
 impl Read {
     /// Adds `page`'s coins and `kept` tokens with a balance, and the
-    /// networks it failed, each counted in `metrics`; the key to the next
+    /// networks it failed with the kind of each failure; the key to the next
     /// page, when there is one.
     fn add(
         &mut self,
         page: Page,
         networks: &Networks,
         kept: &HashSet<ListedAddress>,
-        metrics: &Metrics,
     ) -> Option<String> {
         let failures = page.error.map(|error| error.partial_errors);
         for failure in failures.unwrap_or_default() {
             if let Some(chain_id) = networks.chain(&failure.network) {
-                if self.failed.insert(chain_id) {
-                    metrics.failed(Failure::Partial);
-                }
+                self.failed.insert(chain_id);
+                self.met.insert(Failure::Partial);
             }
         }
         for holding in page.data.tokens {
@@ -621,7 +623,7 @@ impl Read {
                         .insert(token, balance);
                 }
                 None => {
-                    metrics.failed(Failure::Balance);
+                    self.met.insert(Failure::Balance);
                     self.failed.insert(chain_id);
                 }
             }
