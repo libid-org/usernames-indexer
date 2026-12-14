@@ -286,6 +286,7 @@ struct ListedChain {
 struct Book {
     pages: HashMap<Option<String>, Page>,
     failing: bool,
+    prices_down: bool,
     waits: HashMap<Option<String>, Duration>,
     calls: Vec<Call>,
 }
@@ -294,6 +295,9 @@ struct Book {
 trait Shared {
     /// Records `call`; its page's wait and the page, or none while failing.
     fn answer(&self, call: Call) -> (Option<Duration>, Option<Page>);
+
+    /// Whether the price source answers errors.
+    fn prices_down(&self) -> bool;
 }
 
 impl Shared for StdMutex<Book> {
@@ -307,6 +311,13 @@ impl Shared for StdMutex<Book> {
             .flatten();
         drop(book);
         (wait, page)
+    }
+
+    fn prices_down(&self) -> bool {
+        let book = self.lock().expect("the book");
+        let down = book.prices_down;
+        drop(book);
+        down
     }
 }
 
@@ -330,8 +341,14 @@ async fn balances(
 }
 
 /// `GET /prices/current/<coins>`: the suite chain's coin at 2000 USD and
-/// USDT at 1.
-async fn prices(Path(coins): Path<String>) -> Json<PriceAnswer> {
+/// USDT at 1, or 503 while the source is down.
+async fn prices(
+    State(shared): State<Arc<StdMutex<Book>>>,
+    Path(coins): Path<String>,
+) -> Result<Json<PriceAnswer>, StatusCode> {
+    if shared.prices_down() {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
     let priced = |price, decimals, symbol: &str| Coin {
         price,
         decimals,
@@ -343,12 +360,12 @@ async fn prices(Path(coins): Path<String>) -> Json<PriceAnswer> {
         (coin_id(Address::ZERO), priced(2000.0, 18, "ETH")),
         (coin_id(USDT), priced(1.0, 6, "USDT")),
     ]);
-    Json(PriceAnswer {
+    Ok(Json(PriceAnswer {
         coins: coins
             .split(',')
             .filter_map(|id| Some((id.to_string(), book.get(id)?.clone())))
             .collect(),
-    })
+    }))
 }
 
 /// `GET /v2/chains`: the suite's chain.
@@ -408,6 +425,13 @@ impl Upstream {
     fn fail(&self) {
         let mut book = self.book.lock().expect("the book");
         book.failing = true;
+        drop(book);
+    }
+
+    /// The price source answers 503 from now on.
+    fn prices_down(&self) {
+        let mut book = self.book.lock().expect("the book");
+        book.prices_down = true;
         drop(book);
     }
 
@@ -715,6 +739,53 @@ async fn a_covered_chain_lists_its_coin_and_priced_tokens() {
     let again = api.of_wallet(wallet(0xA1)).await;
     assert_eq!(again.answer(), answer);
     assert!(upstream.calls().is_empty(), "served from the cache");
+    chains.close().await;
+}
+
+/// While the price source is down, a listed token keeps its place in the
+/// answer without `value` and `usd`, so a whole answer still holds every
+/// listed token; a token nobody lists stays out.
+#[tokio::test]
+async fn a_listed_token_is_kept_while_prices_are_down() {
+    let chains = Chains::open().await;
+    let upstream = Upstream::start().await;
+    upstream.prices_down();
+    upstream.page(
+        None,
+        Page::last(vec![
+            Holding::of(SPAM, 7),
+            Holding::of(USDT, 9_000_000),
+            Holding::of(NATIVE, ETHER),
+        ]),
+    );
+    let api = Api::keyed(&chains, &upstream, Limits::default());
+
+    let answer = api.of_wallet(wallet(0xA2)).await.answer();
+    assert!(answer.complete);
+    assert_eq!(answer.priced_at, None);
+    let unpriced = |token, units| TokenBalance {
+        token,
+        symbol: None,
+        decimals: None,
+        balance: Amount {
+            amount: U512::from(units),
+            value: None,
+            usd: None,
+        },
+    };
+    let suite_chain = answer
+        .chains
+        .into_iter()
+        .find(|chain| chain.chain_id == CHAIN)
+        .expect("the suite's chain");
+    assert_eq!(
+        suite_chain,
+        ChainBalances {
+            chain_id: CHAIN,
+            status: BalanceStatus::Ok,
+            tokens: vec![unpriced(NATIVE, ETHER), unpriced(USDT, 9_000_000)],
+        }
+    );
     chains.close().await;
 }
 

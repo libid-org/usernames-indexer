@@ -185,11 +185,13 @@ impl Answered {
 }
 
 /// One answer to read: the address, the chains the store holds, the
-/// networks covering them, and the quotes that value it.
+/// networks covering them, the tokens it keeps and the quotes that value
+/// them.
 struct Ask {
     address: Address,
     chains: Vec<i64>,
     covered: Vec<Slug>,
+    kept: HashSet<ListedAddress>,
     quotes: Arc<Quotes>,
 }
 
@@ -236,10 +238,19 @@ pub(crate) async fn balances(
         None => {
             let chains = state.store.chains().await?;
             let quotes = state.quotes().await;
+            // The listed tokens stay without their prices, so an answer
+            // read while the price source is down still lists them.
+            let kept = state
+                .listed_tokens
+                .iter()
+                .copied()
+                .chain(quotes.named())
+                .collect();
             let ask = Ask {
                 address,
                 covered: balances.networks.covered(&chains),
                 chains,
+                kept,
                 quotes,
             };
             balances.read(ask, Client::of(&headers)).await
@@ -384,26 +395,25 @@ impl Balances {
     /// and the time allow.
     async fn fetch(&self, alchemy: &Alchemy, ask: &Ask) -> Answered {
         let deadline = Instant::now() + self.limits.timeout;
-        let named: HashSet<ListedAddress> = ask.quotes.named().into_iter().collect();
         let mut read = Read::default();
         let mut page_key: Option<String> = None;
         for page in 0..self.limits.max_pages {
+            let within = deadline.saturating_duration_since(Instant::now());
+            if within.is_zero() {
+                break;
+            }
             if page > 0 {
                 if let Err(spent) = self.budget().page(Instant::now()) {
                     self.metrics.refused(spent);
                     break;
                 }
             }
-            let within = deadline.saturating_duration_since(Instant::now());
-            if within.is_zero() {
-                break;
-            }
             self.metrics.calls.inc();
             match alchemy
                 .page(ask.address, &ask.covered, page_key.as_deref(), within)
                 .await
             {
-                Ok(answered) => match read.add(answered, &self.networks, &named) {
+                Ok(answered) => match read.add(answered, &self.networks, &ask.kept) {
                     Some(next) => {
                         read.capped = page + 1 == self.limits.max_pages;
                         page_key = Some(next);
@@ -483,13 +493,13 @@ struct Read {
 }
 
 impl Read {
-    /// Adds `page`'s coins and `named` tokens with a balance, and the
+    /// Adds `page`'s coins and `kept` tokens with a balance, and the
     /// networks it failed; the key to the next page, when there is one.
     fn add(
         &mut self,
         page: Page,
         networks: &Networks,
-        named: &HashSet<ListedAddress>,
+        kept: &HashSet<ListedAddress>,
     ) -> Option<String> {
         let failures = page.error.map(|error| error.partial_errors);
         for failure in failures.unwrap_or_default() {
@@ -505,7 +515,7 @@ impl Read {
                 chain_id,
                 address: token,
             };
-            if token != NATIVE_COIN && !named.contains(&listed) {
+            if token != NATIVE_COIN && !kept.contains(&listed) {
                 continue;
             }
             match holding.balance() {
