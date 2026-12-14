@@ -158,7 +158,7 @@ impl Config {
             contracts,
             confirmations: self.confirmations,
             finality: self.finality,
-            finality_max_age: self.finality_max_age,
+            finality_max_age: self.finality_max_age()?,
             poll_interval: self.poll_interval()?,
             max_block_range: self.max_block_range,
             max_log_addresses: self.max_log_addresses,
@@ -246,6 +246,19 @@ impl Config {
              back to back"
         );
         Ok(self.poll_interval)
+    }
+
+    /// How old a `FINALITY` tag may be: `FINALITY_MAX_AGE`, refused under a
+    /// second, the unit block times are kept in, where every poll would find
+    /// the tag stale and renew no report.
+    pub fn finality_max_age(&self) -> anyhow::Result<Duration> {
+        anyhow::ensure!(
+            self.finality_max_age >= Duration::from_secs(1),
+            "FINALITY_MAX_AGE ({}) is under a second, the unit block times are \
+             kept in; every poll would find the tagged block stale",
+            humantime::format_duration(self.finality_max_age)
+        );
+        Ok(self.finality_max_age)
     }
 
     /// How long readers may trust a report: `STALE_AFTER`, or four poll

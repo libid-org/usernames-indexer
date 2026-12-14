@@ -1,4 +1,4 @@
-//! The rule that decides the newest block an indexer commits.
+//! The rule that decides the newest block an indexer calls final.
 
 use usernames_core::indexer::Finality;
 

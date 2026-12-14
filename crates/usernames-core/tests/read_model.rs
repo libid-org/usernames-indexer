@@ -1657,6 +1657,40 @@ async fn watching_another_contract_clears_the_chain() {
     chains.done();
 }
 
+/// A writer that claims a chain it keeps reports no final block until it
+/// polls: the previous writer's came from its own `FINALITY` rule.
+#[tokio::test]
+async fn a_claim_clears_the_previous_writers_final_block() {
+    let chains = Chains::open(2).await;
+    let mut lease = chains.store.acquire_writer().await.expect("lease");
+    let contracts = Contracts {
+        registry: a_contract(),
+        escrow: None,
+        referral_splitter: None,
+    };
+    let writer = chains
+        .store
+        .prepare(&mut lease, contracts)
+        .await
+        .expect("first");
+    writer.seed().await;
+    writer.set_chain_final(7).await;
+    assert_eq!(chains.store.state().await.unwrap().final_block(), Some(7));
+
+    chains
+        .store
+        .prepare(&mut lease, contracts)
+        .await
+        .expect("claim");
+    assert!(
+        chains.store.cursor().await.unwrap().is_some(),
+        "the same contracts keep the chain's rows"
+    );
+    assert_eq!(chains.store.state().await.unwrap().final_block(), None);
+    lease.release().await.expect("the lease releases");
+    chains.done();
+}
+
 #[tokio::test]
 async fn the_deployment_block_survives_a_replay_of_the_same_registry() {
     // A replay restarts from the registry's deployment block; losing it would
