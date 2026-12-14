@@ -973,17 +973,21 @@ async fn a_failed_page_is_counted_by_its_kind() {
     chains.close().await;
 }
 
-/// A chain a page reports it could not read is counted once, however often
-/// the page names it; a network no chain reads is not counted.
+/// Each kind of failure counts once per read, however many networks, pages
+/// or balances met it: the alert on it is sized in failed reads.
 #[tokio::test]
-async fn a_failed_chain_is_counted_once() {
+async fn each_kind_is_counted_once_per_read() {
     let chains = Chains::open().await;
     let upstream = Upstream::start().await;
+    let unread = || Holding {
+        token_balance: "not a number".to_string(),
+        ..Holding::of(NATIVE, 0)
+    };
     let failure = |network: &str| NetworkFailure {
         network: network.to_string(),
         message: "upstream timeout".to_string(),
     };
-    let page = Page {
+    let failing = |holdings| Page {
         error: Some(PageFailure {
             message: "partial failure".to_string(),
             partial_errors: vec![
@@ -992,17 +996,20 @@ async fn a_failed_chain_is_counted_once() {
                 failure("nowhere-mainnet"),
             ],
         }),
-        ..Page::last(vec![])
+        ..Page::last(holdings)
     };
-    upstream.page(None, page);
+    upstream.page(None, failing(vec![unread(), unread()]).then("page-1"));
+    upstream.page(Some("page-1"), failing(vec![unread()]));
     let api = Api::keyed(&chains, &upstream, Limits::default());
 
     assert_eq!(
         api.of_wallet(wallet(0xD3)).await.chain().status,
         BalanceStatus::Failed
     );
+    assert_eq!(upstream.calls().len(), 2);
     let counters = api.counters().await;
     assert_eq!(counters.of("balances_failures_total{kind=\"partial\"}"), 1);
+    assert_eq!(counters.of("balances_failures_total{kind=\"balance\"}"), 1);
     chains.close().await;
 }
 
