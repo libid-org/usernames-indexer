@@ -331,18 +331,20 @@ impl<'a> Session<'a> {
         // head it stopped moving would keep the report fresh forever, and so
         // would a tag that stopped moving under a head that did not.
         let head = head.recent(config.stale_after)?.number;
+        // Recorded before the tag is judged, so a tag that stopped moving
+        // shows as a head that moves under a target that does not.
+        indexer.writer.set_chain_head(head).await;
         let tagged = tagged
             .map(|tagged| config.finality.fresh(tagged, config.finality_max_age))
             .transpose()?;
         let target = config.target(head, tagged);
-        // Both, because they answer different questions: `head` is how far
-        // the chain has grown, `target` is how far this loop intends to get.
-        // A reader measuring staleness must use the second — the cursor is
-        // never advanced past it.
-        let ((), vouched) = tokio::join!(
-            indexer.writer.set_chain_head(head),
-            indexer.writer.set_chain_target(target, config.stale_after)
-        );
+        // `head` is how far the chain has grown, `target` how far this loop
+        // intends to get. A reader measuring staleness must use the second:
+        // the cursor is never advanced past it.
+        let vouched = indexer
+            .writer
+            .set_chain_target(target, config.stale_after)
+            .await;
 
         let mut total = 0usize;
         while from <= target && !cancel.is_cancelled() {
