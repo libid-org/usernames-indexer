@@ -441,7 +441,8 @@ fn ten_to(power: u32) -> Option<U512> {
 /// price, with the unix second it was priced at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Quote {
-    /// What the coin is called, when the source names it.
+    /// What the coin is called, as the source names it: kept for a listed
+    /// coin or a chain's own coin only, none for any other.
     pub symbol: Option<String>,
     /// Its decimals.
     pub decimals: u8,
