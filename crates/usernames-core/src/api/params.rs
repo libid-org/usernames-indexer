@@ -265,6 +265,9 @@ pub trait Param {
     fn parse_known_platform(&self) -> Result<KnownPlatform, ApiError>;
     /// A 0x-hex address.
     fn parse_address(&self) -> Result<Address, ApiError>;
+    /// `0x` and 40 hex digits, nothing else: the one spelling a cache and a
+    /// budget key by.
+    fn parse_wallet(&self) -> Result<Address, ApiError>;
     /// A 0x-hex 32-byte node.
     fn parse_node(&self) -> Result<B256, ApiError>;
     /// A 0x-hex 32-byte transaction hash.
@@ -303,6 +306,16 @@ impl Param for str {
                 format!("{self:?} is not an address"),
             )
         })
+    }
+
+    fn parse_wallet(&self) -> Result<Address, ApiError> {
+        match self.strip_prefix("0x") {
+            Some(hex) if hex.len() == 40 => self.parse_address(),
+            _ => Err(ApiError::bad_request(
+                ErrorCode::InvalidAddress,
+                format!("{self:?} is not 0x and 40 hex digits"),
+            )),
+        }
     }
 
     fn parse_node(&self) -> Result<B256, ApiError> {

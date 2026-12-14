@@ -6,11 +6,12 @@
 use std::{
     collections::{
         BTreeMap,
+        BTreeSet,
         HashMap,
+        HashSet,
     },
     fmt,
     future::Future,
-    ops::RangeInclusive,
     str::FromStr,
     sync::{
         Mutex,
@@ -26,6 +27,15 @@ use std::{
 use alloy::primitives::{
     Address,
     U512,
+};
+use icu_properties::{
+    props::{
+        DefaultIgnorableCodePoint,
+        GeneralCategory,
+        GeneralCategoryGroup,
+    },
+    CodePointMapData,
+    CodePointSetData,
 };
 use serde::{
     de::{
@@ -49,6 +59,7 @@ use crate::{
     db::{
         Candidate,
         ListedAddress,
+        ListedAddressError,
         NamedTokens,
     },
 };
@@ -72,6 +83,11 @@ const MAX_BODY: usize = 1 << 20;
 /// How old a held price may be and still value a token.
 const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// How far past the computation's clock a quote's time may be: the clocks
+/// of the source and the API differ by seconds, and a quote dated later
+/// than this values nothing.
+const MAX_AHEAD: Duration = Duration::from_secs(5 * 60);
+
 /// The most decimals a token may have and be priced: `10^(decimals + 16)`
 /// must fit the arithmetic.
 const MAX_DECIMALS: u32 = 77;
@@ -91,14 +107,22 @@ const PRICE_DECIMALS: u8 = 18;
 /// The longest symbol served; a token's creator writes it.
 const MAX_SYMBOL: usize = 32;
 
-/// Format characters that reorder text or take no width, which a symbol
-/// could use to pass for another: zero-width spaces and joiners, the bidi
-/// marks, embeddings, overrides and isolates.
-const HIDDEN: [RangeInclusive<char>; 3] = [
-    '\u{200B}'..='\u{200F}',
-    '\u{202A}'..='\u{202E}',
-    '\u{2066}'..='\u{2069}',
-];
+/// The general categories a symbol may not hold beside the default
+/// ignorable code points: format characters (Cf), which reorder, join or
+/// tag text without width; the space, line and paragraph separators (Zs,
+/// Zl, Zp), the plain space aside; and private-use and unassigned code
+/// points (Co, Cn), which render as each font chooses. Unassigned follows
+/// the compiled `icu_properties` data, so a character newer than it is
+/// refused until the crate is upgraded.
+const HIDDEN: GeneralCategoryGroup = GeneralCategoryGroup::Format
+    .union(GeneralCategoryGroup::SpaceSeparator)
+    .union(GeneralCategoryGroup::LineSeparator)
+    .union(GeneralCategoryGroup::ParagraphSeparator)
+    .union(GeneralCategoryGroup::PrivateUse)
+    .union(GeneralCategoryGroup::Unassigned);
+
+/// The blank Braille pattern: a symbol (So) that renders as an empty cell.
+const BLANK: char = '\u{2800}';
 
 /// Where `/v1/stats` reads USD prices and the chains they are for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -202,12 +226,16 @@ impl PriceSource {
         Ok(url)
     }
 
-    /// What the source answers at `url`, by coin id: each coin's quote,
-    /// or `None` where the answer is not confident or does not hold.
+    /// What the source answers at `url` for the coin ids `asked`: each
+    /// coin's quote at unix second `now`, or `None` where the answer is not
+    /// confident or does not hold. A coin the source answers unasked is
+    /// dropped before anything reads it.
     async fn prices(
         self,
         client: reqwest::Client,
         url: Url,
+        asked: &BTreeSet<String>,
+        now: i64,
     ) -> Result<HashMap<String, Option<Quote>>, PriceFetchError> {
         match self {
             Self::DefiLlama => {
@@ -215,7 +243,18 @@ impl PriceSource {
                 Ok(answer
                     .coins
                     .into_iter()
-                    .map(|(id, priced)| (id, priced.quote()))
+                    .filter(|(id, _)| asked.contains(id))
+                    .map(|(id, priced)| {
+                        if priced.ahead_of(now) {
+                            tracing::warn!(
+                                coin = ?id,
+                                timestamp = priced.timestamp,
+                                now,
+                                "price dated past the clock: not used"
+                            );
+                        }
+                        (id, priced.quote(now))
+                    })
                     .collect())
             }
         }
@@ -275,34 +314,131 @@ pub struct ChainNames(pub BTreeMap<i64, String>);
 
 impl ChainNames {
     /// The `named` chains whose names fit a price request's path: ASCII
-    /// letters, digits, spaces, `-`, `_` and `.`. Where names share an id
-    /// (56 is `bsc` and `binance`), the least is kept, so a reordered list
-    /// names the chain the same way.
+    /// letters, digits, spaces, `-`, `_` and `.`. A name two ids share names
+    /// neither, since the source prices it as one chain. Where names share
+    /// an id (56 is `bsc` and `binance`), the least is kept, so a reordered
+    /// list names the chain the same way.
     fn of(named: impl IntoIterator<Item = (i64, String)>) -> Self {
-        let mut chains: BTreeMap<i64, String> = BTreeMap::new();
-        for (chain_id, name) in named {
-            let usable = !name.is_empty()
-                && name.bytes().all(|b| {
-                    b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-' | b'_' | b'.')
-                });
-            if !usable {
-                continue;
+        let named: BTreeSet<(i64, String)> = named
+            .into_iter()
+            .filter(|(_, name)| Self::fits(name))
+            .collect();
+        let mut ids: BTreeMap<&str, BTreeSet<i64>> = BTreeMap::new();
+        for (chain_id, name) in &named {
+            ids.entry(name).or_default().insert(*chain_id);
+        }
+        for (name, ids) in ids.iter().filter(|(_, ids)| ids.len() > 1) {
+            tracing::warn!(
+                name,
+                ?ids,
+                "chain name given to several chain ids: none is priced"
+            );
+        }
+        let mut chains = BTreeMap::new();
+        for (chain_id, name) in &named {
+            if ids.get(name.as_str()).is_some_and(|ids| ids.len() == 1) {
+                chains.entry(*chain_id).or_insert_with(|| name.clone());
             }
-            chains
-                .entry(chain_id)
-                .and_modify(|held| {
-                    if name < *held {
-                        held.clone_from(&name);
-                    }
-                })
-                .or_insert(name);
         }
         Self(chains)
+    }
+
+    /// Whether `name` fits a price request's path.
+    fn fits(name: &str) -> bool {
+        !name.is_empty()
+            && name.bytes().all(|b| {
+                b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-' | b'_' | b'.')
+            })
     }
 
     /// The source's name for `chain_id`.
     pub fn name(&self, chain_id: i64) -> Option<&str> {
         self.0.get(&chain_id).map(String::as_str)
+    }
+}
+
+/// A coin priced as another, its twin: a testnet coin, which no source
+/// names, takes the price of the mainnet coin it stands for, decimals
+/// included, so the two share decimals. Written
+/// `<chain id>:<address> <chain id>:<address>`, the coin first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PriceTwin {
+    /// The coin served.
+    pub coin: ListedAddress,
+    /// The coin the source is asked for in its place.
+    pub twin: ListedAddress,
+}
+
+/// Why a price twin does not parse.
+#[derive(Debug, thiserror::Error)]
+pub enum PriceTwinError {
+    /// Not two coins apart.
+    #[error("not `<chain id>:<address> <chain id>:<address>`: {0:?}")]
+    Shape(String),
+    /// A coin that does not parse.
+    #[error(transparent)]
+    Coin(#[from] ListedAddressError),
+}
+
+impl FromStr for PriceTwin {
+    type Err = PriceTwinError;
+
+    fn from_str(text: &str) -> Result<Self, PriceTwinError> {
+        let mut coins = text.split_whitespace();
+        match (coins.next(), coins.next(), coins.next()) {
+            (Some(coin), Some(twin), None) => Ok(Self {
+                coin: coin.parse()?,
+                twin: twin.parse()?,
+            }),
+            _ => Err(PriceTwinError::Shape(text.to_string())),
+        }
+    }
+}
+
+impl fmt::Display for PriceTwin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.coin, self.twin)
+    }
+}
+
+/// Each coin priced as its twin, by coin.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PriceTwins(HashMap<ListedAddress, ListedAddress>);
+
+/// Why a set of price twins is refused.
+#[derive(Debug, thiserror::Error)]
+pub enum PriceTwinsError {
+    /// A coin given two twins.
+    #[error("{0} is given a twin twice")]
+    Twice(ListedAddress),
+    /// A twin that is itself priced as a twin, which would serve its coin
+    /// at another coin's price.
+    #[error("{0} is a twin and has a twin of its own")]
+    Chained(ListedAddress),
+}
+
+impl PriceTwins {
+    /// The `twins`, each coin at most once, and no twin a coin with a twin
+    /// of its own.
+    pub fn of(
+        twins: impl IntoIterator<Item = PriceTwin>,
+    ) -> Result<Self, PriceTwinsError> {
+        let mut by_coin = HashMap::new();
+        for PriceTwin { coin, twin } in twins {
+            if by_coin.insert(coin, twin).is_some() {
+                return Err(PriceTwinsError::Twice(coin));
+            }
+        }
+        if let Some(twin) = by_coin.values().find(|twin| by_coin.contains_key(twin)) {
+            return Err(PriceTwinsError::Chained(*twin));
+        }
+        Ok(Self(by_coin))
+    }
+
+    /// The coin the source is asked for in place of `coin`: its twin, or
+    /// itself.
+    fn asked_as<'a>(&'a self, coin: &'a ListedAddress) -> &'a ListedAddress {
+        self.0.get(coin).unwrap_or(coin)
     }
 }
 
@@ -391,7 +527,8 @@ fn ten_to(power: u32) -> Option<U512> {
 /// price, with the unix second it was priced at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Quote {
-    /// What the coin is called, when the source names it.
+    /// What the coin is called, as the source names it: kept for a listed
+    /// coin or a chain's own coin only, none for any other.
     pub symbol: Option<String>,
     /// Its decimals.
     pub decimals: u8,
@@ -402,6 +539,15 @@ pub struct Quote {
 }
 
 impl Quote {
+    /// This quote with its symbol only when `kept`: for a listed token or a
+    /// chain's own coin, whose symbol names that one coin.
+    fn keeping_symbol(self, kept: bool) -> Self {
+        Self {
+            symbol: self.symbol.filter(|_| kept),
+            ..self
+        }
+    }
+
     /// `amount` token units after the decimals, as a decimal string:
     /// `1500000` at 6 decimals is `1.5`.
     pub(crate) fn value(&self, amount: U512) -> String {
@@ -468,24 +614,44 @@ struct Answer {
 
 impl Priced {
     /// The symbol as served: at most [`MAX_SYMBOL`] characters, none of
-    /// them a control character or one that reorders or hides text.
+    /// them a control character, a default ignorable code point, [`BLANK`]
+    /// or one in [`HIDDEN`] other than the plain space, which a symbol
+    /// could use to pass for another. A plain space stands only between
+    /// two other characters, never at an edge or beside another, and an
+    /// empty symbol is none.
     pub fn symbol(&self) -> Option<String> {
+        let ignorable = CodePointSetData::new::<DefaultIgnorableCodePoint>();
+        let category = CodePointMapData::<GeneralCategory>::new();
         self.symbol
             .as_deref()
             .filter(|symbol| {
-                symbol.chars().count() <= MAX_SYMBOL
+                !symbol.is_empty()
+                    && symbol.chars().count() <= MAX_SYMBOL
+                    && !symbol.starts_with(' ')
+                    && !symbol.ends_with(' ')
+                    && !symbol.contains("  ")
                     && !symbol.chars().any(|c| {
-                        c.is_control() || HIDDEN.iter().any(|hidden| hidden.contains(&c))
+                        c.is_control()
+                            || ignorable.contains(c)
+                            || c == BLANK
+                            || c != ' ' && HIDDEN.contains(category.get(c))
                     })
             })
             .map(str::to_string)
     }
 
-    /// The quote this answer gives, when it is confident and every field
-    /// holds.
-    fn quote(&self) -> Option<Quote> {
+    /// Whether this answer is dated more than [`MAX_AHEAD`] past unix
+    /// second `now`.
+    fn ahead_of(&self, now: i64) -> bool {
+        self.timestamp > now.saturating_add(MAX_AHEAD.as_secs() as i64)
+    }
+
+    /// The quote this answer gives at unix second `now`, when it is
+    /// confident, dated no later than [`MAX_AHEAD`] past `now`, and every
+    /// field holds.
+    fn quote(&self, now: i64) -> Option<Quote> {
         let decimals = self.decimals.filter(|d| *d <= u64::from(MAX_DECIMALS))?;
-        if self.confidence? < CONFIDENCE {
+        if self.confidence? < CONFIDENCE || self.ahead_of(now) {
             return None;
         }
         Some(Quote {
@@ -642,13 +808,14 @@ impl Book {
     }
 }
 
-/// A price source, the chains it last listed, and the coins it priced with
-/// confidence. The one stats computation running at a time asks it, so it
-/// has one writer.
+/// A price source, the chains it last listed, the coins it prices as
+/// their twins, and the coins it priced with confidence. The one stats
+/// computation running at a time asks it, so it has one writer.
 pub struct Prices {
     source: PriceSource,
     endpoints: Endpoints,
     client: reqwest::Client,
+    twins: PriceTwins,
     chains: Mutex<ChainNames>,
     book: Mutex<Book>,
 }
@@ -670,9 +837,22 @@ impl Prices {
             source,
             endpoints,
             client: reqwest::Client::new(),
+            twins: PriceTwins::default(),
             chains: Mutex::default(),
             book: Mutex::default(),
         }
+    }
+
+    /// The same prices, each coin of `twins` asked as its twin and served
+    /// under its own key.
+    pub fn twins(self, twins: PriceTwins) -> Self {
+        Self { twins, ..self }
+    }
+
+    /// Whether `coin` is priced: the source names the chain of the coin it
+    /// is asked as, its twin's or its own.
+    fn prices(&self, chains: &ChainNames, coin: &ListedAddress) -> bool {
+        chains.name(self.twins.asked_as(coin).chain_id).is_some()
     }
 
     /// The coins priced with confidence before and kept, which stay among
@@ -705,10 +885,13 @@ impl Prices {
     }
 
     /// Prices for `candidates` and the deployment's `listed` coins, asked
-    /// now on the chains the source lists. A coin the source prices with
-    /// confidence takes the new quote, and one it answers otherwise is not
-    /// valued until it is again; a request that fails keeps the quotes of
-    /// its coins. A quote older than a day values nothing. Each listed chain
+    /// now on the chains the source lists, a coin with a twin asked as its
+    /// twin and served under its own key. A quote keeps the source's
+    /// symbol only for a `listed` coin or a chain's own coin. A coin the
+    /// source prices with confidence takes the new quote, and one it answers
+    /// otherwise is not valued until it is again; a request that fails
+    /// keeps the quotes of its coins. A quote older than a day, or dated
+    /// more than [`MAX_AHEAD`] past now, values nothing. Each listed chain
     /// keeps its priced `listed` coins and the [`KEPT_PER_CHAIN`] other
     /// priced coins that moved the most USD; the rest, and every coin of a
     /// chain the list no longer names, are forgotten and not valued.
@@ -718,19 +901,25 @@ impl Prices {
         listed: &[ListedAddress],
     ) -> Quotes {
         let chains = self.chains().await;
-        let ids: HashMap<String, ListedAddress> = candidates
+        let mut ids: HashMap<String, HashSet<ListedAddress>> = HashMap::new();
+        for coin in candidates
             .iter()
             .map(|candidate| &candidate.coin)
             .chain(listed)
-            .filter_map(|coin| Some((self.source.coin_id(&chains, coin)?, *coin)))
-            .collect();
+        {
+            if let Some(id) = self.source.coin_id(&chains, self.twins.asked_as(coin)) {
+                ids.entry(id).or_default().insert(*coin);
+            }
+        }
         let mut asked: Vec<&String> = ids.keys().collect();
         asked.sort();
+        let now = unix_now();
         let mut requests = JoinSet::new();
         for batch in asked.chunks(BATCH) {
             let url = self.source.price_url(&self.endpoints.prices, batch);
+            let batch: BTreeSet<String> = batch.iter().map(|id| id.to_string()).collect();
             let (source, client) = (self.source, self.client.clone());
-            requests.spawn(async move { source.prices(client, url?).await });
+            requests.spawn(async move { source.prices(client, url?, &batch, now).await });
         }
         let mut fresh = HashMap::new();
         while let Some(answer) = requests.join_next().await {
@@ -744,21 +933,24 @@ impl Prices {
                 }
             }
         }
+        let listed_coins: HashSet<&ListedAddress> = listed.iter().collect();
         let mut book = self.book();
         for (id, quote) in fresh {
-            if let Some(coin) = ids.get(&id) {
+            for coin in ids.get(&id).into_iter().flatten() {
+                let kept = coin.address == NATIVE_COIN || listed_coins.contains(coin);
+                let quote = quote.clone().map(|quote| quote.keeping_symbol(kept));
                 book.learn(*coin, quote);
             }
         }
         let listed: Vec<ListedAddress> = listed
             .iter()
-            .filter(|coin| chains.name(coin.chain_id).is_some())
+            .filter(|coin| self.prices(&chains, coin))
             .copied()
             .collect();
         book.keep(
             candidates
                 .iter()
-                .filter(|candidate| chains.name(candidate.coin.chain_id).is_some()),
+                .filter(|candidate| self.prices(&chains, &candidate.coin)),
             &listed,
         );
         let quotes = book.quotes();

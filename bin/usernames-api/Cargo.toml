@@ -1,6 +1,6 @@
 [package]
 name = "usernames-api"
-version = "0.17.1"
+version = "0.18.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -21,6 +21,7 @@ serde.workspace = true
 clap.workspace = true
 dotenvy.workspace = true
 humantime.workspace = true
+prometheus-client.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true

@@ -6,12 +6,7 @@
 //! leaving the retry's `warn!` off and the log empty.
 
 use std::{
-    io,
     num::NonZeroUsize,
-    sync::{
-        Arc,
-        Mutex,
-    },
     time::Duration,
 };
 
@@ -19,6 +14,7 @@ use alloy::{
     primitives::Address,
     providers::Provider,
 };
+use tracing::Level;
 use usernames_core::{
     chain::{
         Contracts,
@@ -30,27 +26,7 @@ use usernames_core::{
         RpcUrl,
     },
 };
-
-/// Every line a subscriber writes, kept to read back.
-#[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<u8>>>);
-
-impl Log {
-    fn text(&self) -> String {
-        String::from_utf8(self.0.lock().expect("the log").clone()).expect("UTF-8 lines")
-    }
-}
-
-impl io::Write for Log {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().expect("the log").extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
+use usernames_fixtures::Log;
 
 /// A refused connection's error names the URL it called, without its
 /// `user:password@` but with the key in its path, and the retry logs each
@@ -58,11 +34,6 @@ impl io::Write for Log {
 #[tokio::test]
 async fn the_retry_log_names_no_endpoint() {
     let log = Log::default();
-    let writer = log.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_writer(move || writer.clone())
-        .finish();
     let rpc: RpcUrl = "http://u:MARKER-A@127.0.0.1:1/v2/MARKER-B"
         .parse()
         .expect("an http URL");
@@ -81,7 +52,7 @@ async fn the_retry_log_names_no_endpoint() {
         start_block: None,
         stale_after: Duration::from_secs(40),
     };
-    let logging = tracing::subscriber::set_default(subscriber);
+    let logging = tracing::subscriber::set_default(log.subscriber(Level::INFO));
     config
         .provider(&rpc)
         .get_block_number()

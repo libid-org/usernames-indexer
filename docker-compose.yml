@@ -76,7 +76,8 @@ services:
     stop_grace_period: 20s
 
   postgres:
-    image: postgres:16
+    # postgres:18.7-alpine, CI's and mainnet's engine; the plan tests need 18.
+    image: postgres:18.7-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
     environment:
       POSTGRES_DB: usernames
       POSTGRES_USER: usernames
@@ -88,8 +89,10 @@ services:
       interval: 2s
       timeout: 2s
       retries: 15
+    # 18 keeps its data under /var/lib/postgresql/18; a volume of an older
+    # major version cannot be read by it.
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata18:/var/lib/postgresql
 
 volumes:
-  pgdata:
+  pgdata18:

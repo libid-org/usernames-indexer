@@ -16,22 +16,40 @@
 pub mod ens;
 
 use std::{
+    fmt,
     fs,
     io,
     net::SocketAddr,
-    path::PathBuf,
+    path::{
+        Path,
+        PathBuf,
+    },
+    str::FromStr,
     sync::Arc,
     time::Duration,
 };
 use tokio::{
     net::TcpListener,
-    task::JoinHandle,
+    task::{
+        JoinError,
+        JoinHandle,
+    },
 };
 
 use alloy::primitives::Address;
 use axum::{
     error_handling::HandleErrorLayer,
-    http::Method,
+    extract::State,
+    http::{
+        header::CONTENT_TYPE,
+        Method,
+        StatusCode,
+    },
+    response::{
+        IntoResponse,
+        Response,
+    },
+    routing::get,
     BoxError,
     Router,
 };
@@ -39,6 +57,10 @@ use clap::Parser;
 use libid_signer::{
     ManagedSigner,
     SignerSource,
+};
+use prometheus_client::{
+    encoding::text,
+    registry::Registry,
 };
 use tokio_util::sync::CancellationToken;
 use tower::{
@@ -52,6 +74,17 @@ use tower_http::cors::{
 use usernames_core::{
     api::{
         self,
+        balances::{
+            self,
+            alchemy::{
+                Alchemy,
+                AlchemyKey,
+                NetworkPair,
+                Networks,
+            },
+            Balances,
+            Limits,
+        },
         campaign::{
             self,
             Access,
@@ -60,6 +93,8 @@ use usernames_core::{
         },
         error::ApiError,
         PriceSource,
+        PriceTwin,
+        PriceTwins,
         Prices,
         REQUEST_TIMEOUT,
         STATS_DEADLINE,
@@ -124,6 +159,75 @@ pub struct Config {
     /// Address the read API listens on.
     #[arg(long, env = "LISTEN_ADDR", default_value = "127.0.0.1:8080")]
     pub listen_addr: SocketAddr,
+
+    /// Address `GET /metrics` listens on, apart from the read API so no
+    /// route to the API reaches it. A cluster sets `0.0.0.0:9090` for its
+    /// scraper.
+    #[arg(long, env = "METRICS_ADDR", default_value = "127.0.0.1:9090")]
+    pub metrics_addr: SocketAddr,
+
+    /// The Alchemy Data API key `/v1/balances` reads with: the key alone,
+    /// never a URL. Unset, every chain the route covers answers
+    /// `unavailable`, and the API still starts.
+    #[arg(long, env = "ALCHEMY_DATA_KEY", hide_env_values = true)]
+    pub alchemy_data_key: Option<AlchemyKey>,
+
+    /// The Alchemy network of each chain `/v1/balances` reads,
+    /// comma-separated `<chain id>=<network>` pairs such as
+    /// `1=eth-mainnet`, at most 20. A chain without one answers
+    /// `notCovered`; a pair whose chain the store does not hold is not
+    /// asked.
+    #[arg(long, env = "BALANCES_NETWORKS", value_delimiter = ',')]
+    pub balances_networks: Vec<NetworkPair>,
+
+    /// The paid calls `/v1/balances` may make in 30 days, per process: the
+    /// refill of its bucket. A deployment sets it beside its replicas.
+    #[arg(
+        long,
+        env = "BALANCES_CALLS_PER_MONTH",
+        default_value_t = balances::CALLS_PER_MONTH,
+        value_parser = clap::value_parser!(u32).range(1..),
+    )]
+    pub balances_calls_per_month: u32,
+
+    /// The paid calls `/v1/balances` may make back to back, per process.
+    #[arg(
+        long,
+        env = "BALANCES_BURST",
+        default_value_t = balances::BURST,
+        value_parser = clap::value_parser!(u32).range(1..),
+    )]
+    pub balances_burst: u32,
+
+    /// The answers one client may have read in an hour, back to back, before
+    /// the shared bucket: a client is the address Cloudflare names
+    /// (`CF-Connecting-IP`), an IPv6 one by its /48.
+    #[arg(
+        long,
+        env = "BALANCES_CLIENT_CALLS_PER_HOUR",
+        default_value_t = balances::CLIENT_CALLS_PER_HOUR,
+        value_parser = clap::value_parser!(u32).range(1..),
+    )]
+    pub balances_client_calls_per_hour: u32,
+
+    /// The pages one `/v1/balances` answer may read; each is a paid call.
+    #[arg(
+        long,
+        env = "BALANCES_MAX_PAGES",
+        default_value_t = balances::MAX_PAGES,
+        value_parser = clap::value_parser!(u32).range(1..),
+    )]
+    pub balances_max_pages: u32,
+
+    /// How long a `/v1/balances` answer whose every chain was read, to its
+    /// last page or to `BALANCES_MAX_PAGES`, is served again: `60s`.
+    #[arg(long, env = "BALANCES_CACHE_TTL", default_value_t = balances::CACHE_TTL.into())]
+    pub balances_cache_ttl: humantime::Duration,
+
+    /// How long one `/v1/balances` answer's calls may take together:
+    /// `12s`. Shorter than `REQUEST_TIMEOUT`.
+    #[arg(long, env = "BALANCES_TIMEOUT", default_value_t = balances::TIMEOUT.into())]
+    pub balances_timeout: humantime::Duration,
 
     /// The ENS gateway's signing key: a hex secp256k1 key, or an AWS KMS key
     /// id, alias or ARN, told apart by shape the way the notary's
@@ -203,9 +307,22 @@ pub struct Config {
     /// starting with `#` are skipped. Each is asked a price for whether the
     /// escrow moved it or not, and kept beside the most moved, so
     /// `/v1/prices` serves every one the source prices with confidence.
-    /// Unset, only the tokens the escrow moved are asked.
+    /// These tokens and each chain's own coin are the only ones served with
+    /// the source's symbol. Unset, only the tokens the escrow moved are
+    /// asked.
     #[arg(long, env = "STATS_LISTED_TOKENS")]
     pub stats_listed_tokens: Option<PathBuf>,
+
+    /// A file of coins priced as another coin, one
+    /// `<chain id>:<address> <chain id>:<address>` per line, read at start;
+    /// blank lines and lines starting with `#` are skipped. The source is
+    /// asked for the second coin, such as a testnet coin's mainnet twin,
+    /// and `/v1/prices` serves its price and decimals under the first, with
+    /// the first coin's symbol rule, so the two share decimals. A twinned
+    /// coin is priced while the source names its twin's chain, whether or
+    /// not it names the coin's own. Unset, each coin is asked as itself.
+    #[arg(long, env = "STATS_PRICE_TWINS")]
+    pub stats_price_twins: Option<PathBuf>,
 
     /// The partners the campaign route answers, comma-separated
     /// `<partner>:<hex SHA-256 of its API key>`, each partner and hash
@@ -219,6 +336,46 @@ pub struct Config {
     /// no earlier campaign's.
     #[arg(long, env = "CAMPAIGN_PERSON_SECRET", hide_env_values = true)]
     pub campaign_person_secret: Option<PersonSecret>,
+}
+
+/// A setting that names a file of one value per line, and the file it
+/// names, when it is set.
+struct SettingFile<'a> {
+    setting: &'static str,
+    path: Option<&'a Path>,
+}
+
+impl<'a> SettingFile<'a> {
+    fn of(setting: &'static str, path: Option<&'a Path>) -> Self {
+        Self { setting, path }
+    }
+
+    /// The file's values, one per line, blank lines and lines starting with
+    /// `#` skipped; none when the setting is unset. A file that cannot be
+    /// read, or a line that does not parse, is refused, naming the setting,
+    /// the file and the line.
+    fn values<T>(&self) -> anyhow::Result<Vec<T>>
+    where
+        T: FromStr,
+        T::Err: fmt::Display,
+    {
+        let Some(path) = self.path else {
+            return Ok(Vec::new());
+        };
+        let setting = self.setting;
+        let text = fs::read_to_string(path)
+            .map_err(|e| anyhow::anyhow!("{setting} {}: {e}", path.display()))?;
+        text.lines()
+            .enumerate()
+            .map(|(index, line)| (index + 1, line.trim()))
+            .filter(|(_, line)| !line.is_empty() && !line.starts_with('#'))
+            .map(|(number, line)| {
+                line.parse().map_err(|e| {
+                    anyhow::anyhow!("{setting} {} line {number}: {e}", path.display())
+                })
+            })
+            .collect()
+    }
 }
 
 /// The API serving as a task, and the token that stops it.
@@ -240,6 +397,15 @@ impl Serving {
                 .await
         });
         Self { cancel, task }
+    }
+
+    /// Why a serving task named `what` ended while it should still serve.
+    fn ended(what: &str, ended: Result<io::Result<()>, JoinError>) -> anyhow::Error {
+        match ended {
+            Ok(Ok(())) => anyhow::anyhow!("{what} task exited unexpectedly"),
+            Ok(Err(e)) => anyhow::anyhow!("{what} server failed: {e}"),
+            Err(e) => anyhow::anyhow!("{what} task died: {e}"),
+        }
     }
 
     /// Stop accepting, and give the requests in flight `within` to be
@@ -328,10 +494,55 @@ const BLOCK_TIMESTAMP_SLACK: Duration = Duration::from_secs(300);
 /// The longest TTL a gateway may be configured with.
 pub const MAX_TTL: Duration = RESOLVER_MAX_LIFETIME.saturating_sub(BLOCK_TIMESTAMP_SLACK);
 
+/// What `usernames-api` sends Alchemy as its `User-Agent`.
+const USER_AGENT: &str = concat!("usernames-api/", env!("CARGO_PKG_VERSION"));
+
+/// `GET /metrics`: the process's counters, in the OpenMetrics text format.
+pub struct Exporter(Arc<Registry>);
+
+impl Exporter {
+    /// Serves `registry`.
+    pub fn new(registry: Registry) -> Self {
+        Self(Arc::new(registry))
+    }
+
+    /// The one route.
+    pub fn router(self) -> Router {
+        Router::new()
+            .route("/metrics", get(exported))
+            .with_state(self.0)
+    }
+}
+
+/// The registry's counters as Prometheus scrapes them.
+async fn exported(State(registry): State<Arc<Registry>>) -> Response {
+    let mut body = String::new();
+    match text::encode(&mut body, &registry) {
+        Ok(()) => (
+            [(
+                CONTENT_TYPE,
+                "application/openmetrics-text; version=1.0.0; charset=utf-8",
+            )],
+            body,
+        )
+            .into_response(),
+        Err(error) => {
+            tracing::error!(%error, "the metrics did not encode");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+/// The two sockets a started API serves, each with its routes.
+struct Started {
+    api: (TcpListener, Router),
+    metrics: (TcpListener, Router),
+}
+
 impl Config {
-    /// The socket and the routes this configuration serves: the store
-    /// connected, the gateway configured, the port bound.
-    async fn start(self) -> anyhow::Result<(TcpListener, Router)> {
+    /// The sockets and the routes this configuration serves: the store
+    /// connected, the gateway configured, the ports bound.
+    async fn start(self) -> anyhow::Result<Started> {
         self.check_limits()?;
         let pool = self.connect().await?;
         let store = Store::new(pool.clone());
@@ -355,6 +566,7 @@ impl Config {
         }
         let listed_tokens = self.listed_tokens()?;
         tracing::info!(tokens = listed_tokens.len(), "listed tokens read");
+        let twins = self.price_twins()?;
         let campaign = self.campaign()?;
         match &campaign {
             Some(campaign) => tracing::info!(
@@ -364,14 +576,23 @@ impl Config {
             ),
             None => tracing::info!("campaign not configured; its route is absent"),
         }
+        let balances = Arc::new(self.balances()?);
+        tracing::info!(
+            networks = self.balances_networks.len(),
+            keyed = self.alchemy_data_key.is_some(),
+            "balances route configured"
+        );
+        let mut registry = Registry::default();
+        balances.register(&mut registry);
         let app = Service {
             campaign,
             api: api::AppState::new(store)
-                .pricing(Arc::new(Prices::new(self.price_source)))
+                .pricing(Arc::new(Prices::new(self.price_source).twins(twins)))
                 .listed_tokens(listed_tokens)
                 .fee_receivers(self.stats_fee_receivers)
                 .stats_timing(self.stats_ttl.into(), self.stats_deadline.into())
-                .max_lag_blocks(self.ens_max_lag_blocks),
+                .max_lag_blocks(self.ens_max_lag_blocks)
+                .balances(balances),
             gateway,
             request_timeout: self.request_timeout.into(),
         }
@@ -379,7 +600,37 @@ impl Config {
 
         let listener = TcpListener::bind(self.listen_addr).await?;
         tracing::info!(addr = %self.listen_addr, "read API listening");
-        Ok((listener, app))
+        let metrics = TcpListener::bind(self.metrics_addr).await?;
+        tracing::info!(addr = %self.metrics_addr, "metrics listening");
+        Ok(Started {
+            api: (listener, app),
+            metrics: (metrics, Exporter::new(registry).router()),
+        })
+    }
+
+    /// The balances route this configuration describes: a client when a key
+    /// is set, on the networks it names. Networks that name a chain or a
+    /// network twice, or more than one call takes, are refused.
+    pub fn balances(&self) -> anyhow::Result<Balances> {
+        let networks = Networks::try_from(self.balances_networks.clone())
+            .map_err(|e| anyhow::anyhow!("BALANCES_NETWORKS: {e}"))?;
+        let alchemy = self
+            .alchemy_data_key
+            .clone()
+            .map(|key| Alchemy::new(key, USER_AGENT.to_string()))
+            .transpose()?;
+        Ok(Balances::new(
+            alchemy,
+            networks,
+            Limits {
+                calls_per_month: self.balances_calls_per_month,
+                burst: self.balances_burst,
+                client_calls_per_hour: self.balances_client_calls_per_hour,
+                max_pages: self.balances_max_pages,
+                cache_ttl: self.balances_cache_ttl.into(),
+                timeout: self.balances_timeout.into(),
+            },
+        ))
     }
 
     /// Where the gateway's key lives, and the resolver it signs for.
@@ -435,25 +686,24 @@ impl Config {
     /// is refused, so a deployment that meant to list tokens does not start
     /// without them.
     pub fn listed_tokens(&self) -> anyhow::Result<Vec<ListedAddress>> {
-        let Some(path) = &self.stats_listed_tokens else {
-            return Ok(Vec::new());
-        };
-        let text = fs::read_to_string(path).map_err(|e| {
-            anyhow::anyhow!("STATS_LISTED_TOKENS {}: {e}", path.display())
-        })?;
-        text.lines()
-            .enumerate()
-            .map(|(index, line)| (index + 1, line.trim()))
-            .filter(|(_, line)| !line.is_empty() && !line.starts_with('#'))
-            .map(|(number, line)| {
-                line.parse().map_err(|e| {
-                    anyhow::anyhow!(
-                        "STATS_LISTED_TOKENS {} line {number}: {e}",
-                        path.display()
-                    )
-                })
-            })
-            .collect()
+        SettingFile::of("STATS_LISTED_TOKENS", self.stats_listed_tokens.as_deref())
+            .values()
+    }
+
+    /// The coins `STATS_PRICE_TWINS` prices as their twins, or none when it
+    /// is unset. A file that cannot be read, a line that is not two coins,
+    /// a coin given two twins, or a twin with a twin of its own is refused,
+    /// so a deployment that meant to price its coins does not start without
+    /// them.
+    pub fn price_twins(&self) -> anyhow::Result<PriceTwins> {
+        const SETTING: &str = "STATS_PRICE_TWINS";
+        let twins: Vec<PriceTwin> =
+            SettingFile::of(SETTING, self.stats_price_twins.as_deref()).values()?;
+        let coins = twins.len();
+        let twins =
+            PriceTwins::of(twins).map_err(|e| anyhow::anyhow!("{SETTING}: {e}"))?;
+        tracing::info!(coins, "price twins read");
+        Ok(twins)
     }
 
     /// The read pool, connected: `connect`, not `connect_and_migrate`, since
@@ -481,6 +731,14 @@ impl Config {
                  and that shorter than REQUEST_TIMEOUT ({})",
                 self.database_statement_timeout,
                 self.stats_deadline,
+                self.request_timeout
+            );
+        }
+        let balances: Duration = self.balances_timeout.into();
+        if balances >= request {
+            anyhow::bail!(
+                "BALANCES_TIMEOUT ({}) must be shorter than REQUEST_TIMEOUT ({})",
+                self.balances_timeout,
                 self.request_timeout
             );
         }
@@ -539,7 +797,7 @@ impl Config {
     pub async fn run(self) -> anyhow::Result<()> {
         // From the start, so a stop request during startup ends the process.
         let mut signals = StopSignals::listen()?;
-        let (listener, app) = tokio::select! {
+        let started = tokio::select! {
             started = self.start() => started?,
             () = signals.received() => {
                 tracing::info!("stopped before serving");
@@ -547,18 +805,20 @@ impl Config {
             }
         };
 
+        let (listener, app) = started.api;
         let mut serving = Serving::start(listener, app);
-        tokio::select! {
+        let (listener, app) = started.metrics;
+        let mut exporting = Serving::start(listener, app);
+        let ended = tokio::select! {
             () = signals.received() => {
                 tracing::info!("shutting down");
-                serving.stop(DRAIN).await;
                 Ok(())
             }
-            r = &mut serving.task => match r {
-                Ok(Ok(())) => Err(anyhow::anyhow!("API task exited unexpectedly")),
-                Ok(Err(e)) => Err(anyhow::anyhow!("API server failed: {e}")),
-                Err(e) => Err(anyhow::anyhow!("API task died: {e}")),
-            },
-        }
+            r = &mut serving.task => Err(Serving::ended("API", r)),
+            r = &mut exporting.task => Err(Serving::ended("metrics", r)),
+        };
+        serving.stop(DRAIN).await;
+        exporting.stop(DRAIN).await;
+        ended
     }
 }

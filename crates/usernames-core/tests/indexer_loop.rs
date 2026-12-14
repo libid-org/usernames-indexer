@@ -369,10 +369,17 @@ async fn a_deaf_endpoint_is_left_and_the_next_session_catches_up() {
     chain.wait_for_index(chain.head().await - 2).await;
 
     let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
-    // The next poll asks for the head, and nothing answers.
+    // The next poll asks for the head, and nothing answers. A head that
+    // aged past `stale_after` on a loaded runner may store its own error
+    // first; the wait passes over it to the deaf call's.
     chain.relay.deafen(true);
     let stored = watch
-        .until(|state| state.window_error.is_some())
+        .until(|state| {
+            state
+                .window_error
+                .as_deref()
+                .is_some_and(|error| error.contains("no answer within"))
+        })
         .await
         .window_error
         .expect("the unanswered call failed and its error was stored");

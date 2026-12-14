@@ -7,6 +7,7 @@
 //! referrals and tx modules only translate HTTP to store calls and rows to
 //! those shapes.
 
+pub mod balances;
 pub mod campaign;
 pub mod error;
 mod escrow;
@@ -34,6 +35,24 @@ use axum::{
 };
 use serde::Deserialize;
 
+pub use self::{
+    balances::Balances,
+    prices::{
+        PriceSource,
+        PriceSourceError,
+        PriceTwin,
+        PriceTwinError,
+        PriceTwins,
+        PriceTwinsError,
+        Prices,
+        KEPT_PER_CHAIN,
+    },
+    stats::{
+        REQUEST_TIMEOUT,
+        STATS_DEADLINE,
+        STATS_TTL,
+    },
+};
 use self::{
     error::{
         ApiError,
@@ -66,19 +85,6 @@ use self::{
     },
     stats::StatsCache,
 };
-pub use self::{
-    prices::{
-        PriceSource,
-        PriceSourceError,
-        Prices,
-        KEPT_PER_CHAIN,
-    },
-    stats::{
-        REQUEST_TIMEOUT,
-        STATS_DEADLINE,
-        STATS_TTL,
-    },
-};
 use crate::{
     db::{
         self,
@@ -101,8 +107,8 @@ use crate::{
 /// What every handler needs: the store. Which chains it holds, and which
 /// contract each was indexed from, is read from what the indexers wrote.
 /// Beside it, the source `/v1/stats` prices tokens from, the tokens the
-/// deployment lists, the fee receivers it names and its latest answer,
-/// shared by every clone.
+/// deployment lists, the fee receivers it names and its latest answer, and
+/// the balances route's client, budget and cache, shared by every clone.
 #[derive(Clone)]
 pub struct AppState {
     store: Store,
@@ -111,12 +117,13 @@ pub struct AppState {
     fee_receivers: Arc<[ListedAddress]>,
     stats: StatsCache,
     max_lag_blocks: u64,
+    balances: Arc<Balances>,
 }
 
 impl AppState {
     /// State over one database, however many chains it holds. `/v1/stats`
     /// prices nothing and names each chain's own coin, and no other token
-    /// and no fee receiver.
+    /// and no fee receiver; `/v1/balances` covers no chain.
     pub fn new(store: Store) -> Self {
         Self {
             store,
@@ -125,7 +132,13 @@ impl AppState {
             fee_receivers: Arc::new([]),
             stats: StatsCache::default(),
             max_lag_blocks: DEFAULT_MAX_LAG_BLOCKS,
+            balances: Arc::default(),
         }
+    }
+
+    /// The same state, with `/v1/balances` read through `balances`.
+    pub fn balances(self, balances: Arc<Balances>) -> Self {
+        Self { balances, ..self }
     }
 
     /// The same state, with `/v1/stats` valuing tokens at `prices` and
@@ -140,6 +153,7 @@ impl AppState {
     /// The same state, with `tokens` asked a price for whether the escrow
     /// moved them or not, each kept beside the [`KEPT_PER_CHAIN`] most moved,
     /// so `/v1/prices` serves each one the source prices with confidence.
+    /// These and each chain's own coin alone carry the source's symbol.
     pub fn listed_tokens(self, tokens: Vec<ListedAddress>) -> Self {
         Self {
             listed_tokens: tokens.into(),
@@ -232,6 +246,7 @@ impl AppState {
             .route("/v1/escrow/node/{node}", get(escrow::node))
             .route("/v1/escrow/unclaimed", get(escrow::unclaimed))
             .route("/v1/escrow/totals/{address}", get(totals::totals))
+            .route("/v1/balances/{address}", get(balances::balances))
             .route("/v1/tx/{chain}/{hash}", get(tx::escrow))
             .route("/v1/stats", get(stats::stats))
             .route("/v1/prices", get(stats::prices))
