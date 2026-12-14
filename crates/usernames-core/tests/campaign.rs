@@ -212,7 +212,7 @@ async fn the_worked_example_counts_each_act_once() {
         .libid
         .contracts()
         .referral_splitters
-        .newest()
+        .at(u64::MAX)
         .expect("the fixture deploys a splitter");
     let [alone, second, both, binder, splitting, payer] = campaign
         .so_far(&[

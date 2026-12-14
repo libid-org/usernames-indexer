@@ -162,8 +162,20 @@ fn the_bind_fee_splitter_is_the_newest_started() {
         splitters.at(NEXT_SPLITTER.from_block),
         Some(NEXT_SPLITTER.address)
     );
-    assert_eq!(splitters.newest(), Some(NEXT_SPLITTER.address));
+    assert_eq!(splitters.at(u64::MAX), Some(NEXT_SPLITTER.address));
     assert_eq!(Splitters::default().at(u64::MAX), None);
+}
+
+/// A window that holds a splitter's start re-reads the bind fee: from that
+/// block the fee is the new splitter's.
+#[test]
+fn a_window_holding_a_splitter_start_is_named() {
+    let splitters = two_splitters().referral_splitters;
+    let start = NEXT_SPLITTER.from_block;
+    assert!(splitters.start_within(start - 2..=start));
+    assert!(splitters.start_within(start..=start + 2));
+    assert!(!splitters.start_within(start + 1..=start + 9));
+    assert!(!splitters.start_within(1..=start - 1));
 }
 
 /// A splitter is written `0x…@block`, or a bare address for block 0; a list

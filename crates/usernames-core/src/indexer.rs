@@ -388,7 +388,15 @@ impl<'a> Session<'a> {
         target: u64,
     ) -> anyhow::Result<usize> {
         let logs = self.fetch(from, to).await?;
-        if logs.iter().any(Protocol::changed_by) {
+        // A splitter starting in the window names the bind fee from then on.
+        if logs.iter().any(Protocol::changed_by)
+            || self
+                .indexer
+                .config
+                .contracts
+                .referral_splitters
+                .start_within(from..=to)
+        {
             self.stale = true;
             self.outdated = true;
         }

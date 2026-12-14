@@ -5,6 +5,7 @@
 use std::{
     fmt,
     num::ParseIntError,
+    ops::RangeInclusive,
     str::FromStr,
 };
 
@@ -155,8 +156,10 @@ impl Splitters {
             .map(|splitter| splitter.address)
     }
 
-    /// The newest splitter, whatever its start.
-    pub fn newest(&self) -> Option<Address> {
-        self.0.last().map(|splitter| splitter.address)
+    /// Whether a listed splitter starts at a block in `blocks`.
+    pub fn start_within(&self, blocks: RangeInclusive<u64>) -> bool {
+        self.0
+            .iter()
+            .any(|splitter| blocks.contains(&splitter.from_block))
     }
 }

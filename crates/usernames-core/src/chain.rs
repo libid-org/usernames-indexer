@@ -304,7 +304,7 @@ impl Contracts {
             .collect();
         let untimed: BTreeSet<B256> = logs
             .iter()
-            .filter(|log| log.block_timestamp.is_none() && self.emits(log.address()))
+            .filter(|log| log.block_timestamp.is_none() && self.reads(log))
             .filter_map(|log| log.block_hash)
             .collect();
         let times: HashMap<B256, u64> = stream::iter(untimed)
@@ -320,7 +320,7 @@ impl Contracts {
             .try_collect()
             .await?;
         for log in &mut logs {
-            if log.block_timestamp.is_none() && self.emits(log.address()) {
+            if log.block_timestamp.is_none() && self.reads(log) {
                 log.block_timestamp =
                     log.block_hash.and_then(|hash| times.get(&hash).copied());
             }

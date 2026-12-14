@@ -740,7 +740,7 @@ impl ChainStore {
             .bind(contracts.registry)
             .bind(contracts.escrow)
             .bind(deploy_block)
-            .bind(contracts.referral_splitters.newest())
+            .bind(contracts.referral_splitters.at(0))
             .fetch_one(&mut *tx)
             .await?;
         let (addresses, starts): (Vec<Vec<u8>>, Vec<i64>) = splitters

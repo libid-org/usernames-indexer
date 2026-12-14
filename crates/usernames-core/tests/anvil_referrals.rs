@@ -503,11 +503,12 @@ async fn a_replaced_splitter_keeps_its_referrals_and_the_new_one_names_the_fee()
     assert_eq!(status(pool.clone()).await, (Some(new), Some(price)));
 
     // Listed from a block still ahead, the new splitter names no fee and
-    // counts no referral yet: the list changed, so the chain replays.
+    // counts no referral yet: the list changed, so the chain replays, and the
+    // status names the old splitter beside the fee it gives.
     let head = chain.node.provider.get_block_number().await.expect("head");
     chain.libid.list_splitter_from(head + 100);
     chain.index(&pool).await;
-    assert_eq!(status(pool.clone()).await, (Some(new), Some(fee)));
+    assert_eq!(status(pool.clone()).await, (Some(old), Some(fee)));
     let alices: AddressReferrals = pool
         .get_on(
             REPLACED_CHAIN as i64,
