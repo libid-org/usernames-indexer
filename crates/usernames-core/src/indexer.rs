@@ -61,6 +61,9 @@ pub struct IndexerConfig {
     /// Whether the loop also stays at or below the block the chain's node
     /// tags `safe` or `finalized`.
     pub finality: Finality,
+    /// How old the tagged block may be before a poll refuses it, as it
+    /// refuses a head older than `stale_after`.
+    pub finality_max_age: Duration,
     /// The poll cycle, and the retry delay after a failure.
     pub poll_interval: Duration,
     /// Largest `eth_getLogs` window, sized to the RPC provider's limits.
@@ -325,8 +328,12 @@ impl<'a> Session<'a> {
             self.next_block()
         )?;
         // Before the report below is renewed: a node that answers with a
-        // head it stopped moving would keep the report fresh forever.
+        // head it stopped moving would keep the report fresh forever, and so
+        // would a tag that stopped moving under a head that did not.
         let head = head.recent(config.stale_after)?.number;
+        let tagged = tagged
+            .map(|tagged| config.finality.fresh(tagged, config.finality_max_age))
+            .transpose()?;
         let target = config.target(head, tagged);
         // Both, because they answer different questions: `head` is how far
         // the chain has grown, `target` is how far this loop intends to get.
