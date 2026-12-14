@@ -63,7 +63,11 @@ use alloy::{
 };
 use sqlx::PgPool;
 use usernames_core::{
-    chain::Contracts,
+    chain::{
+        Contracts,
+        Splitter,
+        Splitters,
+    },
     db::{
         ChainStore,
         ChainWriter,
@@ -274,10 +278,10 @@ impl Seed for ChainStore {
         let writer = self
             .prepare(
                 &mut lease,
-                Contracts {
+                &Contracts {
                     registry: REGISTRY,
                     escrow: Some(ESCROW),
-                    referral_splitter: Some(SPLITTER),
+                    referral_splitters: Splitters::from(Splitter::from(SPLITTER)),
                 },
             )
             .await

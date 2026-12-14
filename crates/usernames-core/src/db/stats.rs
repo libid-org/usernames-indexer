@@ -410,13 +410,13 @@ impl Share {
 }
 
 /// The fee receivers a read of the fees names on each chain: the listed
-/// ones, which `registrationFees` names, and each chain's referral
-/// splitter, whose fees are collected whether listed or not.
+/// ones, which `registrationFees` names, and every referral splitter each
+/// chain lists, whose fees are collected whether listed or not.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FeeReceivers {
     /// The receivers the deployment lists.
     pub listed: Vec<ListedAddress>,
-    /// Each chain's referral splitter, on the chains that watch one.
+    /// Every referral splitter each chain lists.
     pub splitters: Vec<ListedAddress>,
 }
 
@@ -426,8 +426,8 @@ impl FeeReceivers {
         self.listed.contains(receiver)
     }
 
-    /// Whether fees paid to `receiver` are collected: it is listed, or its
-    /// chain's referral splitter.
+    /// Whether fees paid to `receiver` are collected: it is listed, or one
+    /// of its chain's referral splitters.
     pub fn collects(&self, receiver: &ListedAddress) -> bool {
         self.lists(receiver) || self.splitters.contains(receiver)
     }

@@ -21,8 +21,8 @@ FROM (
            r.log_index, r.referrer_node, r.binder
     FROM unnest($4::bigint[], $5::bigint[], $6::bigint[], $7::bytea[], $8::bytea[])
          AS k (chain_id, block_number, log_index, handle_node, sender)
-    JOIN names.chains c
-      ON c.chain_id = k.chain_id AND c.referral_splitter = k.sender
+    JOIN names.splitters s
+      ON s.chain_id = k.chain_id AND s.address = k.sender AND s.from_block <= k.block_number
     CROSS JOIN LATERAL (
         SELECT r.log_index, r.referrer_node, r.binder
         FROM names.referrals r

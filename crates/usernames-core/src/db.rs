@@ -41,7 +41,10 @@ use sqlx::{
 };
 
 use crate::{
-    chain::Contracts,
+    chain::{
+        Contracts,
+        Splitters,
+    },
     ens::ChainName,
     events::{
         LogPosition,
@@ -653,7 +656,7 @@ impl ChainStore {
     pub async fn prepare(
         &self,
         lease: &mut WriterLease,
-        contracts: Contracts,
+        contracts: &Contracts,
     ) -> Result<ChainWriter, sqlx::Error> {
         assert_eq!(
             lease.chain_id, self.chain_id,
@@ -670,10 +673,20 @@ impl ChainStore {
             .fetch_optional(&mut *tx)
             .await?
             .unwrap_or_default();
+        let known_splitters: Vec<(Address, i64)> = sqlx::query_as(sql::CHAIN_SPLITTERS)
+            .bind(self.chain_id)
+            .fetch_all(&mut *tx)
+            .await?;
+        let splitters: Vec<(Address, i64)> = contracts
+            .referral_splitters
+            .all()
+            .iter()
+            .map(|s| (s.address, i64::try_from(s.from_block).unwrap_or(i64::MAX)))
+            .collect();
         if known.indexer_version.as_deref() == Some(INDEXER_VERSION.as_str())
             && known.contract == Some(contracts.registry)
             && known.escrow == contracts.escrow
-            && known.referral_splitter == contracts.referral_splitter
+            && known_splitters == splitters
         {
             let writer = sqlx::query_scalar(sql::CLAIM_CHAIN)
                 .bind(self.chain_id)
@@ -694,7 +707,7 @@ impl ChainStore {
             return Ok(ChainWriter {
                 store: self.clone(),
                 writer,
-                splitter: contracts.referral_splitter,
+                splitters: contracts.referral_splitters.clone(),
             });
         }
         tracing::warn!(
@@ -705,8 +718,8 @@ impl ChainStore {
             contract_to = %contracts.registry,
             escrow_from = ?known.escrow,
             escrow_to = ?contracts.escrow,
-            referral_splitter_from = ?known.referral_splitter,
-            referral_splitter_to = ?contracts.referral_splitter,
+            referral_splitters_from = ?known_splitters,
+            referral_splitters_to = ?splitters,
             "read-model shape or a watched contract changed; clearing this chain for a full replay"
         );
         sqlx::query(sql::CLEAR_CHAIN)
@@ -727,8 +740,18 @@ impl ChainStore {
             .bind(contracts.registry)
             .bind(contracts.escrow)
             .bind(deploy_block)
-            .bind(contracts.referral_splitter)
+            .bind(contracts.referral_splitters.newest())
             .fetch_one(&mut *tx)
+            .await?;
+        let (addresses, starts): (Vec<Vec<u8>>, Vec<i64>) = splitters
+            .iter()
+            .map(|(address, from_block)| (address.to_vec(), *from_block))
+            .unzip();
+        sqlx::query(sql::SET_SPLITTERS)
+            .bind(self.chain_id)
+            .bind(addresses)
+            .bind(starts)
+            .execute(&mut *tx)
             .await?;
         tx.commit().await?;
         tracing::info!(
@@ -739,7 +762,7 @@ impl ChainStore {
         Ok(ChainWriter {
             store: self.clone(),
             writer,
-            splitter: contracts.referral_splitter,
+            splitters: contracts.referral_splitters.clone(),
         })
     }
 
@@ -932,9 +955,9 @@ pub struct ChainWriter {
     store: ChainStore,
     /// The generation `prepare` wrote into the chain's row.
     writer: i64,
-    /// The referral splitter the chain's row names, whose escrow deposits
-    /// pair with its referrals.
-    splitter: Option<Address>,
+    /// The referral splitters the chain's rows list, whose escrow deposits
+    /// pair with their referrals.
+    splitters: Splitters,
 }
 
 impl ChainWriter {
@@ -1077,7 +1100,7 @@ impl ChainWriter {
             tx,
             chain_id,
             bind: None,
-            splitter: self.splitter,
+            splitters: self.splitters.clone(),
             deposit: None,
             fresh_blocks: Vec::new(),
             fresh_logs: Vec::new(),
@@ -1120,8 +1143,9 @@ pub struct Window {
     /// `CeremonyBound` and `BindFeePaid` follow its `IdentityBound` in the
     /// same transaction, and a window holds whole blocks.
     bind: Option<history::Bind>,
-    /// The referral splitter, whose escrow deposits pair with its referrals.
-    splitter: Option<Address>,
+    /// The referral splitters, whose escrow deposits pair with their
+    /// referrals.
+    splitters: Splitters,
     /// The splitter's last deposit this window took up, for the paid
     /// `Referred` after it in the same transaction.
     deposit: Option<referrals::Deposit>,

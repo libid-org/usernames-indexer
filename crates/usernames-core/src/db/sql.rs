@@ -22,6 +22,10 @@ pub const SET_VALID_UNTIL: &str = include_str!("../../sql/set_valid_until.sql");
 #[cfg(feature = "test-helpers")]
 pub const FORGET_CURSOR: &str = include_str!("../../sql/forget_cursor.sql");
 pub const FORGET_CHAIN: &str = include_str!("../../sql/forget_chain.sql");
+/// The splitters a chain's rows were read from.
+pub const CHAIN_SPLITTERS: &str = include_str!("../../sql/chain_splitters.sql");
+/// A replay's splitters, beside its new chain row.
+pub const SET_SPLITTERS: &str = include_str!("../../sql/set_splitters.sql");
 /// Every row an indexer wrote for one chain into the read model: what a
 /// replay clears.
 pub const CLEAR_CHAIN: &str = include_str!("../../sql/clear_chain.sql");
@@ -140,7 +144,7 @@ pub const STATS_HANDLES: &str = include_str!("../../sql/stats_handles.sql");
 pub const STATS_TOTALS: &str = include_str!("../../sql/stats_totals.sql");
 /// The tokens worth a price, each with what it moved.
 pub const STATS_CANDIDATES: &str = include_str!("../../sql/stats_candidates.sql");
-/// Each chain's referral splitter, whose fees are collected.
+/// Every referral splitter each chain lists, whose fees are collected.
 pub const STATS_SPLITTERS: &str = include_str!("../../sql/stats_splitters.sql");
 /// The referral shares each chain's escrow holds now.
 pub const STATS_HELD_SHARES: &str = include_str!("../../sql/stats_held_shares.sql");

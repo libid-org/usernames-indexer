@@ -1,5 +1,5 @@
 //! The referral behind a history entry: a `referred` entry's own, and the one
-//! a deposit or forward from the chain's referral splitter paid.
+//! a deposit or forward from one of the chain's referral splitters paid.
 
 use std::{
     collections::HashMap,

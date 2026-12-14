@@ -23,7 +23,11 @@ use clap::Parser;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use usernames_core::{
-    chain::Contracts,
+    chain::{
+        Contracts,
+        Splitter,
+        Splitters,
+    },
     db::{
         self,
         ChainStore,
@@ -67,12 +71,24 @@ pub struct Config {
     #[arg(long, env = "HANDLE_ESCROW_ADDRESS")]
     pub handle_escrow_address: Option<Address>,
 
-    /// The ReferralSplitter, when the chain has one. It needs
-    /// `HANDLE_ESCROW_ADDRESS`, and its `REGISTRY()` and `ESCROW()` must be
-    /// the two configured: a paid referral is read beside the escrow's
-    /// deposit. Setting it, changing it or unsetting it replays the chain.
-    #[arg(long, env = "REFERRAL_SPLITTER_ADDRESS")]
+    /// The ReferralSplitter, when the chain has one, read from the
+    /// registry's first block. It needs `HANDLE_ESCROW_ADDRESS`, and its
+    /// `REGISTRY()` and `ESCROW()` must be the two configured: a paid
+    /// referral is read beside the escrow's deposit. Setting it, changing it
+    /// or unsetting it replays the chain.
+    #[arg(
+        long,
+        env = "REFERRAL_SPLITTER_ADDRESS",
+        conflicts_with = "referral_splitters"
+    )]
     pub referral_splitter_address: Option<Address>,
+
+    /// Every ReferralSplitter the chain has had, comma-separated, each
+    /// `0x…@block` with the first block its logs count from; the newest one
+    /// started by a block names the bind fee there. Each is checked as
+    /// `REFERRAL_SPLITTER_ADDRESS` is. Changing the list replays the chain.
+    #[arg(long, env = "REFERRAL_SPLITTERS", value_delimiter = ',')]
+    pub referral_splitters: Vec<Splitter>,
 
     /// Refuse to start unless the RPC reports this chain id. Optional, but a
     /// deployment that sets it cannot silently index the wrong chain.
@@ -136,26 +152,32 @@ pub struct Config {
 }
 
 impl Config {
-    /// The contracts this indexer follows.
-    fn contracts(&self) -> Contracts {
-        Contracts {
+    /// The contracts this indexer follows; a list of splitters that repeats
+    /// an address or a start is refused.
+    fn contracts(&self) -> anyhow::Result<Contracts> {
+        let referral_splitters = match self.referral_splitter_address {
+            Some(address) => Splitters::from(Splitter::from(address)),
+            None => Splitters::try_from(self.referral_splitters.clone())
+                .context("REFERRAL_SPLITTERS")?,
+        };
+        Ok(Contracts {
             registry: self.identity_registry_address,
             escrow: self.handle_escrow_address,
-            referral_splitter: self.referral_splitter_address,
-        }
+            referral_splitters,
+        })
     }
 
     /// The indexer this configuration describes, under its chain's writer
     /// lease: endpoints checked, the schema migrated, the chain prepared and its
     /// names declared.
     pub async fn start(self) -> anyhow::Result<(WriterLease, Indexer)> {
-        let contracts = self.contracts();
+        let contracts = self.contracts()?;
         // Pure configuration, checked before anything is touched: `prepare`
         // below may wipe the chain's rows on a version bump, and a refusal has
         // to come before that, not after.
         let rpc_url = self.rpc_url.url().context("RPC_URL")?;
         let config = IndexerConfig {
-            contracts,
+            contracts: contracts.clone(),
             confirmations: self.confirmations,
             finality: self.finality,
             finality_max_age: self.finality_max_age()?,
@@ -168,7 +190,7 @@ impl Config {
 
         let provider = config.provider(&rpc_url);
         let chain_id = self
-            .check_endpoint(&provider, contracts)
+            .check_endpoint(&provider, &contracts)
             .await
             .map_err(|e| anyhow::anyhow!(rpc_url.redact(&e)))?;
 
@@ -184,7 +206,7 @@ impl Config {
         // Names first: a name another chain holds refuses the start, and it
         // has to before `prepare` may clear the chain for a replay.
         store.set_chain_names(&mut lease, &self.chain_names).await?;
-        let writer = store.prepare(&mut lease, contracts).await?;
+        let writer = store.prepare(&mut lease, &contracts).await?;
 
         // Startup's own connection: every session of the loop opens its own.
         drop(provider);
@@ -193,7 +215,7 @@ impl Config {
             chain_id,
             contract = %contracts.registry,
             escrow = ?contracts.escrow,
-            referral_splitter = ?contracts.referral_splitter,
+            referral_splitters = ?contracts.referral_splitters,
             "indexing"
         );
         Ok((lease, indexer))
@@ -206,7 +228,7 @@ impl Config {
     async fn check_endpoint(
         &self,
         provider: &impl Provider,
-        contracts: Contracts,
+        contracts: &Contracts,
     ) -> anyhow::Result<i64> {
         let reported = provider.get_chain_id().await.context("eth_chainId")?;
         if let Some(expected) = self.chain_id {
@@ -232,7 +254,7 @@ impl Config {
         contracts
             .check_referrals(provider)
             .await
-            .context("REFERRAL_SPLITTER_ADDRESS")?;
+            .context("REFERRAL_SPLITTERS")?;
         Ok(chain_id)
     }
 

@@ -19,9 +19,8 @@
 -- the node was bound after that deposit and before the claim: the binds are
 -- tested against the round's first deposit alone, one seek each.
 , splitters AS MATERIALIZED (
-    SELECT referral_splitter AS wallet
-    FROM names.chains
-    WHERE referral_splitter IS NOT NULL
+    SELECT address AS wallet
+    FROM names.splitters
 ), seen AS (
     SELECT kind, platform_id, receiver, amount,
            block_time - block_time % 86400 AS day,

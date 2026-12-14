@@ -55,6 +55,17 @@ CREATE TABLE names.chains (
     share_bps         INTEGER CHECK (share_bps BETWEEN 0 AND 65535),
     platforms         JSONB
 );
+
+-- Every referral splitter a chain's indexer reads, from the block its logs
+-- count: a replaced splitter's history stays, and the newest one started at
+-- or before a block names the bind fee there. `chains.referral_splitter` is
+-- the newest.
+CREATE TABLE names.splitters (
+    chain_id   BIGINT NOT NULL REFERENCES names.chains ON DELETE CASCADE,
+    address    BYTEA  NOT NULL,
+    from_block BIGINT NOT NULL CHECK (from_block >= 0),
+    PRIMARY KEY (chain_id, address)
+);
 -- Writer generations, unique across every chain and every replay.
 CREATE SEQUENCE names.chain_writers;
 

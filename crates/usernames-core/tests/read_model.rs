@@ -42,7 +42,10 @@ use usernames_core::{
         },
         SEARCH_MAX_QUERY,
     },
-    chain::Contracts,
+    chain::{
+        Contracts,
+        Splitters,
+    },
     db::{
         self,
         ChainState,
@@ -1546,10 +1549,10 @@ async fn preparing_an_unchanged_chain_keeps_everything() {
         .store
         .prepare(
             &mut lease,
-            Contracts {
+            &Contracts {
                 registry: a_contract(),
                 escrow: None,
-                referral_splitter: None,
+                referral_splitters: Splitters::default(),
             },
         )
         .await
@@ -1561,10 +1564,10 @@ async fn preparing_an_unchanged_chain_keeps_everything() {
         .store
         .prepare(
             &mut lease,
-            Contracts {
+            &Contracts {
                 registry: a_contract(),
                 escrow: None,
-                referral_splitter: None,
+                referral_splitters: Splitters::default(),
             },
         )
         .await
@@ -1597,10 +1600,10 @@ async fn watching_another_contract_clears_the_chain() {
         .store
         .prepare(
             &mut lease,
-            Contracts {
+            &Contracts {
                 registry: a_contract(),
                 escrow: None,
-                referral_splitter: None,
+                referral_splitters: Splitters::default(),
             },
         )
         .await
@@ -1618,10 +1621,10 @@ async fn watching_another_contract_clears_the_chain() {
         .store
         .prepare(
             &mut lease,
-            Contracts {
+            &Contracts {
                 registry: OTHER_CONTRACT,
                 escrow: Some(OTHER_ESCROW),
-                referral_splitter: None,
+                referral_splitters: Splitters::default(),
             },
         )
         .await
@@ -1666,11 +1669,11 @@ async fn a_claim_clears_the_previous_writers_final_block() {
     let contracts = Contracts {
         registry: a_contract(),
         escrow: None,
-        referral_splitter: None,
+        referral_splitters: Splitters::default(),
     };
     let writer = chains
         .store
-        .prepare(&mut lease, contracts)
+        .prepare(&mut lease, &contracts)
         .await
         .expect("first");
     writer.seed().await;
@@ -1679,7 +1682,7 @@ async fn a_claim_clears_the_previous_writers_final_block() {
 
     chains
         .store
-        .prepare(&mut lease, contracts)
+        .prepare(&mut lease, &contracts)
         .await
         .expect("claim");
     assert!(
@@ -1702,10 +1705,10 @@ async fn the_deployment_block_survives_a_replay_of_the_same_registry() {
         .store
         .prepare(
             &mut lease,
-            Contracts {
+            &Contracts {
                 registry: a_contract(),
                 escrow: None,
-                referral_splitter: None,
+                referral_splitters: Splitters::default(),
             },
         )
         .await
@@ -1718,10 +1721,10 @@ async fn the_deployment_block_survives_a_replay_of_the_same_registry() {
         .store
         .prepare(
             &mut lease,
-            Contracts {
+            &Contracts {
                 registry: a_contract(),
                 escrow: Some(escrow),
-                referral_splitter: None,
+                referral_splitters: Splitters::default(),
             },
         )
         .await
@@ -1739,10 +1742,10 @@ async fn the_deployment_block_survives_a_replay_of_the_same_registry() {
         .store
         .prepare(
             &mut lease,
-            Contracts {
+            &Contracts {
                 registry: OTHER_CONTRACT,
                 escrow: Some(escrow),
-                referral_splitter: None,
+                referral_splitters: Splitters::default(),
             },
         )
         .await
@@ -1946,10 +1949,10 @@ async fn a_replay_waits_for_the_window_in_flight_and_clears_it() {
         replaying
             .prepare(
                 &mut lease,
-                Contracts {
+                &Contracts {
                     registry: OTHER_CONTRACT,
                     escrow: None,
-                    referral_splitter: None,
+                    referral_splitters: Splitters::default(),
                 },
             )
             .await
@@ -2020,10 +2023,10 @@ async fn a_prepare_whose_lease_ended_while_it_waited_clears_nothing() {
         replaying
             .prepare(
                 &mut lease,
-                Contracts {
+                &Contracts {
                     registry: OTHER_CONTRACT,
                     escrow: None,
-                    referral_splitter: None,
+                    referral_splitters: Splitters::default(),
                 },
             )
             .await
@@ -2132,10 +2135,10 @@ async fn a_chain_declares_its_names_and_no_two_chains_share_one() {
         .store
         .prepare(
             &mut lease,
-            Contracts {
+            &Contracts {
                 registry: a_contract(),
                 escrow: None,
-                referral_splitter: None,
+                referral_splitters: Splitters::default(),
             },
         )
         .await

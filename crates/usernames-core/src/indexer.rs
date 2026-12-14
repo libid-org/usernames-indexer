@@ -165,7 +165,7 @@ impl Indexer {
         let mut applied = 0usize;
         // A protocol contract's logs only say when to read the protocol
         // again, which the session did before this window.
-        for log in logs.iter().filter(|log| contracts.emits(log.address())) {
+        for log in logs.iter().filter(|log| contracts.reads(log)) {
             match contracts.decode(log) {
                 Ok(Some((event, position))) => {
                     if window.apply(&event, &position).await? {
@@ -482,7 +482,7 @@ impl<'a> Session<'a> {
     /// produced it and pin this deployment to genesis scans forever.
     async fn resolve_start_block(&self) -> anyhow::Result<u64> {
         let indexer = self.indexer;
-        let contracts = indexer.config.contracts;
+        let contracts = &indexer.config.contracts;
         if let Some(block) = indexer.config.start_block {
             return Ok(block);
         }

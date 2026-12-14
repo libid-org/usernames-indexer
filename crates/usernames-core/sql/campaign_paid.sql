@@ -23,9 +23,8 @@ WITH e AS MATERIALIZED (
     SELECT DISTINCT entry, wallet
     FROM unnest($1::int[], $2::bytea[]) AS e (entry, wallet)
 ), splitters AS MATERIALIZED (
-    SELECT referral_splitter AS wallet
-    FROM names.chains
-    WHERE referral_splitter IS NOT NULL
+    SELECT address AS wallet
+    FROM names.splitters
 ), pays AS MATERIALIZED (
     -- Materialized: the wallet's own sends drive the seeks below. Each step
     -- fenced by OFFSET 0: otherwise the planner reads every payment and

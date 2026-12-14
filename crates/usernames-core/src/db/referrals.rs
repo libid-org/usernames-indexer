@@ -53,8 +53,9 @@ impl Window {
         match event {
             NamesEvent::Escrow(escrow) => {
                 let share = self
-                    .splitter
-                    .and_then(|splitter| escrow.deposit_by(splitter));
+                    .splitters
+                    .started_by(at.block)
+                    .find_map(|splitter| escrow.deposit_by(splitter));
                 if let Some(share) = share {
                     self.deposit = Some(Deposit {
                         tx_hash: at.tx_hash,
@@ -133,7 +134,10 @@ impl Window {
         &mut self,
         escrow: &EscrowEvent,
     ) -> Result<(), ApplyError> {
-        let Some(settled) = self.splitter.and(escrow.settles()) else {
+        if self.splitters.is_empty() {
+            return Ok(());
+        }
+        let Some(settled) = escrow.settles() else {
             return Ok(());
         };
         sqlx::query(sql::SETTLE_REFERRALS)

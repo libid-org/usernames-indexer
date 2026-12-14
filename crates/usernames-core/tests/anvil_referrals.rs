@@ -7,11 +7,14 @@
 //! Runs against the Postgres at `DATABASE_URL` and `anvil` on PATH, and
 //! fails without either.
 
-use alloy::primitives::{
-    Address,
-    B256,
-    U256,
-    U512,
+use alloy::{
+    primitives::{
+        Address,
+        B256,
+        U256,
+        U512,
+    },
+    providers::Provider,
 };
 use sqlx::PgPool;
 use usernames_core::{
@@ -70,6 +73,9 @@ const SEEDED_CHAIN: i64 = 43119;
 /// suite's.
 const CHAIN_A: u64 = 43145;
 const CHAIN_B: u64 = 43146;
+
+/// The chain whose splitter is replaced.
+const REPLACED_CHAIN: u64 = 43147;
 
 /// The share of [`BIND_FEE`] at the splitter's rate.
 fn share() -> U256 {
@@ -424,6 +430,97 @@ async fn indexes_the_splitters_referrals_and_reconciles_them() {
     assert_eq!(libid.splitter.fee().call().await.expect("fee()"), price);
 }
 
+/// A replaced splitter stays listed: a referral through it still counts,
+/// one through the new splitter before its listed start does not, and the
+/// bind fee is the new one's once the protocol is read past its start.
+#[tokio::test]
+async fn a_replaced_splitter_keeps_its_referrals_and_the_new_one_names_the_fee() {
+    let pool = db::connect_and_migrate(&database_url())
+        .await
+        .expect("database");
+    let mut chain = IndexedChain::start(&pool, REPLACED_CHAIN).await;
+    let &[_, alice, bob, carol, dave, ..] = chain.node.accounts() else {
+        panic!("anvil has fewer than five accounts");
+    };
+    let x = KnownPlatform::X;
+    let fee = U256::from(BIND_FEE);
+    let proof = |handle, id| Proof {
+        handle,
+        id,
+        observed_at: 1000,
+    };
+    let alice_r = Handle(x, "alice_r");
+    chain
+        .libid
+        .bind(alice, proof(alice_r, "111"), Disclose::Name, U256::ZERO)
+        .await;
+    chain
+        .libid
+        .bind_referred(bob, proof(Handle(x, "bob_r"), "222"), alice_r, fee)
+        .await;
+    let old = *chain.libid.splitter.address();
+
+    chain.libid.replace_splitter().await;
+    let price = fee * U256::from(3u64);
+    chain.libid.set_bind_fee(price).await;
+    let early = chain
+        .libid
+        .bind_referred(carol, proof(Handle(x, "carol_r"), "333"), alice_r, price)
+        .await;
+    chain.libid.list_splitter_from(early + 1);
+    chain
+        .libid
+        .bind_referred(dave, proof(Handle(x, "dave_r"), "444"), alice_r, price)
+        .await;
+    let new = *chain.libid.splitter.address();
+    assert_ne!(old, new);
+
+    chain.index(&pool).await;
+    let alices: AddressReferrals = pool
+        .get_on(
+            REPLACED_CHAIN as i64,
+            &format!("/v1/referrals/address/{alice}"),
+        )
+        .await
+        .answer();
+    assert_eq!(
+        alices.outcomes(),
+        [
+            (dave, Outcome::Paid, Some(Delivery::Forwarded)),
+            (bob, Outcome::Paid, Some(Delivery::Forwarded)),
+        ],
+        "carol's referral came before the new splitter's listed start"
+    );
+    let status = |pool: PgPool| async move {
+        let status: Status = pool.get("/v1/status").await.answer();
+        let indexed = status
+            .chains
+            .into_iter()
+            .find(|c| c.chain_id == REPLACED_CHAIN as i64)
+            .expect("the indexed chain");
+        (indexed.referral_splitter, indexed.bind_fee)
+    };
+    assert_eq!(status(pool.clone()).await, (Some(new), Some(price)));
+
+    // Listed from a block still ahead, the new splitter names no fee and
+    // counts no referral yet: the list changed, so the chain replays.
+    let head = chain.node.provider.get_block_number().await.expect("head");
+    chain.libid.list_splitter_from(head + 100);
+    chain.index(&pool).await;
+    assert_eq!(status(pool.clone()).await, (Some(new), Some(fee)));
+    let alices: AddressReferrals = pool
+        .get_on(
+            REPLACED_CHAIN as i64,
+            &format!("/v1/referrals/address/{alice}"),
+        )
+        .await
+        .answer();
+    assert_eq!(
+        alices.outcomes(),
+        [(bob, Outcome::Paid, Some(Delivery::Forwarded))]
+    );
+}
+
 /// A splitter is followed only beside the escrow it pays through, of the
 /// registry the indexer follows.
 #[tokio::test]
@@ -436,7 +533,7 @@ async fn a_splitter_of_other_contracts_or_without_an_escrow_is_refused() {
 
     let without_escrow = Contracts {
         escrow: None,
-        ..contracts
+        ..contracts.clone()
     };
     assert!(matches!(
         without_escrow.check_referrals(provider).await,
@@ -446,7 +543,7 @@ async fn a_splitter_of_other_contracts_or_without_an_escrow_is_refused() {
     let other_escrow = provider.deploy_escrow(owner, contracts.registry).await;
     let refused = Contracts {
         escrow: Some(other_escrow),
-        ..contracts
+        ..contracts.clone()
     }
     .check_referrals(provider)
     .await;
