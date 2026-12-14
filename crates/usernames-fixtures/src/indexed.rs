@@ -19,10 +19,12 @@ use tokio_util::sync::CancellationToken;
 use usernames_core::{
     db::{
         ChainStore,
-        Superseded,
         WriterLease,
     },
-    indexer,
+    indexer::{
+        self,
+        Stopped,
+    },
 };
 
 use crate::{
@@ -178,7 +180,7 @@ pub struct Following {
     pub watch: ChainWatch,
     lease: WriterLease,
     cancel: CancellationToken,
-    task: JoinHandle<Result<(), Superseded>>,
+    task: JoinHandle<Result<(), Stopped>>,
 }
 
 impl Following {
@@ -190,5 +192,12 @@ impl Following {
             .expect("the loop ends")
             .expect("the loop ends cleanly");
         self.lease.release().await.expect("the lease releases");
+    }
+
+    /// How the loop ended on its own, the lease given back.
+    pub async fn ended(self) -> Result<(), Stopped> {
+        let ended = self.task.await.expect("the loop ends");
+        self.lease.release().await.expect("the lease releases");
+        ended
     }
 }

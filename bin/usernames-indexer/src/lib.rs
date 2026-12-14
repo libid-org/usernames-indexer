@@ -27,7 +27,6 @@ use usernames_core::{
     db::{
         self,
         ChainStore,
-        Superseded,
         WriterLease,
     },
     ens::ChainName,
@@ -36,6 +35,7 @@ use usernames_core::{
         Indexer,
         IndexerConfig,
         RpcUrlSetting,
+        Stopped,
     },
     stop::StopSignals,
 };
@@ -315,9 +315,11 @@ impl Config {
             }
             r = &mut indexing.task => match r {
                 Ok(Ok(())) => Err(anyhow::anyhow!("indexer task exited unexpectedly")),
-                // The lease's session is most likely gone, and releasing a dead
-                // one fails or hangs; dropping the lease closes it either way.
-                Ok(Err(superseded)) => return Err(superseded.into()),
+                // Superseded, the lease's session is most likely gone, and
+                // releasing a dead one fails or hangs; dropping the lease
+                // closes it either way. A chain stopped for a replay exits
+                // the same way: the next process's `prepare` replays it.
+                Ok(Err(stopped)) => return Err(stopped.into()),
                 Err(e) => Err(anyhow::anyhow!("indexer task died: {e}")),
             },
             // Another instance may take the chain once the lock is gone, so this
@@ -349,7 +351,7 @@ pub struct Indexing {
     /// The token that stops it.
     pub cancel: CancellationToken,
     /// The loop task.
-    pub task: JoinHandle<Result<(), Superseded>>,
+    pub task: JoinHandle<Result<(), Stopped>>,
 }
 
 impl Indexing {

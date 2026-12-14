@@ -17,6 +17,7 @@ pub const SET_DEPLOY_BLOCK: &str = include_str!("../../sql/set_deploy_block.sql"
 pub const SET_PROTOCOL: &str = include_str!("../../sql/set_protocol.sql");
 pub const CLEAR_PROTOCOL: &str = include_str!("../../sql/clear_protocol.sql");
 pub const SET_WINDOW_ERROR: &str = include_str!("../../sql/set_window_error.sql");
+pub const STOP_FOR_REPLAY: &str = include_str!("../../sql/stop_for_replay.sql");
 #[cfg(feature = "test-helpers")]
 pub const SET_VALID_UNTIL: &str = include_str!("../../sql/set_valid_until.sql");
 #[cfg(feature = "test-helpers")]

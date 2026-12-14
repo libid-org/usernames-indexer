@@ -27,8 +27,14 @@ use usernames_core::{
         HandleResolution,
         HistoryEvent,
     },
-    db,
-    indexer::Finality,
+    db::{
+        self,
+        INDEXER_VERSION,
+    },
+    indexer::{
+        Finality,
+        Stopped,
+    },
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
@@ -44,6 +50,7 @@ use usernames_fixtures::{
     IndexedChain,
     Reads,
     Reply,
+    PATIENCE,
 };
 
 /// The chains of this suite, one per test.
@@ -59,6 +66,7 @@ const SPLIT_CHAIN: u64 = 43183;
 const HIDDEN_CHAIN: u64 = 43184;
 const SHORT_CHAIN: u64 = 43185;
 const GAP_CHAIN: u64 = 43186;
+const BESIDE_DEEP_CHAIN: u64 = 43187;
 const RESTART_CHAIN: u64 = 43188;
 
 /// Anvil's `finalized` tag trails its head by 64 blocks, so under it every
@@ -307,11 +315,26 @@ async fn a_removed_referral_leaves_the_referrer_nothing() {
     );
 }
 
-/// A reorg that replaced the final block too stops the chain with an error
-/// that names the depth, and indexes nothing of the replacing chain.
+/// A reorg that replaced the final block too ends the loop with an error
+/// naming the chain and depth, and clears the chain's version in the same
+/// statement as the error; the next start replays that chain alone, and
+/// another chain keeps its rows and cursor.
 #[tokio::test]
-async fn a_fork_below_the_kept_blocks_stops_the_chain() {
+async fn a_fork_below_the_kept_blocks_stops_the_chain_for_a_replay() {
     let mut reorged = Reorged::start(DEEP_CHAIN).await;
+    let mut beside = IndexedChain::start(&reorged.pool, BESIDE_DEEP_CHAIN).await;
+    let carol = beside.node.accounts()[1];
+    beside
+        .libid
+        .bind(
+            carol,
+            proof(Handle(KnownPlatform::X, "reorg_beside"), "856"),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    beside.index(&reorged.pool).await;
+    let beside_before = beside.store.state().await.expect("the other chain's row");
     let alice = reorged.chain.node.accounts()[1];
     let bound = reorged
         .chain
@@ -339,13 +362,19 @@ async fn a_fork_below_the_kept_blocks_stops_the_chain() {
         - 1;
 
     reorged.replace_from(bound).await;
-    let mut following = reorged.chain.follow(&reorged.pool, Finality::Count).await;
-    let state = following
-        .watch
-        .until(|state| state.window_error.is_some())
-        .await;
-    following.stop().await;
-    let error = state.window_error.expect("the chain stopped");
+    let following = reorged.chain.follow(&reorged.pool, Finality::Count).await;
+    let ended = tokio::time::timeout(PATIENCE, following.ended())
+        .await
+        .expect("the loop ends on its own");
+    let Err(Stopped::DeepReorg(deep)) = ended else {
+        panic!("the loop ended for a replay: {ended:?}");
+    };
+    assert_eq!(deep.chain_id, DEEP_CHAIN as i64);
+    assert!(deep.depth() >= 1, "{deep:?}");
+    let state = reorged.chain.store.state().await.expect("the chain's row");
+    assert_eq!(state.indexer_version, None, "cleared for a replay");
+    let error = state.window_error.expect("the stop is recorded");
+    assert!(error.contains(&format!("chain {DEEP_CHAIN}")), "{error}");
     assert!(error.contains("needs a replay"), "{error}");
     assert_eq!(state.cursor, Some(indexed as i64));
     let resolved: HandleResolution = reorged
@@ -353,6 +382,30 @@ async fn a_fork_below_the_kept_blocks_stops_the_chain() {
         .await
         .answer();
     assert_eq!(resolved.bindings.len(), 1, "{resolved:?}");
+
+    // The next start replays the replacing chain, which holds no bind.
+    reorged.index().await;
+    let state = reorged.chain.store.state().await.expect("the chain's row");
+    assert_eq!(
+        state.indexer_version.as_deref(),
+        Some(INDEXER_VERSION.as_str())
+    );
+    assert_eq!(state.window_error, None);
+    let (status, _) = reorged
+        .get::<HandleResolution>("/v1/resolve/handle/x/reorg_deep")
+        .await
+        .refusal();
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let beside_after = beside.store.state().await.expect("the other chain's row");
+    assert_eq!(beside_after.cursor, beside_before.cursor);
+    assert_eq!(beside_after.indexer_version, beside_before.indexer_version);
+    let resolved: HandleResolution = reorged
+        .pool
+        .get_on(beside.store.chain_id(), "/v1/resolve/handle/x/reorg_beside")
+        .await
+        .answer();
+    assert_eq!(resolved.bindings.len(), 1, "{resolved:?}");
+    beside.store.forget().await;
 }
 
 /// A reorg that lands after a window's logs were read, before the window

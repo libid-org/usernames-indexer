@@ -37,10 +37,12 @@ use usernames_core::{
     db::{
         self,
         ChainStore,
-        Superseded,
         WriterLease,
     },
-    indexer,
+    indexer::{
+        self,
+        Stopped,
+    },
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
@@ -90,7 +92,7 @@ struct Followed {
     watch: ChainWatch,
     lease: WriterLease,
     cancel: CancellationToken,
-    task: JoinHandle<Result<(), Superseded>>,
+    task: JoinHandle<Result<(), Stopped>>,
 }
 
 impl Followed {

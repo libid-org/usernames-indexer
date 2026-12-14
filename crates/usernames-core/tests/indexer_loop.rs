@@ -52,6 +52,7 @@ use usernames_core::{
         Indexer,
         IndexerConfig,
         RpcUrl,
+        Stopped,
     },
     nodes::KnownPlatform,
 };
@@ -89,7 +90,7 @@ struct Chain {
 /// The indexer task a test runs, and the token that stops it.
 struct Running {
     cancel: CancellationToken,
-    task: JoinHandle<Result<(), Superseded>>,
+    task: JoinHandle<Result<(), Stopped>>,
 }
 
 /// What a proof that `handle` on X is held reports: the handle doubles as
@@ -510,7 +511,7 @@ async fn an_indexer_whose_chain_was_taken_stops() {
         .expect("the indexer stops")
         .expect("the indexer task");
     assert!(
-        matches!(stopped, Err(Superseded { chain_id }) if chain_id == store.chain_id()),
+        matches!(stopped, Err(Stopped::Superseded(Superseded { chain_id })) if chain_id == store.chain_id()),
         "{stopped:?}"
     );
 }

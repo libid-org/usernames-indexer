@@ -1056,6 +1056,26 @@ impl ChainWriter {
         }
     }
 
+    /// Stop the chain for a replay of its whole history at the next start:
+    /// its version cleared, which `prepare` reads as a changed shape, and
+    /// `error` recorded for `/v1/status`, in one statement. Fenced by the
+    /// writer generation, so a chain another writer took stays as it is.
+    pub async fn stop_for_replay(&self, error: &str) -> Result<(), WindowError> {
+        let stopped = sqlx::query(sql::STOP_FOR_REPLAY)
+            .bind(self.store.chain_id)
+            .bind(self.writer)
+            .bind(error)
+            .execute(&self.store.pool)
+            .await?;
+        if stopped.rows_affected() == 0 {
+            return Err(Superseded {
+                chain_id: self.store.chain_id,
+            }
+            .into());
+        }
+        Ok(())
+    }
+
     /// Cache a detected deployment block so a re-index does not redo the
     /// binary search. The chain's row names the contract it belongs to.
     pub async fn set_deploy_block(&self, block: u64) -> Result<(), ApplyError> {

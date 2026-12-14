@@ -66,7 +66,7 @@ indexer's settings.
 | `CHAIN_ID` | indexer | unset | Refuse to start unless the RPC reports this chain id. The API takes none: it serves every chain the store holds, and a request narrows with `?chain=` |
 | `CHAIN_NAMES` | indexer | — | Required. The names this chain goes by in an ENS name, comma-separated: the `base` in `alice.x.base.handles.link`. Labels only, never a platform key. Written to the store at every start for the gateway to read; a name belongs to one chain across the store, and declaring one another chain holds refuses to start |
 | `CONFIRMATIONS` | indexer | `5` | Blocks behind the head to stay (shallow-reorg protection) |
-| `FINALITY` | indexer | `count` | The rule for the chain's final block, which `/v1/status` serves as `finalBlock`; the loop commits `CONFIRMATIONS` deep under every rule. `count`: `CONFIRMATIONS` behind the head. `safe` or `finalized`: also no further than the block the chain's node tags so, read beside the head every poll. An endpoint that answers no such block refuses to start. A reorg rolls the index back to the newest kept block the chain still holds, at most to the kept block at or below the final one; replacing that one too stops the chain until a replay. Under `count` the final block is the commit target, so only its hash is kept, and a reorg deeper than `CONFIRMATIONS` stops the chain until a `SHAPE_VERSION` bump or a new database replays it |
+| `FINALITY` | indexer | `count` | The rule for the chain's final block, which `/v1/status` serves as `finalBlock`; the loop commits `CONFIRMATIONS` deep under every rule. `count`: `CONFIRMATIONS` behind the head. `safe` or `finalized`: also no further than the block the chain's node tags so, read beside the head every poll. An endpoint that answers no such block refuses to start. A reorg rolls the index back to the newest kept block the chain still holds, at most to the kept block at or below the final one; replacing that one too stops the chain until a replay. Under `count` the final block is the commit target, so only its hash is kept, and a reorg deeper than `CONFIRMATIONS` stops the chain, which the next start replays (see Reorgs) |
 | `FINALITY_MAX_AGE` | indexer | `1h` | Under a `FINALITY` tag, how old the tagged block may be. A poll that finds it older renews no report, as with a stale head. At least a second, and must exceed the tag's distance behind the head on a healthy chain plus the chain's longest gap between blocks. On healthy chains `finalized` ran 13 to 19 minutes old on Ethereum and Arbitrum, and up to 26 minutes on Base and 28 on Optimism Sepolia, whose `finalized` waits for L1 finality and the batcher |
 | `POLL_INTERVAL` | indexer | `5s` | The poll cycle, and the retry delay after a failure; above zero. See [Polling](#polling) |
 | `STALE_AFTER` | indexer | four poll intervals + 1m | How long readers may trust this indexer's last report; the ENS gateway refuses this chain once it expires. Must exceed `POLL_INTERVAL` and the chain's longest gap between blocks, from a second to a year. Half of it also bounds every RPC call, and a head block older than it ends the poll unreported |
@@ -686,8 +686,12 @@ compose Postgres — set `RPC_URL` and `IDENTITY_REGISTRY_ADDRESS` in
   rebuilds every projection and the stats rollups from the journal that
   remains, and withdraws the protocol values until the next read. A reorg
   that also replaced the kept block at or below the final block stops the
-  chain with a window error naming the blocks replaced; it needs a replay,
-  which a `SHAPE_VERSION` bump or a new database starts.
+  chain: the indexer clears the chain's version, records a window error
+  naming the chain and the blocks replaced, and exits non-zero. Its next
+  start replays that chain alone from the deployment block; other chains
+  resume from their own cursors. A stop that repeats right after the
+  replay means the endpoint keeps changing finalized blocks: stop that
+  chain's indexer until the endpoint is fixed.
   A rollback replays the whole journal, about as long as indexing it took.
 - **Unknown platforms** index fine (events are self-describing), but their
   disclosed text cannot be checked, so it is not stored, and they cannot be

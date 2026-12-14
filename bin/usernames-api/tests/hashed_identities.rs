@@ -35,10 +35,12 @@ use usernames_core::{
     db::{
         self,
         ChainStore,
-        Superseded,
         WriterLease,
     },
-    indexer,
+    indexer::{
+        self,
+        Stopped,
+    },
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
@@ -74,7 +76,7 @@ struct Harness {
     node: Node,
     libid: Libid,
     cancel: CancellationToken,
-    indexer: JoinHandle<Result<(), Superseded>>,
+    indexer: JoinHandle<Result<(), Stopped>>,
     lease: WriterLease,
 }
 

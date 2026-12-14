@@ -47,6 +47,43 @@ use crate::{
     protocol::Protocol,
 };
 
+/// A reorg that replaced every kept block, the one at or below the chain's
+/// final block too: no kept block is left to roll back to, so the chain
+/// replays its whole history.
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+#[error(
+    "chain {chain_id}: a reorg replaced every kept block, {oldest} through {newest}, at least {} deep: below the final block, so the chain needs a replay",
+    self.depth()
+)]
+pub struct DeepReorg {
+    /// The chain.
+    pub chain_id: i64,
+    /// The oldest kept block the reorg replaced.
+    pub oldest: i64,
+    /// The newest kept block the reorg replaced.
+    pub newest: i64,
+}
+
+impl DeepReorg {
+    /// How many blocks the reorg replaced, at least.
+    pub fn depth(&self) -> i64 {
+        self.newest - self.oldest + 1
+    }
+}
+
+/// Why [`Indexer::run`] ended before it was cancelled. Either way the
+/// process exits, and its supervisor starts another.
+#[derive(Debug, thiserror::Error)]
+pub enum Stopped {
+    /// The chain is no longer this writer's.
+    #[error(transparent)]
+    Superseded(#[from] Superseded),
+    /// The chain is cleared for a replay, which the next start's `prepare`
+    /// runs.
+    #[error(transparent)]
+    DeepReorg(#[from] DeepReorg),
+}
+
 /// The loop's knobs, resolved by the CLI. The chain itself is carried by the
 /// [`ChainWriter`] the [`Indexer`] is built over.
 #[derive(Debug, Clone)]
@@ -226,11 +263,12 @@ impl Indexer {
         Ok(applied)
     }
 
-    /// Run until cancelled, or until the chain is no longer this writer's.
-    /// Never returns early on an RPC or database error: those end the
-    /// session, which logs, sleeps one interval, and opens another that
-    /// resumes from the cursor.
-    pub async fn run(self, cancel: CancellationToken) -> Result<(), Superseded> {
+    /// Run until cancelled, until the chain is no longer this writer's, or
+    /// until a reorg below the final block stops it for a replay. Never
+    /// returns early on an RPC or database error: those end the session,
+    /// which logs, sleeps one interval, and opens another that resumes from
+    /// the cursor.
+    pub async fn run(self, cancel: CancellationToken) -> Result<(), Stopped> {
         tracing::info!(
             contract = %self.config.contracts.registry,
             escrow = ?self.config.contracts.escrow,
@@ -244,7 +282,26 @@ impl Indexer {
             let session = Session::open(&self).follow(&cancel);
             if let Err(e) = session.await {
                 if let Some(WindowError::Superseded(superseded)) = e.downcast_ref() {
-                    return Err(*superseded);
+                    return Err((*superseded).into());
+                }
+                if let Some(deep) = e.downcast_ref::<DeepReorg>() {
+                    match self.writer.stop_for_replay(&deep.to_string()).await {
+                        Ok(()) => {
+                            tracing::error!(
+                                chain_id = deep.chain_id,
+                                depth = deep.depth(),
+                                "a reorg replaced the final block; the chain replays at the next start"
+                            );
+                            return Err((*deep).into());
+                        }
+                        Err(WindowError::Superseded(superseded)) => {
+                            return Err(superseded.into())
+                        }
+                        // Unrecorded: the next session finds the same fork.
+                        Err(WindowError::Db(error)) => {
+                            tracing::warn!(%error, "the stop for a replay was not recorded");
+                        }
+                    }
                 }
                 let error = self.rpc.redact(&e);
                 tracing::warn!(%error, "indexing stopped; resuming from the cursor");
@@ -534,11 +591,12 @@ impl<'a> Session<'a> {
         let oldest = kept[below..]
             .last()
             .map_or(newest.block_number, |kept| kept.block_number);
-        anyhow::bail!(
-            "a reorg replaced every kept block, {oldest} through {}, at least {} deep: below the final block, so the chain needs a replay",
-            newest.block_number,
-            newest.block_number - oldest + 1
-        )
+        Err(DeepReorg {
+            chain_id: writer.store().chain_id(),
+            oldest,
+            newest: newest.block_number,
+        }
+        .into())
     }
 
     /// Every log of a window whose hash is kept, checked against the hash of
