@@ -158,6 +158,7 @@ impl Chain {
             contracts: self.libid.contracts(),
             confirmations,
             finality: Finality::Count,
+            finality_max_age: Duration::from_secs(30 * 60),
             poll_interval: Duration::from_millis(100),
             max_block_range: 5,
             max_log_addresses: NonZeroUsize::MIN,
@@ -769,5 +770,52 @@ async fn the_finalized_rule_commits_no_block_above_the_finalized_one() {
         chain.resolve("finalizedbind").await,
         Err(StatusCode::NOT_FOUND)
     );
+    chain.stop(running).await;
+}
+
+/// A node whose finalized block stops moving while its head keeps going:
+/// once that block is older than `FINALITY_MAX_AGE`, the loop stores why and
+/// renews the report no more, so the chain reads stale rather than caught up
+/// at the frozen block.
+#[tokio::test]
+async fn a_tagged_block_older_than_its_limit_lets_the_report_expire() {
+    // An epoch longer than the test: the finalized block stays at genesis.
+    let chain = Chain::start_on(43193, Node::spawn_with_epoch(43193, 1_000_000)).await;
+    chain
+        .node
+        .provider
+        .anvil_set_interval_mining(1)
+        .await
+        .expect("interval mining");
+    let stale_after = Duration::from_secs(4);
+    let running = chain.run(IndexerConfig {
+        finality: Finality::Finalized,
+        finality_max_age: Duration::from_secs(2),
+        stale_after,
+        ..chain.config(1)
+    });
+
+    let stalled = ChainWatch::new(&chain.pool, chain.writer.store())
+        .await
+        .until(|state| {
+            state
+                .window_error
+                .as_deref()
+                .is_some_and(|error| error.contains("older than FINALITY_MAX_AGE"))
+        })
+        .await;
+    let head = chain.head().await;
+    tokio::time::sleep(stale_after + Duration::from_secs(2)).await;
+
+    assert!(chain.head().await > head, "the head kept moving");
+    let expired = chain.writer.store().state().await.expect("the chain's row");
+    assert!(
+        expired
+            .position()
+            .valid_for
+            .is_none_or(|left| left < TimeDelta::zero()),
+        "{expired:?}"
+    );
+    assert_eq!(expired.window_error, stalled.window_error);
     chain.stop(running).await;
 }

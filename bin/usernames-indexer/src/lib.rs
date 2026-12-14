@@ -97,6 +97,13 @@ pub struct Config {
     #[arg(long, env = "FINALITY", default_value_t = Finality::Count)]
     pub finality: Finality,
 
+    /// Under a `FINALITY` tag, how old the tagged block may be: `30m`. A
+    /// poll that finds it older renews no report, as with a stale head. It
+    /// has to exceed the tag's distance behind the head on a healthy chain,
+    /// plus the chain's longest gap between blocks.
+    #[arg(long, env = "FINALITY_MAX_AGE", default_value = "30m", value_parser = humantime::parse_duration)]
+    pub finality_max_age: Duration,
+
     /// The poll cycle, and the retry delay after a failure: `5s`, `1500ms`.
     #[arg(long, env = "POLL_INTERVAL", default_value = "5s", value_parser = humantime::parse_duration)]
     pub poll_interval: Duration,
@@ -149,6 +156,7 @@ impl Config {
             contracts,
             confirmations: self.confirmations,
             finality: self.finality,
+            finality_max_age: self.finality_max_age,
             poll_interval: self.poll_interval()?,
             max_block_range: self.max_block_range,
             max_log_addresses: self.max_log_addresses,

@@ -67,6 +67,7 @@ indexer's settings.
 | `CHAIN_NAMES` | indexer | — | Required. The names this chain goes by in an ENS name, comma-separated: the `base` in `alice.x.base.handles.link`. Labels only, never a platform key. Written to the store at every start for the gateway to read; a name belongs to one chain across the store, and declaring one another chain holds refuses to start |
 | `CONFIRMATIONS` | indexer | `5` | Blocks behind the head to stay (shallow-reorg protection) |
 | `FINALITY` | indexer | `count` | `count`: commit `CONFIRMATIONS` behind the head. `safe` or `finalized`: also commit nothing above the block the chain's node tags so, read beside the head every poll. An endpoint that answers no such block refuses to start |
+| `FINALITY_MAX_AGE` | indexer | `30m` | Under a `FINALITY` tag, how old the tagged block may be. A poll that finds it older renews no report, as with a stale head. Must exceed the tag's distance behind the head on a healthy chain plus the chain's longest gap between blocks |
 | `POLL_INTERVAL` | indexer | `5s` | The poll cycle, and the retry delay after a failure; above zero. See [Polling](#polling) |
 | `STALE_AFTER` | indexer | four poll intervals + 1m | How long readers may trust this indexer's last report; the ENS gateway refuses this chain once it expires. Must exceed `POLL_INTERVAL` and the chain's longest gap between blocks, from a second to a year. Half of it also bounds every RPC call, and a head block older than it ends the poll unreported |
 | `MAX_BLOCK_RANGE` | indexer | `10000` | Largest `eth_getLogs` window |
@@ -104,7 +105,11 @@ left unanswered for half of `STALE_AFTER`, or a head block whose timestamp is
 older than `STALE_AFTER` ends the session without renewing the report, and
 the next one resumes from the cursor. The last is a node that still answers
 but stopped following its chain, or a chain that makes blocks only on demand:
-set `STALE_AFTER` past the chain's longest gap between blocks.
+set `STALE_AFTER` past the chain's longest gap between blocks. Under a
+`FINALITY` tag, a tagged block older than `FINALITY_MAX_AGE` ends the session
+the same way: a chain that stopped finalizing, or an endpoint serving an old
+tag, would otherwise keep the report fresh with nothing past that block
+indexed.
 
 ## API
 

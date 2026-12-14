@@ -53,12 +53,33 @@ impl Head {
         })
     }
 
-    /// This head, unless its timestamp is more than `limit` old.
-    pub fn recent(self, limit: Duration) -> Result<Self, StaleHead> {
+    /// The block `provider` marks with `tag`; an error when it names none.
+    pub(crate) async fn tagged(
+        provider: &impl Provider,
+        tag: BlockNumberOrTag,
+    ) -> anyhow::Result<Self> {
+        let block = provider
+            .get_block_by_number(tag)
+            .await
+            .with_context(|| format!("eth_getBlockByNumber({tag})"))?
+            .with_context(|| format!("eth_getBlockByNumber answered no {tag} block"))?;
+        Ok(Self {
+            number: block.header().number(),
+            time: block.header().timestamp(),
+        })
+    }
+
+    /// Whether this block's timestamp is more than `limit` old.
+    pub fn older_than(self, limit: Duration) -> bool {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
-        if now.saturating_sub(Duration::from_secs(self.time)) > limit {
+        now.saturating_sub(Duration::from_secs(self.time)) > limit
+    }
+
+    /// This head, unless its timestamp is more than `limit` old.
+    pub fn recent(self, limit: Duration) -> Result<Self, StaleHead> {
+        if self.older_than(limit) {
             Err(StaleHead {
                 number: self.number,
                 time: self.time,

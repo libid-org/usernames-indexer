@@ -3,15 +3,15 @@
 use std::{
     fmt,
     str::FromStr,
+    time::Duration,
 };
 
 use alloy::{
-    consensus::BlockHeader,
     eips::BlockNumberOrTag,
-    network::BlockResponse,
     providers::Provider,
 };
-use anyhow::Context;
+
+use super::head::Head;
 
 /// The rule that decides the newest block the loop commits. Every rule keeps
 /// `CONFIRMATIONS` blocks behind the head; a tag also keeps the loop at or
@@ -49,21 +49,48 @@ impl Finality {
         }
     }
 
-    /// The number of the block `provider` marks with this rule's tag; none
-    /// for [`Self::Count`], which asks nothing. A node that knows no such
-    /// block is an error, so a chain that names none is refused rather than
+    /// The block `provider` marks with this rule's tag; none for
+    /// [`Self::Count`], which asks nothing. A node that knows no such block
+    /// is an error, so a chain that names none is refused rather than
     /// followed by the count alone.
-    pub async fn tagged(self, provider: &impl Provider) -> anyhow::Result<Option<u64>> {
-        let Some(tag) = self.tag() else {
-            return Ok(None);
-        };
-        let block = provider
-            .get_block_by_number(tag)
-            .await
-            .with_context(|| format!("eth_getBlockByNumber({self})"))?
-            .with_context(|| format!("eth_getBlockByNumber answered no {self} block"))?;
-        Ok(Some(block.header().number()))
+    pub async fn tagged(self, provider: &impl Provider) -> anyhow::Result<Option<Head>> {
+        match self.tag() {
+            Some(tag) => Head::tagged(provider, tag).await.map(Some),
+            None => Ok(None),
+        }
     }
+
+    /// The number of `tagged`, this rule's block, unless its timestamp is
+    /// more than `max_age` old.
+    pub fn fresh(self, tagged: Head, max_age: Duration) -> Result<u64, StaleTag> {
+        if tagged.older_than(max_age) {
+            Err(StaleTag {
+                finality: self,
+                number: tagged.number,
+                time: tagged.time,
+            })
+        } else {
+            Ok(tagged.number)
+        }
+    }
+}
+
+/// A tagged block older than `FINALITY_MAX_AGE` while the head is recent:
+/// the chain stopped finalizing, or the endpoint serves an old tag. A target
+/// held there would keep the report fresh with nothing past it indexed. The
+/// message names the block alone, so it stays the same on every poll that
+/// sees that block and is stored once.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "the {finality} block, block {number} stamped at unix time {time}, is older than FINALITY_MAX_AGE: the chain is not finalizing, or the endpoint serves an old tag"
+)]
+pub struct StaleTag {
+    /// The rule whose tag it is.
+    pub finality: Finality,
+    /// The block's number.
+    pub number: u64,
+    /// The block's timestamp, in unix seconds.
+    pub time: u64,
 }
 
 /// A `FINALITY` value that names no rule.
