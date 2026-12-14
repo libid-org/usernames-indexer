@@ -15,8 +15,9 @@ pub const DEFAULT_MAX_LAG_BLOCKS: u64 = 32;
 /// How far behind the chain an answer would be.
 ///
 /// Against the TARGET, not the chain head: the indexer only ever advances
-/// the cursor to `head - CONFIRMATIONS`, so a caught-up index sits
-/// permanently that far behind the head, and measured that way a healthy
+/// the cursor to `head - CONFIRMATIONS`, or to the node's tagged block under
+/// a `FINALITY` tag, so a caught-up index sits permanently that far behind
+/// the head, and measured that way a healthy
 /// deployment would refuse forever. And WHETHER the report is still good,
 /// because the target is the indexer's own claim: a loop that stopped
 /// leaves target and cursor frozen together, so by blocks alone a dead

@@ -23,6 +23,8 @@ tracing-subscriber.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
+serde.workspace = true
 usernames-core = { workspace = true, features = ["test-helpers"] }
 usernames-fixtures.workspace = true
 sqlx.workspace = true

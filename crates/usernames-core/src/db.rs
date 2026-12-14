@@ -949,16 +949,16 @@ impl ChainWriter {
     }
 
     /// Record the block the cursor is actually chasing: the head minus the
-    /// confirmation depth.
+    /// confirmation depth, or the node's tagged block under a `FINALITY`
+    /// tag when that is lower.
     ///
     /// Separate from [`Self::set_chain_head`] because the two answer different
     /// questions. The head is how far the CHAIN has grown, which is what
     /// `/v1/status` reports. This is how far the indexer INTENDS to get, and
     /// it is the only honest thing to measure a cursor against: the cursor is
     /// never advanced past it, so a fully caught-up index sits exactly here
-    /// and `CONFIRMATIONS` blocks behind the head. Comparing the cursor to the
-    /// head instead makes a healthy index look permanently late by the
-    /// confirmation depth.
+    /// and that far behind the head. Comparing the cursor to the head instead
+    /// makes a healthy index look permanently late by that distance.
     ///
     /// Record the target, when it was reported, and how long readers may
     /// trust that report — `valid_for` from now, by the database's clock.

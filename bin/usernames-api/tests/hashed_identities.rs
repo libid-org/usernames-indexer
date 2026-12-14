@@ -101,6 +101,7 @@ impl Harness {
                 indexer::IndexerConfig {
                     contracts: libid.contracts(),
                     confirmations: 0,
+                    finality: indexer::Finality::Count,
                     poll_interval: Duration::from_millis(10),
                     max_block_range: 100,
                     max_log_addresses: NonZeroUsize::MIN,

@@ -155,6 +155,16 @@ impl Node {
         )
     }
 
+    /// Anvil on `chain` whose `safe` block trails the head by `slots`
+    /// blocks and whose `finalized` block by twice that.
+    pub fn spawn_with_epoch(chain: u64, slots: u64) -> Self {
+        Self::of(
+            Anvil::new()
+                .chain_id(chain)
+                .args(["--slots-in-an-epoch".to_string(), slots.to_string()]),
+        )
+    }
+
     fn of(anvil: Anvil) -> Self {
         let instance = anvil
             .try_spawn()
