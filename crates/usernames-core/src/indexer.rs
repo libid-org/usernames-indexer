@@ -18,6 +18,7 @@ use std::{
 };
 
 use alloy::{
+    primitives::B256,
     providers::{
         Provider,
         RootProvider,
@@ -40,6 +41,7 @@ use crate::{
     chain::Contracts,
     db::{
         ChainWriter,
+        KeptBlock,
         Superseded,
         WindowError,
     },
@@ -158,6 +160,7 @@ impl Indexer {
         &self,
         logs: &[Log],
         through: u64,
+        hash: Option<B256>,
         protocol: ProtocolWrite<'_>,
     ) -> anyhow::Result<usize> {
         let contracts = &self.config.contracts;
@@ -199,6 +202,9 @@ impl Indexer {
             ProtocolWrite::Keep => {}
             ProtocolWrite::Read(protocol) => window.set_protocol(protocol).await?,
             ProtocolWrite::Outdated => window.clear_protocol().await?,
+        }
+        if let Some(hash) = hash {
+            window.record_block(through, hash).await?;
         }
         window.commit(through).await?;
         Ok(applied)
@@ -336,18 +342,19 @@ impl<'a> Session<'a> {
         // Before the report below is renewed: a node that answers with a
         // head it stopped moving would keep the report fresh forever, and so
         // would a tag that stopped moving under a head that did not.
-        let head = head.recent(config.stale_after)?.number;
+        let head = head.recent(config.stale_after)?;
         // Recorded before the tag is judged, so a tag that stopped moving
         // shows as a head that moves under a target that does not.
-        indexer.writer.set_chain_head(head).await;
+        indexer.writer.set_chain_head(head.number).await;
         let tagged = tagged
             .map(|tagged| config.finality.fresh(tagged, config.finality_max_age))
             .transpose()?;
-        indexer
-            .writer
-            .set_chain_final(config.final_block(head, tagged))
-            .await;
-        let target = config.target(head);
+        let final_block = config.final_block(head.number, tagged);
+        indexer.writer.set_chain_final(final_block).await;
+        if let Some(fork) = self.fork(&head).await? {
+            from = fork + 1;
+        }
+        let target = config.target(head.number);
         // `head` is how far the chain has grown, `target` how far this loop
         // intends to get. A reader measuring staleness must use the second:
         // the cursor is never advanced past it.
@@ -365,7 +372,13 @@ impl<'a> Session<'a> {
             if vouched {
                 indexer.writer.touch_chain_target(config.stale_after).await;
             }
-            total += self.commit_fetched(from, to, target).await?;
+            // The hashes the next cycles compare: every window that ends
+            // at the target, and those near or past the final block, where
+            // the walk to a fork stops.
+            let span = to - from + 1;
+            let hash =
+                (to == target || to.saturating_add(span) >= final_block).then_some(&head);
+            total += self.commit_fetched(from, to, target, hash).await?;
             from = to + 1;
         }
         indexer.writer.set_window_error(None).await;
@@ -386,8 +399,26 @@ impl<'a> Session<'a> {
         from: u64,
         to: u64,
         target: u64,
+        keep_hash: Option<&Head>,
     ) -> anyhow::Result<usize> {
         let logs = self.fetch(from, to).await?;
+        let hash = match keep_hash {
+            Some(head) => Some(self.hash_of(head, to).await?.with_context(|| {
+                format!("block {to} is past the chain's head, which moved back while its logs were read")
+            })?),
+            None => None,
+        };
+        // A log of block `to` from another block than the one whose hash is
+        // kept: the chain moved while the window was read, and the next
+        // cycle reads it again.
+        if let Some(hash) = hash {
+            anyhow::ensure!(
+                logs.iter()
+                    .filter(|log| log.block_number == Some(to))
+                    .all(|log| log.block_hash == Some(hash)),
+                "block {to} changed while its logs were read"
+            );
+        }
         if logs.iter().any(Protocol::changed_by) {
             self.stale = true;
             self.outdated = true;
@@ -404,7 +435,7 @@ impl<'a> Session<'a> {
         };
         let applied = self
             .indexer
-            .commit(&logs, to, write)
+            .commit(&logs, to, hash, write)
             .await
             .with_context(|| format!("blocks {from}..{to}"))?;
         if protocol.is_some() {
@@ -413,6 +444,69 @@ impl<'a> Session<'a> {
             self.outdated = false;
         }
         Ok(applied)
+    }
+
+    /// Compare the newest kept hash with the chain, and on a difference walk
+    /// the older kept hashes back to the newest the chain still has, roll the
+    /// chain back to it, and return it: the cycle indexes again from the block
+    /// after it. A cycle whose newest kept block is still the chain's makes no
+    /// call when the head is that block or the next one, and one otherwise.
+    /// A chain that replaced every kept block, the one at or below its final
+    /// block too, stops: its replay is the operator's.
+    async fn fork(&mut self, head: &Head) -> anyhow::Result<Option<u64>> {
+        let writer = &self.indexer.writer;
+        let kept = writer
+            .kept_blocks()
+            .await
+            .context("reading the kept block hashes")?;
+        let Some((newest, older)) = kept.split_first() else {
+            return Ok(None);
+        };
+        if self.hash_of(head, Self::number(newest)?).await? == Some(newest.block_hash) {
+            return Ok(None);
+        }
+        for kept in older {
+            let block = Self::number(kept)?;
+            if self.hash_of(head, block).await? == Some(kept.block_hash) {
+                writer.begin_window().await?.roll_back(block).await?;
+                let depth = newest.block_number - kept.block_number;
+                tracing::warn!(
+                    block,
+                    depth,
+                    "a reorg replaced indexed blocks; the chain is rolled back to the last block it kept"
+                );
+                // The rollback withdrew the protocol values: the window that
+                // reaches the target reads them again.
+                self.stale = true;
+                self.outdated = true;
+                return Ok(Some(block));
+            }
+        }
+        let oldest = kept
+            .last()
+            .map_or(newest.block_number, |kept| kept.block_number);
+        anyhow::bail!(
+            "a reorg replaced every kept block, {oldest} through {}, at least {} deep: below the final block, so the chain needs a replay",
+            newest.block_number,
+            newest.block_number - oldest + 1
+        )
+    }
+
+    /// A kept block's number, which the store keeps non-negative.
+    fn number(kept: &KeptBlock) -> anyhow::Result<u64> {
+        u64::try_from(kept.block_number)
+            .with_context(|| format!("kept block {} is negative", kept.block_number))
+    }
+
+    /// The hash of block `number` on the chain whose head is `head`: the
+    /// head's own or its parent's without a call, `None` past the head.
+    async fn hash_of(&self, head: &Head, number: u64) -> anyhow::Result<Option<B256>> {
+        match head.number.checked_sub(number) {
+            None => Ok(None),
+            Some(0) => Ok(Some(head.hash)),
+            Some(1) => Ok(Some(head.parent_hash)),
+            Some(_) => Head::hash_of(&self.provider, number).await,
+        }
     }
 
     /// Every protocol value at `block`, or `None` when the read failed: the

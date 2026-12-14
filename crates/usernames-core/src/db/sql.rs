@@ -25,6 +25,10 @@ pub const FORGET_CHAIN: &str = include_str!("../../sql/forget_chain.sql");
 /// Every row an indexer wrote for one chain into the read model: what a
 /// replay clears.
 pub const CLEAR_CHAIN: &str = include_str!("../../sql/clear_chain.sql");
+pub const ROLL_BACK_CHAIN: &str = include_str!("../../sql/roll_back_chain.sql");
+pub const JOURNAL_PAGE: &str = include_str!("../../sql/journal_page.sql");
+pub const RECORD_BLOCK: &str = include_str!("../../sql/record_block.sql");
+pub const KEPT_BLOCKS: &str = include_str!("../../sql/kept_blocks.sql");
 pub const WRITER_TRY_LOCK: &str = include_str!("../../sql/writer_try_lock.sql");
 pub const WRITER_LOCK: &str = include_str!("../../sql/writer_lock.sql");
 pub const WRITER_UNLOCK: &str = include_str!("../../sql/writer_unlock.sql");
