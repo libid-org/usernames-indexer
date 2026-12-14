@@ -55,6 +55,14 @@ pub struct ApiError {
 }
 
 impl ApiError {
+    /// A final read that withheld a chain whose newest write is not final.
+    pub(crate) fn handle_not_final() -> Self {
+        Self::not_found(
+            ErrorCode::HandleNotFinal,
+            "a chain's newest write under this node is not final yet",
+        )
+    }
+
     pub(crate) fn not_found(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::NOT_FOUND,

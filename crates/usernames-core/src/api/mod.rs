@@ -255,14 +255,15 @@ impl AppState {
     ) -> Result<Json<HandleResolution>, ApiError> {
         let rows = self.store.resolve_handle(chain, handle_node, view).await?;
         let Some(first) = rows.first() else {
-            return Err(ApiError::not_found(
-                ErrorCode::HandleNotBound,
-                match view {
-                    View::Latest => "nothing is bound under this node",
-                    View::Final => "no final binding under this node",
-                },
-            ));
+            return Err(match self.pending(chain, handle_node, view, 0).await? {
+                true => ApiError::handle_not_final(),
+                false => ApiError::not_found(
+                    ErrorCode::HandleNotBound,
+                    "nothing is bound under this node",
+                ),
+            });
         };
+        let answered = rows.len();
         let platform_id = first.platform_id;
         let bindings: Vec<HandleBinding> = rows
             .into_iter()
@@ -279,10 +280,15 @@ impl AppState {
             })
             .collect();
         if bindings.is_empty() {
-            return Err(ApiError::not_found(
-                ErrorCode::HandleRetired,
-                "the handle was retired: its account proved a different handle",
-            ));
+            return Err(
+                match self.pending(chain, handle_node, view, answered).await? {
+                    true => ApiError::handle_not_final(),
+                    false => ApiError::not_found(
+                        ErrorCode::HandleRetired,
+                        "the handle was retired: its account proved a different handle",
+                    ),
+                },
+            );
         }
         Ok(Json(HandleResolution {
             platform: nodes::Platform::known_of(platform_id),
@@ -290,6 +296,25 @@ impl AppState {
             handle_node,
             bindings,
         }))
+    }
+
+    /// Whether a final read that answered from `answered` chains left out a
+    /// chain whose newest write at the node, a bind or a retirement, is not
+    /// final yet.
+    async fn pending(
+        &self,
+        chain: Option<i64>,
+        handle_node: B256,
+        view: View,
+        answered: usize,
+    ) -> Result<bool, ApiError> {
+        Ok(view == View::Final
+            && self
+                .store
+                .resolve_handle(chain, handle_node, View::Latest)
+                .await?
+                .len()
+                > answered)
     }
 
     /// `resolveId` takes no platform and never reverts, so a miss is

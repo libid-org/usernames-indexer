@@ -61,6 +61,9 @@ pub struct ErrorBody {
 pub enum ErrorCode {
     /// No chain in scope binds the handle.
     HandleNotBound,
+    /// Under `?view=final`: no final binding answers, and a chain in scope
+    /// holds a newer bind or retirement of the handle that is not final yet.
+    HandleNotFinal,
     /// The handle was bound and retired: it no longer resolves.
     HandleRetired,
     /// No chain in scope binds the account.

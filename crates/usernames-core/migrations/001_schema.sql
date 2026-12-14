@@ -191,7 +191,7 @@ CREATE INDEX ids_owner_chain_idx
 -- disclosed text from handle_nodes, set once by whichever of the bind and
 -- the reveal comes second, so search reads liveness and text in one row.
 -- `block` is the block of the last bind or retirement at this node, a re-proof
--- by the same holder included, so a final read serves no field a reorg can
+-- by the same holder included, so a final read serves no owner a reorg can
 -- still move.
 CREATE TABLE names.handles (
     chain_id         BIGINT      NOT NULL,

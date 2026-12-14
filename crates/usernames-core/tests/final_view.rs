@@ -102,7 +102,7 @@ async fn a_binding_names_the_block_that_set_it() {
 #[tokio::test]
 async fn a_final_view_waits_for_the_binding_to_be_final() {
     let suite = bound().await;
-    let withheld = Err(ErrorCode::HandleNotBound);
+    let withheld = Err(ErrorCode::HandleNotFinal);
     assert_eq!(
         suite.resolved(Some("final")).await,
         withheld,
@@ -141,7 +141,7 @@ async fn a_final_view_withholds_a_chain_whose_newest_binding_is_not_final() {
     );
     assert_eq!(
         suite.resolved(Some("final")).await,
-        Err(ErrorCode::HandleNotBound)
+        Err(ErrorCode::HandleNotFinal)
     );
 
     suite.writer.set_chain_final(MOVED_AT).await;
@@ -149,6 +149,42 @@ async fn a_final_view_withholds_a_chain_whose_newest_binding_is_not_final() {
         suite.resolved(Some("final")).await,
         Ok((NEXT_HOLDER, MOVED_AT as i64))
     );
+    suite.done();
+}
+
+#[tokio::test]
+async fn a_final_view_answers_a_retirement_once_it_is_final() {
+    let suite = bound().await;
+    suite
+        .apply(
+            MOVED_AT,
+            NamesEvent::retire(KnownPlatform::X, "ann_1", HOLDER),
+        )
+        .await;
+    suite.writer.set_chain_final(MOVED_AT - 1).await;
+    assert_eq!(
+        suite.resolved(Some("final")).await,
+        Err(ErrorCode::HandleNotFinal),
+        "the retirement is not final"
+    );
+
+    suite.writer.set_chain_final(MOVED_AT).await;
+    assert_eq!(
+        suite.resolved(Some("final")).await,
+        Err(ErrorCode::HandleRetired)
+    );
+    suite.done();
+}
+
+#[tokio::test]
+async fn a_final_view_of_a_handle_never_bound_is_not_bound() {
+    let suite = bound().await;
+    suite.writer.set_chain_final(MOVED_AT).await;
+    let reply = suite
+        .pool
+        .get_on::<HandleResolution>(CHAIN, "/v1/resolve/handle/x/bob_2?view=final")
+        .await;
+    assert_eq!(reply.binding(), Err(ErrorCode::HandleNotBound));
     suite.done();
 }
 

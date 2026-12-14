@@ -107,7 +107,7 @@ moves.
 
 | Endpoint | Answers |
 |---|---|
-| `GET /v1/resolve/handle/{platform}/{handle}` | The wallet a handle resolves to (`resolveHandle`) on each chain it is bound on, each with the id node it pairs with and the `block` of its last bind, a re-proof included. The handle is hashed here into its node. `?view=final` answers only from chains whose newest binding is at or below their `finalBlock`; a chain with a newer binding, or no final block yet, answers nothing |
+| `GET /v1/resolve/handle/{platform}/{handle}` | The wallet a handle resolves to (`resolveHandle`) on each chain it is bound on, each with the id node it pairs with and the `block` of its last bind, a re-proof included. The handle is hashed here into its node. `?view=final` answers only from chains whose newest binding is at or below their `finalBlock`; a chain with a newer binding, or no final block yet, answers nothing, and when no final binding answers while such a chain exists, the refusal is `handle_not_final` |
 | `GET /v1/resolve/handle-node/{handleNode}` | The same, by node |
 | `GET /v1/resolve/id-node/{idNode}` | The wallet an id node resolves to (`resolveId`) on each chain it is bound on, each with the handle node that account holds now. The client hashes the id (`libid-identity`, or `idNode` in `@libid/contracts`) and sends its node |
 | `GET /v1/resolve/address/{address}` | Every identity a wallet proved on every chain, by id node, with `resolves`, and `published` on the one whose handle is the wallet's name (`primaryHandleOf`) |
@@ -211,7 +211,9 @@ the chain does.
 Errors share one envelope — `{ "error": { "code", "message" } }`. The `code`
 is stable and machine-readable; the prose is for humans and may be reworded.
 Resolution 404s distinguish `handle_not_bound` (on a known platform, whether
-or not anything was ever bound on it), `handle_retired`, `id_not_bound` and
+or not anything was ever bound on it), `handle_not_final` (under `?view=final`,
+a chain's newest bind or retirement there is not final yet, or the chain has
+no final block yet, as for one poll after an indexer restarts), `handle_retired`, `id_not_bound` and
 `handle_impossible` (text no circuit hashes); a referral code is `code_not_issued` (404) or
 `code_ambiguous` (409); `not_synced` is the 503 before the first window,
 and `stale` the 503 of a request for one chain (`?chain=`, or the chain in
