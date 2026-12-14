@@ -790,9 +790,10 @@ async fn a_failed_first_request_prices_nothing() {
     suite.done();
 }
 
-/// An escrow amount of a priced token carries its symbol, decimals, value
-/// and USD at the prices `/v1/stats` serves, and the answer their
-/// `pricedAt`; any other token answers raw units.
+/// An escrow amount of a priced token carries its decimals, value and USD,
+/// and a listed token or the chain's coin its symbol, at the prices
+/// `/v1/stats` serves, and the answer their `pricedAt`; any other token
+/// answers raw units.
 #[tokio::test]
 async fn escrow_amounts_are_valued_at_the_served_prices() {
     let suite = Suite::open(&SUITE, CHAIN).await;
