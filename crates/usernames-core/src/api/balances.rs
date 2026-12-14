@@ -498,19 +498,21 @@ impl Balances {
                 .page(ask.address, &ask.covered, page_key.as_deref(), within)
                 .await
             {
-                Ok(answered) => match read.add(answered, &self.networks, &ask.kept) {
-                    Some(next) => {
-                        read.capped = page + 1 == self.limits.max_pages;
-                        page_key = Some(next);
+                Ok(answered) => {
+                    match read.add(answered, &self.networks, &ask.kept, &self.metrics) {
+                        Some(next) => {
+                            read.capped = page + 1 == self.limits.max_pages;
+                            page_key = Some(next);
+                        }
+                        None => {
+                            read.complete = true;
+                            break;
+                        }
                     }
-                    None => {
-                        read.complete = true;
-                        break;
-                    }
-                },
+                }
                 Err(error) => {
                     tracing::warn!(%error, page, "a balances page failed");
-                    read.met.insert(Failure::from(&error));
+                    read.meet(Failure::from(&error), &self.metrics);
                     if page == 0 {
                         read.failed.extend(
                             ask.covered
@@ -521,9 +523,6 @@ impl Balances {
                     break;
                 }
             }
-        }
-        for kind in &read.met {
-            self.metrics.failed(*kind);
         }
         let whole = read.complete || read.capped;
         Answered::of(AddressBalances::of(ask, &self.networks, read), whole)
@@ -585,20 +584,28 @@ struct Read {
 }
 
 impl Read {
+    /// Counts `kind` in `metrics` the first time this read meets it.
+    fn meet(&mut self, kind: Failure, metrics: &Metrics) {
+        if self.met.insert(kind) {
+            metrics.failed(kind);
+        }
+    }
+
     /// Adds `page`'s coins and `kept` tokens with a balance, and the
-    /// networks it failed with the kind of each failure; the key to the next
-    /// page, when there is one.
+    /// networks it failed, each kind of failure counted once per read; the
+    /// key to the next page, when there is one.
     fn add(
         &mut self,
         page: Page,
         networks: &Networks,
         kept: &HashSet<ListedAddress>,
+        metrics: &Metrics,
     ) -> Option<String> {
         let failures = page.error.map(|error| error.partial_errors);
         for failure in failures.unwrap_or_default() {
             if let Some(chain_id) = networks.chain(&failure.network) {
                 self.failed.insert(chain_id);
-                self.met.insert(Failure::Partial);
+                self.meet(Failure::Partial, metrics);
             }
         }
         for holding in page.data.tokens {
@@ -623,7 +630,7 @@ impl Read {
                         .insert(token, balance);
                 }
                 None => {
-                    self.met.insert(Failure::Balance);
+                    self.meet(Failure::Balance, metrics);
                     self.failed.insert(chain_id);
                 }
             }
