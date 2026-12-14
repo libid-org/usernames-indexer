@@ -57,6 +57,7 @@ const LOST_CHAIN: u64 = 43181;
 const TEXT_CHAIN: u64 = 43182;
 const SPLIT_CHAIN: u64 = 43183;
 const HIDDEN_CHAIN: u64 = 43184;
+const SHORT_CHAIN: u64 = 43185;
 
 /// Anvil's `finalized` tag trails its head by 64 blocks, so under it every
 /// block of a short test can still be replaced.
@@ -99,6 +100,18 @@ impl Reorged {
             .anvil_mine(Some(head - block + 3), None)
             .await
             .expect("a longer chain");
+    }
+
+    /// The block the index has committed through.
+    async fn cursor(&self) -> u64 {
+        self.chain
+            .store
+            .state()
+            .await
+            .expect("the chain's row")
+            .position()
+            .cursor
+            .expect("an indexed block")
     }
 
     /// The loop run until it indexed every block mined so far.
@@ -600,4 +613,63 @@ async fn text_only_a_removed_block_disclosed_is_withdrawn() {
     assert_eq!(history.handle.handle, None, "{history:?}");
     assert_eq!(history.handle.platform_id, None, "{history:?}");
     assert_eq!(history.entries.len(), 1, "{history:?}");
+}
+
+/// A fork that leaves the chain shorter than the newest kept block is
+/// compared at the kept blocks the head still reaches, and rolled back.
+#[tokio::test]
+async fn a_shorter_fork_is_rolled_back() {
+    let mut reorged = Reorged::start(SHORT_CHAIN).await;
+    reorged.index().await;
+    let first = reorged.cursor().await;
+    let alice = reorged.chain.node.accounts()[1];
+    reorged
+        .chain
+        .libid
+        .bind(
+            alice,
+            proof(Handle(KnownPlatform::X, "reorg_short"), "866"),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    let provider = &reorged.chain.node.provider;
+    provider.anvil_mine(Some(2), None).await.expect("mine");
+    reorged.index().await;
+    provider.anvil_mine(Some(3), None).await.expect("mine");
+    reorged.index().await;
+    let newest = reorged.cursor().await;
+
+    let head = provider.get_block_number().await.expect("head");
+    provider
+        .anvil_rollback(Some(head - first))
+        .await
+        .expect("the blocks go");
+    provider
+        .anvil_mine(Some(newest - first - 2), None)
+        .await
+        .expect("a shorter chain");
+    // `follow` mines one more: the head stays below the newest kept block.
+    let shorter = provider.get_block_number().await.expect("head");
+    assert!(
+        shorter + 1 < newest,
+        "head {shorter}, kept {first} to {newest}"
+    );
+    let mut following = reorged.chain.follow(&reorged.pool, REVERSIBLE).await;
+    let state = following
+        .watch
+        .until(|state| {
+            let position = state.position();
+            position.cursor.is_some_and(|cursor| cursor < newest)
+                && position.cursor == position.target
+        })
+        .await;
+    following.stop().await;
+
+    assert_eq!(state.window_error, None);
+    let (status, _) = reorged
+        .get::<HandleResolution>("/v1/resolve/handle/x/reorg_short")
+        .await
+        .refusal();
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

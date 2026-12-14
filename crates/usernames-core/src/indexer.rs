@@ -460,22 +460,26 @@ impl<'a> Session<'a> {
     /// call when the head is that block or the next one, and one otherwise.
     /// A chain that replaced every kept block, the one at or below its final
     /// block too, stops: its replay is the operator's. A head below the
-    /// newest kept block is a node behind, not a fork: nothing is compared,
-    /// and the cycle's target is below the cursor. A node that answers no
-    /// block it should hold fails the cycle, which the next one repeats.
+    /// newest kept block is compared from the newest kept block at or below
+    /// it: a node behind matches there, and a shorter fork differs. A head
+    /// below every kept block compares nothing. A node that answers no block
+    /// it should hold fails the cycle, which the next one repeats.
     async fn fork(&mut self, head: &Head) -> anyhow::Result<Option<u64>> {
         let writer = &self.indexer.writer;
         let kept = writer
             .kept_blocks()
             .await
             .context("reading the kept block hashes")?;
-        let Some((newest, older)) = kept.split_first() else {
+        let below = kept
+            .iter()
+            .position(|kept| {
+                kept.block_number <= i64::try_from(head.number).unwrap_or(i64::MAX)
+            })
+            .unwrap_or(kept.len());
+        let Some((newest, older)) = kept[below..].split_first() else {
             return Ok(None);
         };
         let newest_block = newest.number().context("a kept block number is negative")?;
-        if head.number < newest_block {
-            return Ok(None);
-        }
         if self.held_hash(head, newest_block).await? == newest.block_hash {
             return Ok(None);
         }
@@ -496,7 +500,7 @@ impl<'a> Session<'a> {
                 return Ok(Some(block));
             }
         }
-        let oldest = kept
+        let oldest = kept[below..]
             .last()
             .map_or(newest.block_number, |kept| kept.block_number);
         anyhow::bail!(
