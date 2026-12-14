@@ -973,6 +973,39 @@ async fn a_failed_page_is_counted_by_its_kind() {
     chains.close().await;
 }
 
+/// A chain a page reports it could not read is counted once, however often
+/// the page names it; a network no chain reads is not counted.
+#[tokio::test]
+async fn a_failed_chain_is_counted_once() {
+    let chains = Chains::open().await;
+    let upstream = Upstream::start().await;
+    let failure = |network: &str| NetworkFailure {
+        network: network.to_string(),
+        message: "upstream timeout".to_string(),
+    };
+    let page = Page {
+        error: Some(PageFailure {
+            message: "partial failure".to_string(),
+            partial_errors: vec![
+                failure(NETWORK),
+                failure(NETWORK),
+                failure("nowhere-mainnet"),
+            ],
+        }),
+        ..Page::last(vec![])
+    };
+    upstream.page(None, page);
+    let api = Api::keyed(&chains, &upstream, Limits::default());
+
+    assert_eq!(
+        api.of_wallet(wallet(0xD3)).await.chain().status,
+        BalanceStatus::Failed
+    );
+    let counters = api.counters().await;
+    assert_eq!(counters.of("balances_failures_total{kind=\"partial\"}"), 1);
+    chains.close().await;
+}
+
 /// A network a page could not read and a balance that does not parse each
 /// fail the chain and are counted by their kind.
 #[tokio::test]

@@ -217,11 +217,12 @@ enum Failure {
     Http,
     /// A page's response passed the size cap.
     TooLarge,
-    /// A page's response did not parse.
+    /// A page's request body was not written or its response did not
+    /// parse.
     Shape,
-    /// A page's request URL or body was not built.
+    /// A page's request URL was not built.
     Url,
-    /// A network a page reported it could not read.
+    /// A chain a page first reported it could not read.
     Partial,
     /// A balance that did not parse.
     Balance,
@@ -592,8 +593,11 @@ impl Read {
     ) -> Option<String> {
         let failures = page.error.map(|error| error.partial_errors);
         for failure in failures.unwrap_or_default() {
-            metrics.failed(Failure::Partial);
-            self.failed.extend(networks.chain(&failure.network));
+            if let Some(chain_id) = networks.chain(&failure.network) {
+                if self.failed.insert(chain_id) {
+                    metrics.failed(Failure::Partial);
+                }
+            }
         }
         for holding in page.data.tokens {
             let (Some(chain_id), Some(token)) =
