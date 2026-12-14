@@ -262,8 +262,8 @@ pub struct HandleBinding {
     pub id_node: B256,
     /// The handle's text, once this chain disclosed it.
     pub handle: Option<String>,
-    /// The block of the bind that set `owner`; under `?view=final`, at or
-    /// below the chain's `finalBlock`.
+    /// The block of the last bind at this node, a re-proof by the same holder
+    /// included; under `?view=final`, at or below the chain's `finalBlock`.
     pub block: i64,
 }
 

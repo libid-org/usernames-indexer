@@ -59,7 +59,8 @@ pub struct HandleRow {
     pub id_node: B256,
     /// The handle's text, once the chain disclosed it.
     pub handle: Option<String>,
-    /// The block of the bind or retirement that last set `owner`.
+    /// The block of the last bind or retirement at this node, a re-proof by
+    /// the same holder included.
     pub block: i64,
 }
 
