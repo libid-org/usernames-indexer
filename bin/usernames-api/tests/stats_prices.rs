@@ -183,6 +183,8 @@ struct Book {
     failing: bool,
     chains_failing: bool,
     asked: Vec<String>,
+    /// Answered beside the coins asked, whatever was asked.
+    unasked: BTreeMap<String, Coin>,
 }
 
 /// The source's id of a token on the suite's chain.
@@ -207,6 +209,7 @@ async fn answer(
         coins: coins
             .split(',')
             .filter_map(|id| Some((id.to_string(), book.coins.get(id)?.clone())))
+            .chain(book.unasked.clone())
             .collect(),
     });
     drop(book);
@@ -258,6 +261,14 @@ impl MockSource {
     fn price(&self, token: Address, coin: Coin) {
         let mut book = self.book.lock().expect("the book");
         book.coins.insert(coin_id(token), coin);
+        drop(book);
+    }
+
+    /// The source answers `coin` under `id` in every answer from now on,
+    /// asked or not.
+    fn answer_unasked(&self, id: &str, coin: Coin) {
+        let mut book = self.book.lock().expect("the book");
+        book.unasked.insert(id.to_string(), coin);
         drop(book);
     }
 
@@ -1092,8 +1103,10 @@ async fn a_price_older_than_a_day_is_not_used() {
 
 /// A price dated more than five minutes past the API's clock values
 /// nothing and logs a warning naming the coin, and one a minute ahead still
-/// values: the two clocks differ by seconds. No other test here dates a
-/// price ahead, so this one alone reaches the warning's callsite.
+/// values: the two clocks differ by seconds. A coin the source answers
+/// unasked is never logged, so its key writes nothing of its own. No other
+/// test here dates a price ahead, so this one alone reaches the warning's
+/// callsite.
 #[tokio::test]
 async fn a_price_dated_ahead_of_the_clock_is_not_used() {
     let suite = Suite::open(&SUITE, CHAIN).await;
@@ -1105,6 +1118,13 @@ async fn a_price_dated_ahead_of_the_clock_is_not_used() {
         Coin {
             timestamp: now() + 10 * 60,
             ..Coin::priced(2000.0, 18, "ETH")
+        },
+    );
+    mock.answer_unasked(
+        "unasked\nFORGED ERROR a line of the source's own",
+        Coin {
+            timestamp: now() + 10 * 60,
+            ..Coin::priced(1.0, 18, "X")
         },
     );
     suite
@@ -1133,14 +1153,14 @@ async fn a_price_dated_ahead_of_the_clock_is_not_used() {
     let close = api().stats().await;
     assert_eq!(close.chain(CHAIN).total.escrow.deposits.usd, usd("2000.00"));
     drop(logging);
-    let warned: Vec<String> = log
-        .text()
+    let log = log.text();
+    let native: Vec<&str> = log
         .lines()
         .filter(|line| line.contains("price dated past the clock"))
-        .map(str::to_string)
+        .filter(|line| line.contains(&coin_id(NATIVE)))
         .collect();
-    assert_eq!(warned.len(), 1, "{warned:?}");
-    assert!(warned[0].contains(&coin_id(NATIVE)), "{warned:?}");
+    assert_eq!(native.len(), 1, "{log}");
+    assert!(!log.contains("FORGED"), "{log}");
     suite.store().forget().await;
     suite.done();
 }

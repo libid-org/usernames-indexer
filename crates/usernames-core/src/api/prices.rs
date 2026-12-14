@@ -109,7 +109,9 @@ const MAX_SYMBOL: usize = 32;
 /// ignorable code points: format characters (Cf), which reorder, join or
 /// tag text without width; the space, line and paragraph separators (Zs,
 /// Zl, Zp), the plain space aside; and private-use and unassigned code
-/// points (Co, Cn), which render as each font chooses.
+/// points (Co, Cn), which render as each font chooses. Unassigned follows
+/// the compiled `icu_properties` data, so a character newer than it is
+/// refused until the crate is upgraded.
 const HIDDEN: GeneralCategoryGroup = GeneralCategoryGroup::Format
     .union(GeneralCategoryGroup::SpaceSeparator)
     .union(GeneralCategoryGroup::LineSeparator)
@@ -222,13 +224,15 @@ impl PriceSource {
         Ok(url)
     }
 
-    /// What the source answers at `url`, by coin id: each coin's quote at
-    /// unix second `now`, or `None` where the answer is not confident or
-    /// does not hold.
+    /// What the source answers at `url` for the coin ids `asked`: each
+    /// coin's quote at unix second `now`, or `None` where the answer is not
+    /// confident or does not hold. A coin the source answers unasked is
+    /// dropped before anything reads it.
     async fn prices(
         self,
         client: reqwest::Client,
         url: Url,
+        asked: &BTreeSet<String>,
         now: i64,
     ) -> Result<HashMap<String, Option<Quote>>, PriceFetchError> {
         match self {
@@ -237,10 +241,11 @@ impl PriceSource {
                 Ok(answer
                     .coins
                     .into_iter()
+                    .filter(|(id, _)| asked.contains(id))
                     .map(|(id, priced)| {
                         if priced.ahead_of(now) {
                             tracing::warn!(
-                                coin = %id,
+                                coin = ?id,
                                 timestamp = priced.timestamp,
                                 now,
                                 "price dated past the clock: not used"
@@ -514,7 +519,8 @@ impl Priced {
     /// The symbol as served: at most [`MAX_SYMBOL`] characters, none of
     /// them a control character, a default ignorable code point, [`BLANK`]
     /// or one in [`HIDDEN`] other than the plain space, which a symbol
-    /// could use to pass for another.
+    /// could use to pass for another. A plain space stands only between
+    /// two other characters, never at an edge or beside another.
     pub fn symbol(&self) -> Option<String> {
         let ignorable = CodePointSetData::new::<DefaultIgnorableCodePoint>();
         let category = CodePointMapData::<GeneralCategory>::new();
@@ -522,6 +528,9 @@ impl Priced {
             .as_deref()
             .filter(|symbol| {
                 symbol.chars().count() <= MAX_SYMBOL
+                    && !symbol.starts_with(' ')
+                    && !symbol.ends_with(' ')
+                    && !symbol.contains("  ")
                     && !symbol.chars().any(|c| {
                         c.is_control()
                             || ignorable.contains(c)
@@ -789,8 +798,9 @@ impl Prices {
         let mut requests = JoinSet::new();
         for batch in asked.chunks(BATCH) {
             let url = self.source.price_url(&self.endpoints.prices, batch);
+            let batch: BTreeSet<String> = batch.iter().map(|id| id.to_string()).collect();
             let (source, client) = (self.source, self.client.clone());
-            requests.spawn(async move { source.prices(client, url?, now).await });
+            requests.spawn(async move { source.prices(client, url?, &batch, now).await });
         }
         let mut fresh = HashMap::new();
         while let Some(answer) = requests.join_next().await {
