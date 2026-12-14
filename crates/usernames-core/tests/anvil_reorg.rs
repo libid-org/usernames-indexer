@@ -53,6 +53,7 @@ const DEEP_CHAIN: u64 = 43178;
 const RACE_CHAIN: u64 = 43179;
 const LAG_CHAIN: u64 = 43180;
 const LOST_CHAIN: u64 = 43181;
+const TEXT_CHAIN: u64 = 43182;
 
 /// Anvil's `finalized` tag trails its head by 64 blocks, so under it every
 /// block of a short test can still be replaced.
@@ -463,4 +464,55 @@ async fn an_unanswered_kept_block_fails_the_cycle_and_rolls_nothing_back() {
     relay.forget(None);
     following.watch.cursor_at(indexed as u64 + 1).await;
     following.stop().await;
+}
+
+/// A handle disclosed below the fork keeps its text through a rollback: the
+/// journal holds no text, so the rollback keeps every node it still names.
+#[tokio::test]
+async fn a_handle_disclosed_below_the_fork_keeps_its_text() {
+    let mut reorged = Reorged::start(TEXT_CHAIN).await;
+    let [_, alice, bob, ..] = reorged.chain.node.accounts()[..] else {
+        panic!("anvil's accounts");
+    };
+    reorged
+        .chain
+        .libid
+        .bind(
+            alice,
+            proof(Handle(KnownPlatform::X, "reorg_kept"), "888"),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    reorged.index().await;
+    let gone = reorged
+        .chain
+        .libid
+        .bind(
+            bob,
+            proof(Handle(KnownPlatform::X, "reorg_gone"), "889"),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    reorged.index().await;
+
+    reorged.replace_from(gone).await;
+    reorged.index().await;
+
+    let resolved: HandleResolution = reorged
+        .get("/v1/resolve/handle/x/reorg_kept")
+        .await
+        .answer();
+    let texts: Vec<_> = resolved
+        .bindings
+        .iter()
+        .map(|binding| binding.handle.as_deref())
+        .collect();
+    assert_eq!(texts, [Some("reorg_kept")], "{resolved:?}");
+    let (status, _) = reorged
+        .get::<HandleResolution>("/v1/resolve/handle/x/reorg_gone")
+        .await
+        .refusal();
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
