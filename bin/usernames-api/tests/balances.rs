@@ -902,6 +902,20 @@ async fn a_failed_network_is_failed_and_not_cached() {
     chains.close().await;
 }
 
+/// A last page that reports a network it could not read leaves the answer
+/// incomplete: that chain's tokens are unread, not zero.
+#[tokio::test]
+async fn a_failed_network_on_the_last_page_leaves_the_answer_incomplete() {
+    let chains = Chains::open().await;
+    let upstream = Upstream::start().await;
+    upstream.page(None, Page::last(vec![Holding::of(NATIVE, ETHER)]).failing());
+    let api = Api::keyed(&chains, &upstream, Limits::default());
+
+    let answer = api.of_wallet(wallet(0xAA)).await.answer();
+    assert!(!answer.complete, "a failed chain was read as complete");
+    chains.close().await;
+}
+
 /// A call that fails leaves the chain `failed`, still answered 200.
 #[tokio::test]
 async fn a_failed_call_is_failed() {

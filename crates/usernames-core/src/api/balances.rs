@@ -554,12 +554,14 @@ impl AddressBalances {
                 ),
             })
             .collect();
-        Self {
+        let mut balances = Self {
             address: ask.address,
             priced_at: quotes.taken_at(),
             complete: read.complete,
             chains,
-        }
+        };
+        balances.complete &= balances.every_chain_read();
+        balances
     }
 
     /// No call made: each covered chain `ask` names is `status`.
