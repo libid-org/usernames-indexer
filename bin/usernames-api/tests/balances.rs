@@ -943,7 +943,9 @@ async fn every_series_is_listed_at_zero_before_a_call() {
     let zero = [
         "balances_budget_refusals_total{bucket=\"client\"}",
         "balances_budget_refusals_total{bucket=\"shared\"}",
+        "balances_failures_total{kind=\"balance\"}",
         "balances_failures_total{kind=\"http\"}",
+        "balances_failures_total{kind=\"partial\"}",
         "balances_failures_total{kind=\"shape\"}",
         "balances_failures_total{kind=\"stopped\"}",
         "balances_failures_total{kind=\"too_large\"}",
@@ -968,6 +970,29 @@ async fn a_failed_page_is_counted_by_its_kind() {
     let counters = api.counters().await;
     assert_eq!(counters.of("balances_calls_total"), 1);
     assert_eq!(counters.of("balances_failures_total{kind=\"http\"}"), 1);
+    chains.close().await;
+}
+
+/// A network a page could not read and a balance that does not parse each
+/// fail the chain and are counted by their kind.
+#[tokio::test]
+async fn a_failed_network_and_an_unread_balance_are_counted() {
+    let chains = Chains::open().await;
+    let upstream = Upstream::start().await;
+    let unread = Holding {
+        token_balance: "not a number".to_string(),
+        ..Holding::of(NATIVE, 0)
+    };
+    upstream.page(None, Page::last(vec![unread]).failing());
+    let api = Api::keyed(&chains, &upstream, Limits::default());
+
+    assert_eq!(
+        api.of_wallet(wallet(0xD2)).await.chain().status,
+        BalanceStatus::Failed
+    );
+    let counters = api.counters().await;
+    assert_eq!(counters.of("balances_failures_total{kind=\"partial\"}"), 1);
+    assert_eq!(counters.of("balances_failures_total{kind=\"balance\"}"), 1);
     chains.close().await;
 }
 
