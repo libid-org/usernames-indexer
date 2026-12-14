@@ -41,7 +41,6 @@ use crate::{
     chain::Contracts,
     db::{
         ChainWriter,
-        KeptBlock,
         Superseded,
         WindowError,
     },
@@ -473,7 +472,7 @@ impl<'a> Session<'a> {
         let Some((newest, older)) = kept.split_first() else {
             return Ok(None);
         };
-        let newest_block = Self::number(newest)?;
+        let newest_block = newest.number().context("a kept block number is negative")?;
         if head.number < newest_block {
             return Ok(None);
         }
@@ -481,7 +480,7 @@ impl<'a> Session<'a> {
             return Ok(None);
         }
         for kept in older {
-            let block = Self::number(kept)?;
+            let block = kept.number().context("a kept block number is negative")?;
             if self.held_hash(head, block).await? == kept.block_hash {
                 writer.begin_window().await?.roll_back(block).await?;
                 let depth = newest.block_number - kept.block_number;
@@ -505,12 +504,6 @@ impl<'a> Session<'a> {
             newest.block_number,
             newest.block_number - oldest + 1
         )
-    }
-
-    /// A kept block's number, which the store keeps non-negative.
-    fn number(kept: &KeptBlock) -> anyhow::Result<u64> {
-        u64::try_from(kept.block_number)
-            .with_context(|| format!("kept block {} is negative", kept.block_number))
     }
 
     /// Every log of a window whose hash is kept, checked against the hash of

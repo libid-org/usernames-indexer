@@ -12,6 +12,7 @@
 //! version-bump re-index — converges instead of counting an event twice.
 
 use std::{
+    num::TryFromIntError,
     str::FromStr,
     sync::LazyLock,
     time::Duration,
@@ -1113,6 +1114,13 @@ pub struct KeptBlock {
     pub block_number: i64,
     /// Its hash, as the chain answered when the window committed.
     pub block_hash: B256,
+}
+
+impl KeptBlock {
+    /// Its number as a block number, which the store keeps non-negative.
+    pub fn number(&self) -> Result<u64, TryFromIntError> {
+        u64::try_from(self.block_number)
+    }
 }
 
 /// Where a log sat, in the columns the store keeps it in.
