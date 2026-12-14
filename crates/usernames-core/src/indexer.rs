@@ -50,7 +50,7 @@ use crate::{
 /// A reorg that replaced every kept block, the one at or below the chain's
 /// final block too: no kept block is left to roll back to, so the chain
 /// replays its whole history.
-#[derive(Clone, Copy, Debug, thiserror::Error)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error(
     "chain {chain_id}: a reorg replaced every kept block, {oldest} through {newest}, at least {} deep: below the final block, so the chain needs a replay",
     self.depth()
@@ -62,6 +62,9 @@ pub struct DeepReorg {
     pub oldest: i64,
     /// The newest kept block the reorg replaced.
     pub newest: i64,
+    /// The hash the chain served for `oldest`: two reads agree on the fork
+    /// only when they agree on it.
+    pub served: B256,
 }
 
 impl DeepReorg {
@@ -278,13 +281,24 @@ impl Indexer {
             "usernames indexer starting"
         );
 
+        // The deep fork the last session ended on, in memory only: a restart
+        // forgets it and costs one more poll. A chain stops only when the
+        // next poll, in a session of its own, finds the same one, the same
+        // oldest kept block served under the same hash: one backend of a
+        // load-balanced endpoint on another fork answers one wrong hash, and
+        // two backends on two forks answer two, which must not clear the
+        // chain.
+        let mut seen: Option<DeepReorg> = None;
         while !cancel.is_cancelled() {
             let session = Session::open(&self).follow(&cancel);
             if let Err(e) = session.await {
                 if let Some(WindowError::Superseded(superseded)) = e.downcast_ref() {
                     return Err((*superseded).into());
                 }
-                if let Some(deep) = e.downcast_ref::<DeepReorg>() {
+                let deep = e.downcast_ref::<DeepReorg>().copied();
+                let again = deep.filter(|deep| seen == Some(*deep));
+                seen = deep;
+                if let Some(deep) = again {
                     match self.writer.stop_for_replay(&deep.to_string()).await {
                         Ok(()) => {
                             tracing::error!(
@@ -292,7 +306,7 @@ impl Indexer {
                                 depth = deep.depth(),
                                 "a reorg replaced the final block; the chain replays at the next start"
                             );
-                            return Err((*deep).into());
+                            return Err(deep.into());
                         }
                         Err(WindowError::Superseded(superseded)) => {
                             return Err(superseded.into())
@@ -568,12 +582,14 @@ impl<'a> Session<'a> {
             return Ok(None);
         };
         let newest_block = newest.number().context("a kept block number is negative")?;
-        if self.held_hash(head, newest_block).await? == newest.block_hash {
+        let mut served = self.held_hash(head, newest_block).await?;
+        if served == newest.block_hash {
             return Ok(None);
         }
         for kept in older {
             let block = kept.number().context("a kept block number is negative")?;
-            if self.held_hash(head, block).await? == kept.block_hash {
+            served = self.held_hash(head, block).await?;
+            if served == kept.block_hash {
                 writer.begin_window().await?.roll_back(block).await?;
                 let depth = newest_kept - kept.block_number;
                 tracing::warn!(
@@ -595,6 +611,7 @@ impl<'a> Session<'a> {
             chain_id: writer.store().chain_id(),
             oldest,
             newest: newest.block_number,
+            served,
         }
         .into())
     }

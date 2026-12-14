@@ -9,7 +9,10 @@
 //! fails without either.
 
 use alloy::{
-    primitives::U256,
+    primitives::{
+        B256,
+        U256,
+    },
     providers::{
         ext::AnvilApi,
         Provider,
@@ -22,10 +25,12 @@ use usernames_core::{
     api::model::{
         AddressHistory,
         AddressReferrals,
+        ErrorCode,
         HandleAmounts,
         HandleHistory,
         HandleResolution,
         HistoryEvent,
+        Status,
     },
     db::{
         self,
@@ -35,6 +40,7 @@ use usernames_core::{
         Finality,
         Stopped,
     },
+    lag::DEFAULT_MAX_LAG_BLOCKS,
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
@@ -68,6 +74,9 @@ const SHORT_CHAIN: u64 = 43185;
 const GAP_CHAIN: u64 = 43186;
 const BESIDE_DEEP_CHAIN: u64 = 43187;
 const RESTART_CHAIN: u64 = 43188;
+const MISANSWER_CHAIN: u64 = 43189;
+const TWO_FORKS_CHAIN: u64 = 43190;
+const MID_REPLAY_CHAIN: u64 = 43194;
 
 /// Anvil's `finalized` tag trails its head by 64 blocks, so under it every
 /// block of a short test can still be replaced.
@@ -406,6 +415,147 @@ async fn a_fork_below_the_kept_blocks_stops_the_chain_for_a_replay() {
         .answer();
     assert_eq!(resolved.bindings.len(), 1, "{resolved:?}");
     beside.store.forget().await;
+}
+
+/// One wrong hash for the kept block, as one backend of a load-balanced
+/// endpoint on another fork answers it, fails that poll alone: the next poll
+/// reads the right hash, and the chain is neither cleared nor stopped.
+#[tokio::test]
+async fn one_wrong_hash_of_the_kept_block_neither_clears_nor_stops_the_chain() {
+    let reorged = Reorged::start(MISANSWER_CHAIN).await;
+    // Under `count` only the final block's hash is kept, so a wrong answer
+    // for it reads as a reorg past every kept block.
+    reorged
+        .chain
+        .index_under(&reorged.pool, Finality::Count)
+        .await;
+    let indexed = reorged.cursor().await;
+    let relay = Relay::start(reorged.chain.node.rpc()).await;
+    relay.misanswer(indexed, &[B256::repeat_byte(0xf1)]);
+    let mut following = reorged
+        .chain
+        .follow_over(&reorged.pool, Finality::Count, relay.url())
+        .await;
+
+    relay.misanswered().await;
+    let provider = &reorged.chain.node.provider;
+    provider.anvil_mine(Some(3), None).await.expect("mine");
+    let head = provider.get_block_number().await.expect("head");
+    following.watch.cursor_at(head - 1).await;
+    following.stop().await;
+    let state = reorged.chain.store.state().await.expect("the chain's row");
+    assert_eq!(
+        state.indexer_version.as_deref(),
+        Some(INDEXER_VERSION.as_str())
+    );
+    assert_eq!(state.window_error, None);
+}
+
+/// While a chain stopped by a deep reorg replays, a handle bound on it is
+/// refused `stale` on its chain, never answered unbound, and `/v1/status`
+/// shows the chain past the lag a caller may read at. A read across chains
+/// leaves out the chain's rows until its replay reaches them.
+#[tokio::test]
+async fn a_bound_handle_reads_stale_while_its_chain_replays() {
+    let mut reorged = Reorged::start(MID_REPLAY_CHAIN).await;
+    let alice = reorged.chain.node.accounts()[1];
+    let bound = reorged
+        .chain
+        .libid
+        .bind(
+            alice,
+            proof(Handle(KnownPlatform::X, "replay_kept"), "857"),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    let provider = &reorged.chain.node.provider;
+    // Far enough past the bind that the replay trails its target by more
+    // than a caller may read at while it indexes the bind's window.
+    provider.anvil_mine(Some(40), None).await.expect("mine");
+    reorged
+        .chain
+        .index_under(&reorged.pool, Finality::Count)
+        .await;
+    let indexed = reorged.cursor().await;
+    reorged.replace_from(indexed).await;
+    let following = reorged.chain.follow(&reorged.pool, Finality::Count).await;
+    let ended = tokio::time::timeout(PATIENCE, following.ended())
+        .await
+        .expect("the loop ends on its own");
+    assert!(matches!(ended, Err(Stopped::DeepReorg(_))), "{ended:?}");
+
+    let relay = Relay::start(reorged.chain.node.rpc()).await;
+    relay.hold_after_logs_of(bound);
+    let mut replaying = reorged
+        .chain
+        .follow_over(&reorged.pool, REVERSIBLE, relay.url())
+        .await;
+    relay.holding().await;
+    let path = "/v1/resolve/handle/x/replay_kept";
+    let (status, code) = reorged.get::<HandleResolution>(path).await.refusal();
+    assert_eq!(
+        (status, code),
+        (StatusCode::SERVICE_UNAVAILABLE, ErrorCode::Stale)
+    );
+    let chains = reorged
+        .pool
+        .get::<Status>("/v1/status")
+        .await
+        .answer()
+        .chains;
+    let row = chains
+        .iter()
+        .find(|chain| chain.chain_id == MID_REPLAY_CHAIN as i64)
+        .expect("the chain's status");
+    assert!(
+        row.lag_blocks
+            .is_none_or(|lag| lag > DEFAULT_MAX_LAG_BLOCKS),
+        "{row:?}"
+    );
+    let (status, code) = reorged.pool.get::<HandleResolution>(path).await.refusal();
+    assert_eq!(
+        (status, code),
+        (StatusCode::NOT_FOUND, ErrorCode::HandleNotBound)
+    );
+
+    relay.release();
+    let head = provider.get_block_number().await.expect("head");
+    replaying.watch.cursor_at(head - 1).await;
+    replaying.stop().await;
+    let resolved: HandleResolution = reorged.get(path).await.answer();
+    assert_eq!(resolved.bindings.len(), 1, "{resolved:?}");
+}
+
+/// Two polls that find every kept block replaced but under two different
+/// hashes, as two backends on two forks answer, never clear the chain: the
+/// third reads the right hash and indexing goes on.
+#[tokio::test]
+async fn two_wrong_hashes_from_two_forks_neither_clear_nor_stop_the_chain() {
+    let reorged = Reorged::start(TWO_FORKS_CHAIN).await;
+    reorged
+        .chain
+        .index_under(&reorged.pool, Finality::Count)
+        .await;
+    let indexed = reorged.cursor().await;
+    let relay = Relay::start(reorged.chain.node.rpc()).await;
+    relay.misanswer(indexed, &[B256::repeat_byte(0xf1), B256::repeat_byte(0xf2)]);
+    let mut following = reorged
+        .chain
+        .follow_over(&reorged.pool, Finality::Count, relay.url())
+        .await;
+
+    relay.misanswered().await;
+    let provider = &reorged.chain.node.provider;
+    provider.anvil_mine(Some(3), None).await.expect("mine");
+    let head = provider.get_block_number().await.expect("head");
+    following.watch.cursor_at(head - 1).await;
+    following.stop().await;
+    let state = reorged.chain.store.state().await.expect("the chain's row");
+    assert_eq!(
+        state.indexer_version.as_deref(),
+        Some(INDEXER_VERSION.as_str())
+    );
 }
 
 /// A reorg that lands after a window's logs were read, before the window

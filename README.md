@@ -685,11 +685,17 @@ compose Postgres — set `RPC_URL` and `IDENTITY_REGISTRY_ADDRESS` in
   chain still holds and, in one transaction, deletes the journal above it,
   rebuilds every projection and the stats rollups from the journal that
   remains, and withdraws the protocol values until the next read. A reorg
-  that also replaced the kept block at or below the final block stops the
-  chain: the indexer clears the chain's version, records a window error
-  naming the chain and the blocks replaced, and exits non-zero. Its next
-  start replays that chain alone from the deployment block; other chains
-  resume from their own cursors. A stop that repeats right after the
+  that also replaced the kept block at or below the final block fails that
+  poll; when the next poll finds the same block replaced under the same
+  hash, it stops the chain. A single wrong answer, or two answers from two
+  different forks, fails the poll and nothing more. The stop clears the
+  chain's version, records a window error naming the chain and the blocks
+  replaced, and exits non-zero. Its next start replays that chain alone
+  from the deployment block; other chains resume from their own cursors.
+  While it replays, that chain's routes answer 503 `stale` until the replay
+  is within `ENS_MAX_LAG_BLOCKS` of its target, and `/v1/status` shows the
+  chain's `lagBlocks` past that or absent; a read across chains leaves out
+  the rows the replay has not reached yet. A stop that repeats right after the
   replay means the endpoint keeps changing finalized blocks: stop that
   chain's indexer until the endpoint is fixed.
   A rollback replays the whole journal, about as long as indexing it took.
@@ -699,5 +705,7 @@ compose Postgres — set `RPC_URL` and `IDENTITY_REGISTRY_ADDRESS` in
   lists them.
 - **Sync state is a caller's concern**: until the first window commits, the
   resolution endpoints answer 503 rather than an authoritative-looking 404.
-  After that, a replaying or lagging indexer serves what it has; watch
-  `/v1/status` (`lagBlocks`, `reportValidFor`, `lastWindowError`) where staleness matters.
+  A read naming its chain answers 503 `stale` while that chain trails its
+  target past `ENS_MAX_LAG_BLOCKS` or its report expired. A read across
+  chains serves what each chain has; watch `/v1/status` (`lagBlocks`,
+  `reportValidFor`, `lastWindowError`) where staleness matters.

@@ -19,7 +19,10 @@ use alloy::{
         B256,
         U64,
     },
-    rpc::types::Log,
+    rpc::types::{
+        Block,
+        Log,
+    },
     transports::http::reqwest,
 };
 use axum::{
@@ -76,6 +79,9 @@ struct Shared {
     /// The block whose logs carry another fork's hash, as a backend on that
     /// fork answers them.
     forked: watch::Sender<Option<u64>>,
+    /// A block and the wrong hashes its next answers carry, one each, as
+    /// backends of a load-balanced endpoint on other forks answer it.
+    misanswered: watch::Sender<Option<(u64, Vec<B256>)>>,
 }
 
 /// Where a hold the test armed stands: after a window's `eth_getLogs`
@@ -110,6 +116,14 @@ struct LogsAnswer {
     jsonrpc: String,
     id: u64,
     result: Vec<Log>,
+}
+
+/// A JSON-RPC answer carrying one block.
+#[derive(Deserialize, Serialize)]
+struct BlockAnswer {
+    jsonrpc: String,
+    id: u64,
+    result: Option<Block>,
 }
 
 /// The part of a JSON-RPC request the relay reads.
@@ -184,6 +198,7 @@ impl Relay {
             latest: watch::Sender::new(None),
             forgotten: watch::Sender::new(None),
             forked: watch::Sender::new(None),
+            misanswered: watch::Sender::new(None),
         });
         let app = Router::new()
             .route("/", post(Shared::relay))
@@ -260,6 +275,25 @@ impl Relay {
     /// on, or with the chain's again.
     pub fn fork_logs(&self, block: Option<u64>) {
         self.shared.forked.send_replace(block);
+    }
+
+    /// Answer the next requests for `block` with `hashes`, one each, then as
+    /// the chain holds it.
+    pub fn misanswer(&self, block: u64, hashes: &[B256]) {
+        let mut hashes = hashes.to_vec();
+        hashes.reverse();
+        self.shared.misanswered.send_replace(Some((block, hashes)));
+    }
+
+    /// Return once every answer armed with [`Relay::misanswer`] went out.
+    pub async fn misanswered(&self) {
+        self.shared
+            .misanswered
+            .subscribe()
+            .wait_for(Option::is_none)
+            .await
+            .map(drop)
+            .expect("the relay outlives the test");
     }
 
     /// How many times the indexer has called `method` through the relay.
@@ -384,6 +418,24 @@ impl Shared {
             (Ok(answer), Some(block)) => Ok(Self::forked(answer, block)),
             (answer, _) => answer,
         };
+        let mut misanswer = None;
+        shared.misanswered.send_if_modified(|armed| {
+            let Some((block, hashes)) = armed else {
+                return false;
+            };
+            if requested != Some(*block) {
+                return false;
+            }
+            misanswer = hashes.pop();
+            if hashes.is_empty() {
+                *armed = None;
+            }
+            true
+        });
+        let answer = match (answer, misanswer) {
+            (Ok(answer), Some(hash)) => Ok(Self::misanswered(answer, hash)),
+            (answer, _) => answer,
+        };
         match answer {
             Ok(answer) if *shared.timeless.borrow() => {
                 ([(CONTENT_TYPE, "application/json")], Self::timeless(answer))
@@ -428,6 +480,19 @@ impl Shared {
             }
         }
         serde_json::to_vec(&logs).expect("logs serialize").into()
+    }
+
+    /// `answer`, one block, under another fork's `hash`.
+    fn misanswered(answer: Bytes, hash: B256) -> Bytes {
+        let Ok(mut block) = serde_json::from_slice::<BlockAnswer>(&answer) else {
+            return answer;
+        };
+        if let Some(block) = &mut block.result {
+            block.header.hash = hash;
+        }
+        serde_json::to_vec(&block)
+            .expect("a block serializes")
+            .into()
     }
 
     /// `answer` without the block times of the logs it carries.
