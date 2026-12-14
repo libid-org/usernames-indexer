@@ -449,14 +449,14 @@ async fn a_replaced_splitter_keeps_its_referrals_and_the_new_one_names_the_fee()
         id,
         observed_at: 1000,
     };
-    let alice_r = Handle(x, "alice_r");
+    let alice_r = Handle(x, "alice_swap");
     chain
         .libid
         .bind(alice, proof(alice_r, "111"), Disclose::Name, U256::ZERO)
         .await;
     chain
         .libid
-        .bind_referred(bob, proof(Handle(x, "bob_r"), "222"), alice_r, fee)
+        .bind_referred(bob, proof(Handle(x, "bob_swap"), "222"), alice_r, fee)
         .await;
     let old = *chain.libid.splitter.address();
 
@@ -465,12 +465,12 @@ async fn a_replaced_splitter_keeps_its_referrals_and_the_new_one_names_the_fee()
     chain.libid.set_bind_fee(price).await;
     let early = chain
         .libid
-        .bind_referred(carol, proof(Handle(x, "carol_r"), "333"), alice_r, price)
+        .bind_referred(carol, proof(Handle(x, "carol_swap"), "333"), alice_r, price)
         .await;
     chain.libid.list_splitter_from(early + 1);
     chain
         .libid
-        .bind_referred(dave, proof(Handle(x, "dave_r"), "444"), alice_r, price)
+        .bind_referred(dave, proof(Handle(x, "dave_swap"), "444"), alice_r, price)
         .await;
     let new = *chain.libid.splitter.address();
     assert_ne!(old, new);
