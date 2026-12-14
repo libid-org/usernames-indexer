@@ -787,9 +787,9 @@ impl Prices {
     /// now on the chains the source lists. A quote keeps the source's
     /// symbol only for a `listed` coin or a chain's own coin. A coin the
     /// source prices with confidence takes the new quote, and one it answers
-    /// otherwise is not valued until it is again; a request that fails keeps the quotes of
-    /// its coins. A quote older than a day, or dated more than
-    /// [`MAX_AHEAD`] past now, values nothing. Each listed chain
+    /// otherwise is not valued until it is again; a request that fails
+    /// keeps the quotes of its coins. A quote older than a day, or dated
+    /// more than [`MAX_AHEAD`] past now, values nothing. Each listed chain
     /// keeps its priced `listed` coins and the [`KEPT_PER_CHAIN`] other
     /// priced coins that moved the most USD; the rest, and every coin of a
     /// chain the list no longer names, are forgotten and not valued.
