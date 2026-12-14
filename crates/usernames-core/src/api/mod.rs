@@ -69,7 +69,11 @@ pub use self::{
     prices::{
         PriceSource,
         PriceSourceError,
+        PriceTwin,
+        PriceTwinError,
+        PriceTwins,
         Prices,
+        TwinnedTwice,
         KEPT_PER_CHAIN,
     },
     stats::{

@@ -7,9 +7,16 @@ use clap::Parser;
 
 use sqlx::postgres::PgPoolOptions;
 use usernames_api::*;
-use usernames_core::db::{
-    ListedAddress,
-    DEFAULT_API_CONNECTIONS,
+use usernames_core::{
+    api::{
+        PriceTwin,
+        PriceTwins,
+    },
+    chain::NATIVE_COIN,
+    db::{
+        ListedAddress,
+        DEFAULT_API_CONNECTIONS,
+    },
 };
 use usernames_fixtures::database_url;
 
@@ -147,25 +154,37 @@ fn no_connections_is_refused() {
     );
 }
 
-/// A `STATS_LISTED_TOKENS` file, removed when dropped.
-struct ListedFile(tempfile::NamedTempFile);
+/// A file a setting names, removed when dropped.
+struct SettingFile {
+    file: tempfile::NamedTempFile,
+    flag: &'static str,
+}
 
-impl ListedFile {
-    /// A file holding `text`.
-    fn holding(text: &str) -> Self {
-        let mut file = tempfile::NamedTempFile::new().expect("a temporary file");
-        file.write_all(text.as_bytes()).expect("written");
-        Self(file)
+impl SettingFile {
+    /// A `STATS_LISTED_TOKENS` file holding `text`.
+    fn listed(text: &str) -> Self {
+        Self::holding("--stats-listed-tokens", text)
     }
 
-    /// A configuration naming this file as its `STATS_LISTED_TOKENS`.
+    /// A `STATS_PRICE_TWINS` file holding `text`.
+    fn twins(text: &str) -> Self {
+        Self::holding("--stats-price-twins", text)
+    }
+
+    fn holding(flag: &'static str, text: &str) -> Self {
+        let mut file = tempfile::NamedTempFile::new().expect("a temporary file");
+        file.write_all(text.as_bytes()).expect("written");
+        Self { file, flag }
+    }
+
+    /// A configuration naming this file as its setting.
     fn config(&self) -> Config {
         Config::try_parse_from([
             "usernames-api",
             "--database-url",
             "postgres://u:p@127.0.0.1:5432/db",
-            "--stats-listed-tokens",
-            self.0.path().to_str().expect("a UTF-8 path"),
+            self.flag,
+            self.file.path().to_str().expect("a UTF-8 path"),
         ])
         .expect("parse")
     }
@@ -175,7 +194,7 @@ impl ListedFile {
 /// skipped; unset, there are none.
 #[test]
 fn listed_tokens_are_read_from_their_file() {
-    let file = ListedFile::holding(
+    let file = SettingFile::listed(
         "# from the site's token list\n\
          1:0xdAC17F958D2ee523a2206206994597C13D831ec7\n\
          \n\
@@ -208,7 +227,7 @@ fn listed_tokens_are_read_from_their_file() {
 #[test]
 fn a_listed_tokens_file_that_does_not_parse_is_refused() {
     let file =
-        ListedFile::holding("1:0xdAC17F958D2ee523a2206206994597C13D831ec7\n1:USDT\n");
+        SettingFile::listed("1:0xdAC17F958D2ee523a2206206994597C13D831ec7\n1:USDT\n");
     let refused = file
         .config()
         .listed_tokens()
@@ -217,11 +236,90 @@ fn a_listed_tokens_file_that_does_not_parse_is_refused() {
     assert!(refused.contains("line 2"), "{refused}");
 
     let config = file.config();
-    let path = file.0.path().to_path_buf();
+    let path = file.file.path().to_path_buf();
     drop(file);
     assert!(!path.exists());
     let refused = config.listed_tokens().expect_err("no file").to_string();
     assert!(refused.contains("STATS_LISTED_TOKENS"), "{refused}");
+}
+
+/// The price twins are the file's lines, comments and blank lines skipped;
+/// unset, there are none.
+#[test]
+fn price_twins_are_read_from_their_file() {
+    let file = SettingFile::twins(
+        "# Sepolia's coin as Ethereum's\n\
+         11155111:0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE 1:0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE\n\
+         \n\
+         11155111:0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238\t1:0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48\n",
+    );
+    let coin = |chain_id, address| ListedAddress { chain_id, address };
+    assert_eq!(
+        file.config().price_twins().expect("read"),
+        PriceTwins::of([
+            PriceTwin {
+                coin: coin(11155111, NATIVE_COIN),
+                twin: coin(1, NATIVE_COIN),
+            },
+            PriceTwin {
+                coin: coin(
+                    11155111,
+                    address!("1c7D4B196Cb0C7B01d743Fbc6116a902379C7238")
+                ),
+                twin: coin(1, address!("A0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48")),
+            },
+        ])
+        .expect("twins")
+    );
+    let unset = Config::try_parse_from([
+        "usernames-api",
+        "--database-url",
+        "postgres://u:p@127.0.0.1:5432/db",
+    ])
+    .expect("parse");
+    assert_eq!(unset.price_twins().expect("none"), PriceTwins::default());
+}
+
+/// A line that is not two coins refuses the start, naming its line; so do a
+/// coin given two twins and a file that cannot be read.
+#[test]
+fn a_price_twins_file_that_does_not_parse_is_refused() {
+    let twin = "11155111:0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE 1:0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE";
+    for (text, line) in [
+        (
+            format!("{twin}\n11155111:0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE\n"),
+            "line 2",
+        ),
+        (
+            format!("{twin} 1:0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE\n"),
+            "line 1",
+        ),
+        (format!("{twin}\n\n11155111:ETH 1:ETH\n"), "line 3"),
+    ] {
+        let refused = SettingFile::twins(&text)
+            .config()
+            .price_twins()
+            .expect_err("a bad line")
+            .to_string();
+        assert!(refused.contains("STATS_PRICE_TWINS"), "{refused}");
+        assert!(refused.contains(line), "{line}: {refused}");
+    }
+
+    let twice = SettingFile::twins(&format!(
+        "{twin}\n11155111:0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE 10:0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE\n"
+    ));
+    let refused = twice
+        .config()
+        .price_twins()
+        .expect_err("twinned twice")
+        .to_string();
+    assert!(refused.contains("twice"), "{refused}");
+
+    let file = SettingFile::twins(twin);
+    let config = file.config();
+    drop(file);
+    let refused = config.price_twins().expect_err("no file").to_string();
+    assert!(refused.contains("STATS_PRICE_TWINS"), "{refused}");
 }
 
 /// The time limits start only in order: a statement shorter than a stats
