@@ -1010,8 +1010,8 @@ pub struct Totals<T> {
 }
 
 /// `GET /v1/balances/{address}`: what the address holds on each chain the
-/// API indexes, in the chain's coin and the tokens `/v1/stats` prices, as
-/// the balance data provider reads it.
+/// API indexes, in the chain's coin, the listed tokens and the tokens
+/// `/v1/stats` prices, as the balance data provider reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AddressBalances {
@@ -1021,7 +1021,8 @@ pub struct AddressBalances {
     /// [`AddressTotals`]; absent when none is priced.
     pub priced_at: Option<i64>,
     /// False when the provider had more pages than were read: a token that
-    /// is absent then is unread, not zero.
+    /// is absent then is unread, not zero. When true, an absent coin or
+    /// listed token is zero, priced or not.
     pub complete: bool,
     /// Every chain the API indexes, by chain id.
     pub chains: Vec<ChainBalances>,
