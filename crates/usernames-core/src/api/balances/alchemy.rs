@@ -298,6 +298,21 @@ impl From<reqwest::Error> for AlchemyError {
     }
 }
 
+impl AlchemyError {
+    /// Every name `name` gives.
+    pub(crate) const NAMES: [&'static str; 4] = ["http", "too_large", "shape", "url"];
+
+    /// The failure's name, as `balances_failures_total` labels it.
+    pub(crate) fn name(&self) -> &'static str {
+        match self {
+            Self::Http(_) => "http",
+            Self::TooLarge => "too_large",
+            Self::Shape(_) => "shape",
+            Self::Url(_) => "url",
+        }
+    }
+}
+
 /// Why a client was not built.
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {

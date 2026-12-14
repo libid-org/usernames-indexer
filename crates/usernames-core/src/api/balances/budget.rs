@@ -103,6 +103,9 @@ pub enum Spent {
 }
 
 impl Spent {
+    /// Every bucket.
+    pub const ALL: [Self; 2] = [Self::Client, Self::Shared];
+
     /// The bucket's name, as a metric labels it.
     pub fn name(self) -> &'static str {
         match self {
