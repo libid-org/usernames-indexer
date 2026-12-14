@@ -107,10 +107,18 @@ const MAX_SYMBOL: usize = 32;
 
 /// The general categories a symbol may not hold beside the default
 /// ignorable code points: format characters (Cf), which reorder, join or
-/// tag text without width, and the line and paragraph separators (Zl, Zp).
+/// tag text without width; the space, line and paragraph separators (Zs,
+/// Zl, Zp), the plain space aside; and private-use and unassigned code
+/// points (Co, Cn), which render as each font chooses.
 const HIDDEN: GeneralCategoryGroup = GeneralCategoryGroup::Format
+    .union(GeneralCategoryGroup::SpaceSeparator)
     .union(GeneralCategoryGroup::LineSeparator)
-    .union(GeneralCategoryGroup::ParagraphSeparator);
+    .union(GeneralCategoryGroup::ParagraphSeparator)
+    .union(GeneralCategoryGroup::PrivateUse)
+    .union(GeneralCategoryGroup::Unassigned);
+
+/// The blank Braille pattern: a symbol (So) that renders as an empty cell.
+const BLANK: char = '\u{2800}';
 
 /// Where `/v1/stats` reads USD prices and the chains they are for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -229,7 +237,17 @@ impl PriceSource {
                 Ok(answer
                     .coins
                     .into_iter()
-                    .map(|(id, priced)| (id, priced.quote(now)))
+                    .map(|(id, priced)| {
+                        if priced.ahead_of(now) {
+                            tracing::warn!(
+                                coin = %id,
+                                timestamp = priced.timestamp,
+                                now,
+                                "price dated past the clock: not used"
+                            );
+                        }
+                        (id, priced.quote(now))
+                    })
                     .collect())
             }
         }
@@ -494,8 +512,9 @@ struct Answer {
 
 impl Priced {
     /// The symbol as served: at most [`MAX_SYMBOL`] characters, none of
-    /// them a control character, a default ignorable code point or one in
-    /// [`HIDDEN`], which a symbol could use to pass for another.
+    /// them a control character, a default ignorable code point, [`BLANK`]
+    /// or one in [`HIDDEN`] other than the plain space, which a symbol
+    /// could use to pass for another.
     pub fn symbol(&self) -> Option<String> {
         let ignorable = CodePointSetData::new::<DefaultIgnorableCodePoint>();
         let category = CodePointMapData::<GeneralCategory>::new();
@@ -506,10 +525,17 @@ impl Priced {
                     && !symbol.chars().any(|c| {
                         c.is_control()
                             || ignorable.contains(c)
-                            || HIDDEN.contains(category.get(c))
+                            || c == BLANK
+                            || c != ' ' && HIDDEN.contains(category.get(c))
                     })
             })
             .map(str::to_string)
+    }
+
+    /// Whether this answer is dated more than [`MAX_AHEAD`] past unix
+    /// second `now`.
+    fn ahead_of(&self, now: i64) -> bool {
+        self.timestamp > now.saturating_add(MAX_AHEAD.as_secs() as i64)
     }
 
     /// The quote this answer gives at unix second `now`, when it is
@@ -517,9 +543,7 @@ impl Priced {
     /// field holds.
     fn quote(&self, now: i64) -> Option<Quote> {
         let decimals = self.decimals.filter(|d| *d <= u64::from(MAX_DECIMALS))?;
-        if self.confidence? < CONFIDENCE
-            || self.timestamp > now.saturating_add(MAX_AHEAD.as_secs() as i64)
-        {
+        if self.confidence? < CONFIDENCE || self.ahead_of(now) {
             return None;
         }
         Some(Quote {
