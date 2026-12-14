@@ -1,6 +1,11 @@
 //! What a failed startup reports.
 
 use axum::{
+    extract::State,
+    response::{
+        IntoResponse,
+        Response,
+    },
     routing::post,
     Json,
     Router,
@@ -28,25 +33,70 @@ struct Answer<T> {
     result: T,
 }
 
-/// An endpoint on chain 1 that names no block by any tag, as a node of a
-/// chain without `safe` or `finalized` blocks answers: every call but
-/// `eth_chainId` gets a null result. Its URL.
-async fn untagged_endpoint() -> String {
-    async fn answer(Json(call): Json<Call>) -> Json<Answer<Option<&'static str>>> {
-        let result = (call.method == "eth_chainId").then_some("0x1");
-        Json(Answer {
-            jsonrpc: "2.0",
-            id: call.id,
-            result,
-        })
+/// A JSON-RPC error answer.
+#[derive(Serialize)]
+struct Refusal {
+    jsonrpc: &'static str,
+    id: u64,
+    error: RpcError,
+}
+
+/// The error a JSON-RPC refusal carries.
+#[derive(Serialize)]
+struct RpcError {
+    code: i64,
+    message: &'static str,
+}
+
+/// How a stub endpoint on chain 1 answers every call but `eth_chainId`, as
+/// a node that names no block by a tag answers.
+#[derive(Clone, Copy, Debug)]
+enum Untagged {
+    /// A null result.
+    Null,
+    /// An error, as Polygon PoS nodes answer `safe`.
+    Refused,
+}
+
+impl Untagged {
+    /// Serve on a free local port; the endpoint's URL.
+    async fn serve(self) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a local port");
+        let addr = listener.local_addr().expect("the bound address");
+        let app = Router::new()
+            .route("/", post(Self::answer))
+            .with_state(self);
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        format!("http://{addr}")
     }
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("a local port");
-    let addr = listener.local_addr().expect("the bound address");
-    let app = Router::new().route("/", post(answer));
-    tokio::spawn(async move { axum::serve(listener, app).await });
-    format!("http://{addr}")
+
+    /// The answer to one call.
+    async fn answer(State(untagged): State<Self>, Json(call): Json<Call>) -> Response {
+        let id = call.id;
+        let result = |result: Option<&'static str>| {
+            Json(Answer {
+                jsonrpc: "2.0",
+                id,
+                result,
+            })
+            .into_response()
+        };
+        match (call.method.as_str(), untagged) {
+            ("eth_chainId", _) => result(Some("0x1")),
+            (_, Self::Null) => result(None),
+            (_, Self::Refused) => Json(Refusal {
+                jsonrpc: "2.0",
+                id,
+                error: RpcError {
+                    code: -32000,
+                    message: "safe block not found",
+                },
+            })
+            .into_response(),
+        }
+    }
 }
 
 /// The indexer started on `rpc` with `finality`, refused: what it reports.
@@ -71,19 +121,25 @@ async fn refusal(rpc: &str, finality: &str) -> String {
     format!("{refused:#}")
 }
 
-/// A tag rule on a chain whose node names no such block refuses the start,
-/// by its setting, before any poll; the count rule asks no tag and gets on
-/// to the registry check.
+/// A tag rule on a chain whose node names no such block, by a null answer
+/// or by an error, refuses the start by its setting before any poll; the
+/// count rule asks no tag and gets on to the registry check.
 #[tokio::test]
 async fn a_tag_the_endpoint_does_not_name_refuses_the_start() {
-    let rpc = untagged_endpoint().await;
-    for finality in ["safe", "finalized"] {
-        let shown = refusal(&rpc, finality).await;
-        assert!(shown.starts_with("FINALITY: "), "{shown}");
-        assert!(shown.contains(&format!("no {finality} block")), "{shown}");
+    for untagged in [Untagged::Null, Untagged::Refused] {
+        let rpc = untagged.serve().await;
+        for finality in ["safe", "finalized"] {
+            let shown = refusal(&rpc, finality).await;
+            assert!(shown.starts_with("FINALITY: "), "{untagged:?}: {shown}");
+            let names = match untagged {
+                Untagged::Null => format!("no {finality} block"),
+                Untagged::Refused => format!("eth_getBlockByNumber({finality})"),
+            };
+            assert!(shown.contains(&names), "{untagged:?}: {shown}");
+        }
+        let shown = refusal(&rpc, "count").await;
+        assert!(shown.starts_with("IDENTITY_REGISTRY_ADDRESS"), "{shown}");
     }
-    let shown = refusal(&rpc, "count").await;
-    assert!(shown.starts_with("IDENTITY_REGISTRY_ADDRESS"), "{shown}");
 }
 
 /// A finality the setting does not list is refused as it is parsed.
