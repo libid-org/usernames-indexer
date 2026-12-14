@@ -163,7 +163,26 @@ enum Slot {
 }
 
 /// An answer being read, which every request for its address awaits.
-type Reading = Shared<BoxFuture<'static, Arc<AddressBalances>>>;
+type Reading = Shared<BoxFuture<'static, Answered>>;
+
+/// An answer, and whether it may be served again: every chain read or not
+/// covered, and its pages read to the last or to the page limit.
+#[derive(Clone)]
+struct Answered {
+    balances: Arc<AddressBalances>,
+    settled: bool,
+}
+
+impl Answered {
+    /// `balances`, settled when every chain was read and `whole`.
+    fn of(balances: AddressBalances, whole: bool) -> Self {
+        let settled = whole && balances.every_chain_read();
+        Self {
+            balances: Arc::new(balances),
+            settled,
+        }
+    }
+}
 
 /// One answer to read: the address, the chains the store holds, the
 /// networks covering them, and the quotes that value it.
@@ -315,8 +334,9 @@ impl Balances {
             }
             _ => {}
         }
-        let unread =
-            |status| Arc::new(AddressBalances::unread(&ask, &self.networks, status));
+        let unread = |status| {
+            Answered::of(AddressBalances::unread(&ask, &self.networks, status), true)
+        };
         let charged = match (&self.alchemy, ask.covered.is_empty()) {
             (_, true) => Err(BalanceStatus::NotCovered),
             (None, false) => Err(BalanceStatus::Unavailable),
@@ -362,7 +382,7 @@ impl Balances {
 
     /// Reads `ask` on its covered networks, page by page while the budget
     /// and the time allow.
-    async fn fetch(&self, alchemy: &Alchemy, ask: &Ask) -> Arc<AddressBalances> {
+    async fn fetch(&self, alchemy: &Alchemy, ask: &Ask) -> Answered {
         let deadline = Instant::now() + self.limits.timeout;
         let named: HashSet<ListedAddress> = ask.quotes.named().into_iter().collect();
         let mut read = Read::default();
@@ -384,7 +404,10 @@ impl Balances {
                 .await
             {
                 Ok(answered) => match read.add(answered, &self.networks, &named) {
-                    Some(next) => page_key = Some(next),
+                    Some(next) => {
+                        read.capped = page + 1 == self.limits.max_pages;
+                        page_key = Some(next);
+                    }
                     None => {
                         read.complete = true;
                         break;
@@ -403,20 +426,21 @@ impl Balances {
                 }
             }
         }
-        Arc::new(AddressBalances::of(ask, &self.networks, read))
+        let whole = read.complete || read.capped;
+        Answered::of(AddressBalances::of(ask, &self.networks, read), whole)
     }
 
-    /// Holds `answer` for `address` when every chain of it was read, and
-    /// forgets it otherwise; answers past their time go.
-    fn settle(&self, address: Address, answer: &Arc<AddressBalances>) {
+    /// Holds `answer` for `address` when settled, and forgets it otherwise;
+    /// answers past their time go.
+    fn settle(&self, address: Address, answer: &Answered) {
         let now = Instant::now();
         let mut held = self.held_answers();
         held.retain(|_, slot| !matches!(slot, Slot::Held { until, .. } if *until <= now));
-        match answer.settled() {
+        match answer.settled {
             true => held.insert(
                 address,
                 Slot::Held {
-                    answer: Arc::clone(answer),
+                    answer: Arc::clone(&answer.balances),
                     until: now + self.limits.cache_ttl,
                 },
             ),
@@ -426,9 +450,12 @@ impl Balances {
     }
 
     /// `answer` as served now: kept for the cache's lifetime when settled.
-    fn served(&self, answer: Arc<AddressBalances>) -> Served {
-        let fresh_for = answer.settled().then_some(self.limits.cache_ttl);
-        Served { answer, fresh_for }
+    fn served(&self, answer: Answered) -> Served {
+        let fresh_for = answer.settled.then_some(self.limits.cache_ttl);
+        Served {
+            answer: answer.balances,
+            fresh_for,
+        }
     }
 
     fn held_answers(&self) -> MutexGuard<'_, HashMap<Address, Slot>> {
@@ -445,12 +472,14 @@ impl Balances {
 }
 
 /// What an answer's pages read: the kept balances by chain, the chains that
-/// failed, and whether the last page was read.
+/// failed, whether the last page was read, and whether the page limit
+/// stopped the reading.
 #[derive(Debug, Default)]
 struct Read {
     tokens: BTreeMap<i64, BTreeMap<Address, U256>>,
     failed: BTreeSet<i64>,
     complete: bool,
+    capped: bool,
 }
 
 impl Read {
@@ -544,9 +573,8 @@ impl AddressBalances {
         }
     }
 
-    /// Whether every chain was read or is not covered, so the answer may be
-    /// served again.
-    fn settled(&self) -> bool {
+    /// Whether every chain was read or is not covered.
+    fn every_chain_read(&self) -> bool {
         self.chains.iter().all(|chain| {
             matches!(chain.status, BalanceStatus::Ok | BalanceStatus::NotCovered)
         })

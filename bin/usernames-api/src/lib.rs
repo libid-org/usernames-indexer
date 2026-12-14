@@ -154,8 +154,9 @@ pub struct Config {
     pub listen_addr: SocketAddr,
 
     /// Address `GET /metrics` listens on, apart from the read API so no
-    /// route to the API reaches it.
-    #[arg(long, env = "METRICS_ADDR", default_value = "0.0.0.0:9090")]
+    /// route to the API reaches it. A cluster sets `0.0.0.0:9090` for its
+    /// scraper.
+    #[arg(long, env = "METRICS_ADDR", default_value = "127.0.0.1:9090")]
     pub metrics_addr: SocketAddr,
 
     /// The Alchemy Data API key `/v1/balances` reads with: the key alone,
@@ -211,8 +212,8 @@ pub struct Config {
     )]
     pub balances_max_pages: u32,
 
-    /// How long a `/v1/balances` answer whose every chain was read is served
-    /// again: `60s`.
+    /// How long a `/v1/balances` answer whose every chain was read, to its
+    /// last page or to `BALANCES_MAX_PAGES`, is served again: `60s`.
     #[arg(long, env = "BALANCES_CACHE_TTL", default_value_t = balances::CACHE_TTL.into())]
     pub balances_cache_ttl: humantime::Duration,
 
