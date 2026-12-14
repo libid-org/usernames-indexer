@@ -138,8 +138,9 @@ async fn a_removed_bind_unbinds_the_handle() {
     assert!(history.entries.is_empty(), "{history:?}");
 }
 
-/// A claim the reorg removed puts the deposit back in escrow; a deposit the
-/// reorg removed leaves nothing held and no history.
+/// A claim the reorg removed puts the deposit back in escrow, and a history
+/// cursor at the claim still pages on; a deposit the reorg removed leaves
+/// nothing held and no history.
 #[tokio::test]
 async fn a_removed_claim_and_deposit_restore_the_books() {
     let mut reorged = Reorged::start(ESCROW_CHAIN).await;
@@ -166,9 +167,30 @@ async fn a_removed_claim_and_deposit_restore_the_books() {
         .await
         .answer();
     assert!(held.amounts.is_empty(), "{held:?}");
+    // A reader one page into the payer's history holds a cursor at the claim.
+    let first: AddressHistory = reorged
+        .get(&format!("/v1/history/address/{payer}?limit=1"))
+        .await
+        .answer();
+    assert!(
+        matches!(first.entries.events()[..], [HistoryEvent::Claimed { .. }]),
+        "{first:?}"
+    );
+    let cursor = first.next.expect("a page after the claim");
 
     reorged.replace_from(claimed).await;
     reorged.index().await;
+    // The cursor's row is gone; the page after it still answers.
+    let next: AddressHistory = reorged
+        .get(&format!(
+            "/v1/history/address/{payer}?limit=1&before={cursor}"
+        ))
+        .await
+        .answer();
+    assert!(
+        matches!(next.entries.events()[..], [HistoryEvent::Deposited { .. }]),
+        "{next:?}"
+    );
     let held: HandleAmounts = reorged
         .get("/v1/escrow/handle/x/reorg_escrow")
         .await
