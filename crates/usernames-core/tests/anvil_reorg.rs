@@ -59,6 +59,7 @@ const SPLIT_CHAIN: u64 = 43183;
 const HIDDEN_CHAIN: u64 = 43184;
 const SHORT_CHAIN: u64 = 43185;
 const GAP_CHAIN: u64 = 43186;
+const RESTART_CHAIN: u64 = 43188;
 
 /// Anvil's `finalized` tag trails its head by 64 blocks, so under it every
 /// block of a short test can still be replaced.
@@ -437,6 +438,55 @@ async fn a_reorg_before_a_window_reads_its_hash_is_rolled_back() {
 
     let (status, _) = reorged
         .get::<HandleResolution>("/v1/resolve/handle/x/reorg_gap")
+        .await
+        .refusal();
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// A reorg while the loop was down, followed by a catch-up whose first
+/// windows sit well below the final block and keep no hash, is compared
+/// before any of them commits on top of the replaced blocks.
+#[tokio::test]
+async fn a_reorg_while_down_is_compared_before_the_catch_up_commits() {
+    let mut reorged = Reorged::start(RESTART_CHAIN).await;
+    let alice = reorged.chain.node.accounts()[1];
+    let bound = reorged
+        .chain
+        .libid
+        .bind(
+            alice,
+            proof(Handle(KnownPlatform::X, "reorg_restart"), "911"),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    reorged.index().await;
+    let indexed = reorged.cursor().await;
+    // Down: the bind's block replaced, then the final block, 64 behind the
+    // head, moves past the cursor by more than a window.
+    reorged.replace_from(bound).await;
+    let provider = &reorged.chain.node.provider;
+    provider.anvil_mine(Some(80), None).await.expect("mine");
+    // The comparison reads the newest kept block, the cursor's.
+    let relay = Relay::start(reorged.chain.node.rpc()).await;
+    relay.hold_block(indexed);
+    let mut following = reorged
+        .chain
+        .follow_over(&reorged.pool, REVERSIBLE, relay.url())
+        .await;
+
+    relay.holding().await;
+    assert_eq!(
+        reorged.cursor().await,
+        indexed,
+        "nothing committed before the comparison"
+    );
+    relay.release();
+    let head = provider.get_block_number().await.expect("head");
+    following.watch.cursor_at(head - 1).await;
+    following.stop().await;
+    let (status, _) = reorged
+        .get::<HandleResolution>("/v1/resolve/handle/x/reorg_restart")
         .await
         .refusal();
     assert_eq!(status, StatusCode::NOT_FOUND);

@@ -118,6 +118,14 @@ impl IndexerConfig {
         from.saturating_add(self.max_block_range.max(1) - 1)
             .min(through)
     }
+
+    /// Whether the window `from..=to` keeps its last block's hash for the
+    /// next cycles' comparison: every window that ends at the target, and
+    /// those near or past the final block, where the walk to a fork stops.
+    fn keeps_hash(&self, from: u64, to: u64, target: u64, final_block: u64) -> bool {
+        let span = to - from + 1;
+        to == target || to.saturating_add(span) >= final_block
+    }
 }
 
 /// How a window of the catch-up ended.
@@ -360,8 +368,18 @@ impl<'a> Session<'a> {
         let final_block = config.final_block(head.number, tagged);
         indexer.writer.set_chain_final(final_block).await;
         let target = config.target(head.number);
-        // A cycle with a window compares after the first hash it reads.
-        if from > target {
+        // Compared before the first window commits anything on top of the
+        // newest kept block; a first window that keeps a hash compares right
+        // after reading it instead, which a reorg between the two reads
+        // cannot slip past.
+        let first_keeps = from <= target
+            && config.keeps_hash(
+                from,
+                config.window_end(from, target),
+                target,
+                final_block,
+            );
+        if !first_keeps {
             if let Some(fork) = self.fork(&head).await? {
                 from = fork + 1;
             }
@@ -383,12 +401,9 @@ impl<'a> Session<'a> {
             if vouched {
                 indexer.writer.touch_chain_target(config.stale_after).await;
             }
-            // The hashes the next cycles compare: every window that ends
-            // at the target, and those near or past the final block, where
-            // the walk to a fork stops.
-            let span = to - from + 1;
-            let hash =
-                (to == target || to.saturating_add(span) >= final_block).then_some(&head);
+            let hash = config
+                .keeps_hash(from, to, target, final_block)
+                .then_some(&head);
             match self.commit_fetched(from, to, target, hash).await? {
                 Fetched::Committed(events) => {
                     total += events;
