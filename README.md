@@ -87,7 +87,10 @@ Every `POLL_INTERVAL` the indexer reads the head block with
 `CONFIRMATIONS` deep, in `eth_getLogs` windows of up to `MAX_BLOCK_RANGE`
 blocks. That block is the target; a poll whose target has not passed the
 cursor asks for no logs. It also records the chain's final block under
-`FINALITY`. Each poll costs one head read, two under a tag, plus one
+`FINALITY`. Each poll costs one head read, two under a tag, one block read
+to compare the last kept hash with the chain (none when that block is the
+head or its parent), one block read per committed window whose hash is kept,
+plus one
 `eth_getLogs` call per
 `MAX_BLOCK_RANGE` newly confirmed blocks and per `MAX_LOG_ADDRESSES` watched
 contracts, so a longer interval batches more
@@ -663,8 +666,15 @@ compose Postgres — set `RPC_URL` and `IDENTITY_REGISTRY_ADDRESS` in
   `libid-identity` carries. A platform this build does not know is reachable
   by node only.
 - **Reorgs**: the loop commits nothing above `CONFIRMATIONS` blocks behind
-  the head; there is no rollback. On a chain with deeper reorgs, raise the
-  setting.
+  the head. It keeps the hash of each committed window's last block, down to
+  the newest at or below the final block, and each poll compares the newest
+  with the chain. On a difference it walks back to the newest kept block the
+  chain still holds and, in one transaction, deletes the journal above it,
+  rebuilds every projection and the stats rollups from the journal that
+  remains, and withdraws the protocol values until the next read. A reorg
+  that also replaced the kept block at or below the final block stops the
+  chain with a window error naming the blocks replaced; it needs a replay.
+  A rollback replays the whole journal, about as long as indexing it took.
 - **Unknown platforms** index fine (events are self-describing), but their
   disclosed text cannot be checked, so it is not stored, and they cannot be
   asked by text, until `KnownPlatform` (`crates/usernames-core/src/nodes.rs`)
