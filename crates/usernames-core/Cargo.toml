@@ -1,6 +1,6 @@
 [package]
 name = "usernames-core"
-version = "0.17.1"
+version = "0.18.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -22,8 +22,10 @@ bs58.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
 hmac.workspace = true
+icu_properties.workspace = true
 libid-contracts.workspace = true
 libid-identity.workspace = true
+prometheus-client.workspace = true
 reqwest = { workspace = true, features = ["rustls"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
@@ -45,4 +47,3 @@ usernames-fixtures.workspace = true
 libid-profiles.workspace = true
 http-body-util.workspace = true
 tower = { workspace = true, features = ["util"] }
-tracing-subscriber.workspace = true

@@ -38,12 +38,14 @@
 //!   holder or a payer makes to them.
 //! - [`protocol`]: the real verifiers behind them, and the calls their
 //!   owner makes to change a price or a trust root.
+//! - [`Log`]: the `tracing` lines a suite's code writes, read back.
 
 #![deny(missing_docs)]
 #![deny(dead_code)]
 
 mod indexed;
 pub mod libid;
+mod log;
 pub mod protocol;
 pub mod relay;
 mod stats;
@@ -160,6 +162,7 @@ pub use indexed::{
     Following,
     IndexedChain,
 };
+pub use log::Log;
 pub use stats::{
     ChainEntry,
     StatsRoute,

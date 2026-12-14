@@ -8,14 +8,6 @@
 //! installs its subscriber can keep the interest it computed without it.
 //! Runs against the Postgres at `DATABASE_URL`.
 
-use std::{
-    io,
-    sync::{
-        Arc,
-        Mutex,
-    },
-};
-
 use alloy::primitives::Address;
 use axum::{
     body::Body,
@@ -56,6 +48,7 @@ use usernames_core::{
 use usernames_fixtures::{
     Events,
     IdNode,
+    Log,
     Suite,
 };
 
@@ -77,27 +70,6 @@ const SUB: &str = "7700000012";
 const EMAIL: &str = "campaign.logged@example.com";
 const TELEGRAM_ID: &str = "7700000013";
 const TELEGRAM_HANDLE: &str = "campaign_logged_tg";
-
-/// Every line a subscriber writes, kept to read back.
-#[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<u8>>>);
-
-impl Log {
-    fn text(&self) -> String {
-        String::from_utf8(self.0.lock().expect("the log").clone()).expect("UTF-8 lines")
-    }
-}
-
-impl io::Write for Log {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().expect("the log").extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
 
 /// A request body as a caller sends it.
 #[derive(Serialize)]
@@ -153,13 +125,7 @@ async fn the_campaign_log_holds_no_identifier_node_wallet_or_secret() {
     suite.apply_tx(10, tx).await;
 
     let log = Log::default();
-    let writer = log.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(move || writer.clone())
-        .finish();
-    let logging = tracing::subscriber::set_default(subscriber);
+    let logging = tracing::subscriber::set_default(log.subscriber(tracing::Level::TRACE));
 
     let partner_key = format!("{PARTNER}:{KEY_SHA256}");
     let config = Config::try_parse_from([
