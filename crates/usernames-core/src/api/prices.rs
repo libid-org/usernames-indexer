@@ -8,6 +8,7 @@ use std::{
         BTreeMap,
         BTreeSet,
         HashMap,
+        HashSet,
     },
     fmt,
     future::Future,
@@ -440,7 +441,8 @@ fn ten_to(power: u32) -> Option<U512> {
 /// price, with the unix second it was priced at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Quote {
-    /// What the coin is called, when the source names it.
+    /// What the coin is called, as the source names it: kept for a listed
+    /// coin or a chain's own coin only, none for any other.
     pub symbol: Option<String>,
     /// Its decimals.
     pub decimals: u8,
@@ -451,6 +453,15 @@ pub struct Quote {
 }
 
 impl Quote {
+    /// This quote with its symbol only when `kept`: for a listed token or a
+    /// chain's own coin, whose symbol names that one coin.
+    fn keeping_symbol(self, kept: bool) -> Self {
+        Self {
+            symbol: self.symbol.filter(|_| kept),
+            ..self
+        }
+    }
+
     /// `amount` token units after the decimals, as a decimal string:
     /// `1500000` at 6 decimals is `1.5`.
     pub(crate) fn value(&self, amount: U512) -> String {
@@ -774,11 +785,12 @@ impl Prices {
     }
 
     /// Prices for `candidates` and the deployment's `listed` coins, asked
-    /// now on the chains the source lists. A coin the source prices with
-    /// confidence takes the new quote, and one it answers otherwise is not
-    /// valued until it is again; a request that fails keeps the quotes of
-    /// its coins. A quote older than a day, or dated more than
-    /// [`MAX_AHEAD`] past now, values nothing. Each listed chain
+    /// now on the chains the source lists. A quote keeps the source's
+    /// symbol only for a `listed` coin or a chain's own coin. A coin the
+    /// source prices with confidence takes the new quote, and one it answers
+    /// otherwise is not valued until it is again; a request that fails
+    /// keeps the quotes of its coins. A quote older than a day, or dated
+    /// more than [`MAX_AHEAD`] past now, values nothing. Each listed chain
     /// keeps its priced `listed` coins and the [`KEPT_PER_CHAIN`] other
     /// priced coins that moved the most USD; the rest, and every coin of a
     /// chain the list no longer names, are forgotten and not valued.
@@ -816,10 +828,12 @@ impl Prices {
                 }
             }
         }
+        let listed_coins: HashSet<&ListedAddress> = listed.iter().collect();
         let mut book = self.book();
         for (id, quote) in fresh {
             if let Some(coin) = ids.get(&id) {
-                book.learn(*coin, quote);
+                let kept = coin.address == NATIVE_COIN || listed_coins.contains(coin);
+                book.learn(*coin, quote.map(|quote| quote.keeping_symbol(kept)));
             }
         }
         let listed: Vec<ListedAddress> = listed

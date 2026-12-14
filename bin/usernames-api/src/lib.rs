@@ -300,7 +300,9 @@ pub struct Config {
     /// starting with `#` are skipped. Each is asked a price for whether the
     /// escrow moved it or not, and kept beside the most moved, so
     /// `/v1/prices` serves every one the source prices with confidence.
-    /// Unset, only the tokens the escrow moved are asked.
+    /// These tokens and each chain's own coin are the only ones served with
+    /// the source's symbol. Unset, only the tokens the escrow moved are
+    /// asked.
     #[arg(long, env = "STATS_LISTED_TOKENS")]
     pub stats_listed_tokens: Option<PathBuf>,
 

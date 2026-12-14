@@ -147,6 +147,7 @@ impl AppState {
     /// The same state, with `tokens` asked a price for whether the escrow
     /// moved them or not, each kept beside the [`KEPT_PER_CHAIN`] most moved,
     /// so `/v1/prices` serves each one the source prices with confidence.
+    /// These and each chain's own coin alone carry the source's symbol.
     pub fn listed_tokens(self, tokens: Vec<ListedAddress>) -> Self {
         Self {
             listed_tokens: tokens.into(),
