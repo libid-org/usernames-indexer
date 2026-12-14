@@ -884,7 +884,8 @@ async fn only_0x_and_40_hex_digits_is_an_address() {
 }
 
 /// A network the page could not read is `failed`, and the answer is served
-/// uncached: the next request calls again.
+/// uncached: the next request calls again. `complete` still says every page
+/// was read.
 #[tokio::test]
 async fn a_failed_network_is_failed_and_not_cached() {
     let chains = Chains::open().await;
@@ -897,7 +898,11 @@ async fn a_failed_network_is_failed_and_not_cached() {
     let chain = reply.chain();
     assert_eq!(chain.status, BalanceStatus::Failed);
     assert!(chain.tokens.is_empty());
-    api.of_wallet(wallet(0xA4)).await;
+    let again = api.of_wallet(wallet(0xA4)).await.answer();
+    assert!(
+        again.complete,
+        "every page was read, so the answer is complete"
+    );
     assert_eq!(upstream.calls().len(), 2);
     chains.close().await;
 }
