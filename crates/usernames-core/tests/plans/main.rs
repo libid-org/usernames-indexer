@@ -295,12 +295,12 @@ impl StorePlans for PgConnection {
             (
                 "handle node, any chain",
                 Some(&["handles_node_chain_idx"][..]),
-                Scope(None).handle_lookup("EXPLAIN ", node),
+                Scope(None).handle_lookup("EXPLAIN ", node, View::Final),
             ),
             (
                 "handle node, one chain",
                 Some(&["handles_pkey|handles_node_chain_idx"][..]),
-                Scope(Some(1)).handle_lookup("EXPLAIN ", node),
+                Scope(Some(1)).handle_lookup("EXPLAIN ", node, View::Latest),
             ),
             (
                 "a handle node's text, any chain",

@@ -61,6 +61,7 @@ use self::{
         HandleKey,
         PageParams,
         Param,
+        ViewFilter,
         SEARCH_PAGE,
     },
     stats::StatsCache,
@@ -88,6 +89,7 @@ use crate::{
         Search,
         SearchCursor,
         Store,
+        View,
     },
     lag::{
         Lag,
@@ -249,12 +251,16 @@ impl AppState {
         &self,
         chain: Option<i64>,
         handle_node: B256,
+        view: View,
     ) -> Result<Json<HandleResolution>, ApiError> {
-        let rows = self.store.resolve_handle(chain, handle_node).await?;
+        let rows = self.store.resolve_handle(chain, handle_node, view).await?;
         let Some(first) = rows.first() else {
             return Err(ApiError::not_found(
                 ErrorCode::HandleNotBound,
-                "nothing is bound under this node",
+                match view {
+                    View::Latest => "nothing is bound under this node",
+                    View::Final => "no final binding under this node",
+                },
             ));
         };
         let platform_id = first.platform_id;
@@ -268,6 +274,7 @@ impl AppState {
                     ceremony_version: row.ceremony_version,
                     id_node: row.id_node,
                     handle: row.handle,
+                    block: row.block,
                 })
             })
             .collect();
@@ -405,32 +412,38 @@ async fn status(State(state): State<AppState>) -> Result<Json<Status>, ApiError>
     }))
 }
 
-/// `GET /v1/resolve/handle/{platform}/{handle}?chain=` — the wallet a handle
-/// resolves to, the way `resolveHandle` would answer it, on every chain it
-/// is bound on or the one named. The text is hashed here, by the platform's
-/// rules, into the node the chain keys.
+/// `GET /v1/resolve/handle/{platform}/{handle}?chain=&view=` — the wallet a
+/// handle resolves to, the way `resolveHandle` would answer it, on every
+/// chain it is bound on or the one named; under `view=final`, only where that
+/// binding is final. The text is hashed here, by the platform's rules, into
+/// the node the chain keys.
 async fn resolve_handle(
     State(state): State<AppState>,
     ApiPath((platform, handle)): ApiPath<(String, String)>,
     ApiQuery(filter): ApiQuery<ChainFilter>,
+    ApiQuery(viewed): ApiQuery<ViewFilter>,
 ) -> Result<Json<HandleResolution>, ApiError> {
     let platform = platform.parse_known_platform()?;
     let chain = filter.chain_id()?;
+    let view = viewed.view()?;
     state.synced(chain).await?;
     let handle_node = platform.handle_node(&handle)?;
-    state.handle_resolution(chain, handle_node).await
+    state.handle_resolution(chain, handle_node, view).await
 }
 
-/// `GET /v1/resolve/handle-node/{handleNode}?chain=` — the same, by node.
+/// `GET /v1/resolve/handle-node/{handleNode}?chain=&view=` — the same, by
+/// node.
 async fn resolve_handle_node(
     State(state): State<AppState>,
     ApiPath(handle_node): ApiPath<String>,
     ApiQuery(filter): ApiQuery<ChainFilter>,
+    ApiQuery(viewed): ApiQuery<ViewFilter>,
 ) -> Result<Json<HandleResolution>, ApiError> {
     let handle_node = handle_node.parse_node()?;
     let chain = filter.chain_id()?;
+    let view = viewed.view()?;
     state.synced(chain).await?;
-    state.handle_resolution(chain, handle_node).await
+    state.handle_resolution(chain, handle_node, view).await
 }
 
 /// `GET /v1/resolve/id-node/{idNode}?chain=` — the wallet an id node resolves

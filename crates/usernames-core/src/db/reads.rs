@@ -2,7 +2,10 @@
 //! caller names, each row saying which chain it came from; and the ENS
 //! gateway's answer on one chain.
 
-use std::fmt;
+use std::{
+    fmt,
+    str::FromStr,
+};
 
 use alloy::primitives::{
     Address,
@@ -56,6 +59,47 @@ pub struct HandleRow {
     pub id_node: B256,
     /// The handle's text, once the chain disclosed it.
     pub handle: Option<String>,
+    /// The block of the bind or retirement that last set `owner`.
+    pub block: i64,
+}
+
+/// Which bindings a handle read answers from: each chain's newest, or only
+/// those at or below that chain's `final_block`, which no reorg undoes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum View {
+    /// Each chain's binding as the index holds it now.
+    #[default]
+    Latest,
+    /// Each chain's binding only when its block is at or below the chain's
+    /// `final_block`; a chain whose newest binding is above it, or with no
+    /// final block yet, answers nothing.
+    Final,
+}
+
+/// A `view` that is neither `latest` nor `final`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0:?} is not a view: latest or final")]
+pub struct UnknownView(pub String);
+
+impl FromStr for View {
+    type Err = UnknownView;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw {
+            "latest" => Ok(Self::Latest),
+            "final" => Ok(Self::Final),
+            _ => Err(UnknownView(raw.to_string())),
+        }
+    }
+}
+
+impl fmt::Display for View {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Latest => "latest",
+            Self::Final => "final",
+        })
+    }
 }
 
 /// One `names.ids` row joined with the handle node it points at and the
@@ -152,9 +196,10 @@ impl Store {
         &self,
         chain: Option<i64>,
         handle_node: B256,
+        view: View,
     ) -> Result<Vec<HandleRow>, sqlx::Error> {
         Scope(chain)
-            .handle_lookup("", handle_node)
+            .handle_lookup("", handle_node, view)
             .build_query_as()
             .fetch_all(&self.pool)
             .await
@@ -268,13 +313,16 @@ pub struct Scope(pub Option<i64>);
 
 impl Scope {
     /// `resolveHandle`'s rows, behind `prefix`.
-    pub fn handle_lookup(self, prefix: &str, handle_node: B256) -> Statement {
+    pub fn handle_lookup(self, prefix: &str, handle_node: B256, view: View) -> Statement {
         let mut statement = QueryBuilder::new(format!(
             "{prefix}{} WHERE h.handle_node = ",
             sql::HANDLE_PROJECTION
         ));
         statement.push_bind(handle_node);
         statement.scoped("h.chain_id", self.0);
+        if view == View::Final {
+            statement.push(sql::HANDLE_FINAL);
+        }
         statement.push(" ORDER BY h.chain_id");
         statement
     }

@@ -111,6 +111,8 @@ pub use self::{
         HandleNodeRow,
         HandleRow,
         IdentityRow,
+        UnknownView,
+        View,
     },
     referral::{
         CodeOwner,
@@ -1234,6 +1236,7 @@ impl Window {
                     .bind(observed)
                     .bind(i64::from(*ceremony_version))
                     .bind(id_node)
+                    .bind(at.block)
                     .execute(&mut *self.tx)
                     .await?;
             }
@@ -1268,6 +1271,7 @@ impl Window {
                 sqlx::query(sql::RETIRE_HANDLE)
                     .bind(chain_id)
                     .bind(handle_node)
+                    .bind(at.block)
                     .execute(&mut *self.tx)
                     .await?;
             }

@@ -262,6 +262,9 @@ pub struct HandleBinding {
     pub id_node: B256,
     /// The handle's text, once this chain disclosed it.
     pub handle: Option<String>,
+    /// The block of the bind that set `owner`; under `?view=final`, at or
+    /// below the chain's `finalBlock`.
+    pub block: i64,
 }
 
 /// `GET /v1/resolve/handle/{platform}/{handle}` and

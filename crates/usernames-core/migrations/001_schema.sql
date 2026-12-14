@@ -179,6 +179,8 @@ CREATE INDEX ids_owner_chain_idx
 -- it to refuse older proofs from retaking the node. `handle` is the node's
 -- disclosed text from handle_nodes, set once by whichever of the bind and
 -- the reveal comes second, so search reads liveness and text in one row.
+-- `block` is the block of the bind or retirement that last set `owner`, so a
+-- read can tell a holder the chain may still reorg from a final one.
 CREATE TABLE names.handles (
     chain_id         BIGINT      NOT NULL,
     handle_node      BYTEA       NOT NULL,
@@ -188,6 +190,7 @@ CREATE TABLE names.handles (
     ceremony_version BIGINT      NOT NULL,   -- of the last binding at this node
     id_node          BYTEA       NOT NULL,   -- idNodeByHandle back-pointer
     handle           TEXT COLLATE "C",       -- handle_nodes.handle, once disclosed
+    block            BIGINT      NOT NULL CHECK (block >= 0),
     PRIMARY KEY (chain_id, handle_node)
 );
 CREATE INDEX handles_node_chain_idx
