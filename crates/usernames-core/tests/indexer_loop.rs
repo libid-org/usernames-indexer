@@ -769,7 +769,7 @@ async fn the_finalized_rule_commits_no_block_above_the_finalized_one() {
 /// A node whose finalized block stops moving while its head keeps going:
 /// once that block is older than `FINALITY_MAX_AGE`, the loop stores why and
 /// renews the report no more, so the chain reads stale rather than caught up
-/// at the frozen block.
+/// at the frozen block. The head it records keeps moving.
 #[tokio::test]
 async fn a_tagged_block_older_than_its_limit_lets_the_report_expire() {
     // An epoch longer than the test: the finalized block stays at genesis.
@@ -810,5 +810,11 @@ async fn a_tagged_block_older_than_its_limit_lets_the_report_expire() {
         "{expired:?}"
     );
     assert_eq!(expired.window_error, stalled.window_error);
+    assert!(
+        expired
+            .head
+            .is_some_and(|recorded| recorded > i64::try_from(head).unwrap()),
+        "the recorded head moved past {head}: {expired:?}"
+    );
     chain.stop(running).await;
 }
