@@ -3,6 +3,7 @@
 use crate::{
     explain,
     Plan,
+    RUN,
 };
 use alloy::primitives::Address;
 use usernames_core::{
@@ -50,7 +51,18 @@ impl StatsPlans for PgConnection {
         let chain_measures = Measure::ALL
             .into_iter()
             .filter(|measure| *measure != Measure::AllChainsUsers);
-        let chain_keys = Keys::of(&[1], chain_measures, &listing);
+        let chain_keys = Keys::of(&[1], chain_measures.clone(), &listing);
+        // Production's listing: Ethereum names 90 tokens beside its coin.
+        let production = Listing {
+            tokens: (1..=90u8)
+                .map(|byte| ListedAddress {
+                    chain_id: 1,
+                    address: Address::repeat_byte(byte),
+                })
+                .collect(),
+            fee_receivers: listed(0xFE),
+        };
+        let production_keys = Keys::of(&[1], chain_measures.clone(), &production);
         let all_chains = Keys::of(&chains, [Measure::AllChainsUsers], &listing);
         let every = Keys::of(&chains, Measure::ALL, &listing);
         let measures: Vec<&str> = Measure::ALL.iter().map(|m| m.as_str()).collect();
@@ -211,7 +223,7 @@ impl StatsPlans for PgConnection {
                     .await,
             ),
         ];
-        reads
+        let mut plans: Vec<Plan> = reads
             .into_iter()
             .map(|(name, seeks, text)| {
                 let text: Vec<String> = text.unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -221,6 +233,30 @@ impl StatsPlans for PgConnection {
                     text: text.join("\n"),
                 }
             })
-            .collect()
+            .collect();
+        // A search per named key would grow with the listed tokens times
+        // the days; the page takes one per day and measure at most.
+        let name = "a chain's longest day page under production's listing";
+        let text: Vec<String> =
+            sqlx::query_scalar(&format!("{RUN}{}", sql::STATS_DAY_COUNTS))
+                .bind(&[1i64][..])
+                .bind(&all_days)
+                .bind(&production_keys.every)
+                .bind(&production_keys.chains)
+                .bind(&production_keys.measures)
+                .bind(&production_keys.keys)
+                .fetch_all(&mut *self)
+                .await
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let searches = all_days.len() * chain_measures.count();
+        plans.push(
+            Plan {
+                name,
+                seeks: Some(&["stats_counts_pkey"]),
+                text: text.join("\n"),
+            }
+            .searching_at_most("stats_counts_pkey", searches as i64),
+        );
+        plans
     }
 }
