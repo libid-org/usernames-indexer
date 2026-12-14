@@ -923,7 +923,9 @@ async fn a_page_past_the_budget_ends_the_answer() {
     };
     let api = Api::keyed(&chains, &upstream, limits);
 
-    let answer = api.of_wallet(wallet(0xA9)).await.answer();
+    let reply = api.of_wallet(wallet(0xA9)).await;
+    assert_eq!(reply.cache, "no-store");
+    let answer = reply.answer();
     assert!(!answer.complete);
     let chain = answer
         .chains
@@ -1028,7 +1030,12 @@ async fn pages_are_read_up_to_their_limit() {
     };
     let api = Api::keyed(&chains, &upstream, limits);
 
-    let answer = api.of_wallet(wallet(0xC1)).await.answer();
+    let reply = api.of_wallet(wallet(0xC1)).await;
+    assert_eq!(
+        reply.cache, "public, max-age=60",
+        "the page limit is the answer"
+    );
+    let answer = reply.answer();
     assert!(!answer.complete);
     let keys: Vec<Option<String>> = upstream
         .calls()
@@ -1052,6 +1059,27 @@ async fn pages_are_read_up_to_their_limit() {
     chains.close().await;
 }
 
+/// A later page that fails ends the answer: what was read is served,
+/// incomplete and uncached, and the next request reads again.
+#[tokio::test]
+async fn a_failed_later_page_is_served_uncached() {
+    let chains = Chains::open().await;
+    let upstream = Upstream::start().await;
+    upstream.page(
+        None,
+        Page::last(vec![Holding::of(NATIVE, ETHER)]).then("page-1"),
+    );
+    let api = Api::keyed(&chains, &upstream, Limits::default());
+
+    let reply = api.of_wallet(wallet(0xC6)).await;
+    assert_eq!(reply.cache, "no-store");
+    let answer = reply.answer();
+    assert!(!answer.complete);
+    api.of_wallet(wallet(0xC6)).await;
+    assert_eq!(upstream.calls().len(), 4);
+    chains.close().await;
+}
+
 /// The answer's calls share one deadline: a page past it is not waited
 /// for, and the pages read are served, incomplete. A first page past it
 /// leaves the chain `failed`.
@@ -1072,8 +1100,10 @@ async fn the_deadline_ends_the_answer() {
     let api = Api::keyed(&chains, &upstream, limits);
 
     let started = Instant::now();
-    let answer = api.of_wallet(wallet(0xC3)).await.answer();
+    let reply = api.of_wallet(wallet(0xC3)).await;
     assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(reply.cache, "no-store");
+    let answer = reply.answer();
     assert!(!answer.complete);
     let chain = answer
         .chains
