@@ -141,9 +141,13 @@ pub struct ChainStatus {
     pub last_indexed_block: Option<u64>,
     /// The chain head as the indexer last saw it.
     pub chain_head_block: Option<u64>,
+    /// The newest block the chain's `FINALITY` rule called final at the
+    /// indexer's last look: `CONFIRMATIONS` behind the head under `count`,
+    /// and no further than the node's `safe` or `finalized` block under a
+    /// tag. Absent before the first cycle.
+    pub final_block: Option<u64>,
     /// Blocks the cursor trails the target, the block the indexer last set
-    /// out to reach, `CONFIRMATIONS` behind the head it saw or at the
-    /// node's tagged block under a `FINALITY` tag; the number
+    /// out to reach, `CONFIRMATIONS` behind the head it saw; the number
     /// `/ens/status` reports and `ENS_MAX_LAG_BLOCKS` bounds. Small and
     /// steady is healthy; growing means the loop is stalled or starved —
     /// `last_window_error` says which. Absent before the first window.

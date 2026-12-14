@@ -385,6 +385,7 @@ impl ChainStatus {
             referral_splitter: state.referral_splitter,
             last_indexed_block: position.cursor,
             chain_head_block: state.head(),
+            final_block: state.final_block(),
             lag_blocks: position.lag_blocks(),
             indexer_reported_at: position.reported_at,
             report_valid_for: position.valid_for_seconds(),

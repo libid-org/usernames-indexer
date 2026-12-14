@@ -38,6 +38,7 @@ fn chain() -> ChainStatus {
         referral_splitter: Some(Address::repeat_byte(0x5B)),
         last_indexed_block: Some(100),
         chain_head_block: Some(102),
+        final_block: Some(97),
         lag_blocks: Some(1),
         indexer_reported_at: Some(1_700_000_000),
         report_valid_for: Some(60),

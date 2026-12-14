@@ -186,6 +186,9 @@ pub struct ChainState {
     pub head: Option<i64>,
     /// The block the indexer last set out to reach.
     pub target: Option<i64>,
+    /// The newest block the chain's finality rule called final at the
+    /// indexer's last look.
+    pub final_block: Option<i64>,
     /// Unix seconds at which the indexer last reported.
     pub reported_at: Option<i64>,
     /// Seconds until that report expires; negative once it has.
@@ -213,6 +216,11 @@ impl ChainState {
     /// How far the chain had grown at the indexer's last look.
     pub fn head(&self) -> Option<u64> {
         block(self.head)
+    }
+
+    /// The newest block the chain's finality rule called final, as stored.
+    pub fn final_block(&self) -> Option<u64> {
+        block(self.final_block)
     }
 
     /// The registry's deployment block as stored, while the row is about
@@ -948,9 +956,24 @@ impl ChainWriter {
         }
     }
 
+    /// Record the newest block the chain's finality rule calls final; a
+    /// reader that must not move on a reorg reads nothing above it. Best
+    /// effort, outside any window: a failed write leaves the older, lower
+    /// block in place.
+    pub async fn set_chain_final(&self, final_block: u64) {
+        let written = sqlx::query(sql::SET_CHAIN_FINAL)
+            .bind(self.store.chain_id)
+            .bind(self.writer)
+            .bind(i64::try_from(final_block).unwrap_or(i64::MAX))
+            .execute(&self.store.pool)
+            .await;
+        if let Err(error) = written {
+            tracing::warn!(%error, "failed to record the chain's final block");
+        }
+    }
+
     /// Record the block the cursor is actually chasing: the head minus the
-    /// confirmation depth, or the node's tagged block under a `FINALITY`
-    /// tag when that is lower.
+    /// confirmation depth.
     ///
     /// Separate from [`Self::set_chain_head`] because the two answer different
     /// questions. The head is how far the CHAIN has grown, which is what

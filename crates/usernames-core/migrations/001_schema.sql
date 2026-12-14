@@ -30,6 +30,9 @@ CREATE TABLE names.chains (
     cursor            BIGINT CHECK (cursor >= 0),
     head              BIGINT CHECK (head >= 0),
     target            BIGINT CHECK (target >= 0),
+    -- The newest block the chain's `FINALITY` rule calls final, as of the
+    -- last cycle: readers that must not move on a reorg stop here.
+    final_block       BIGINT CHECK (final_block >= 0),
     reported_at       BIGINT CHECK (reported_at >= 0),    -- unix seconds, by the database's clock
     valid_until       BIGINT CHECK (valid_until >= 0),    -- unix seconds, by the database's clock
     window_error      TEXT,

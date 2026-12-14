@@ -12,6 +12,7 @@ pub const RESET_CHAIN: &str = include_str!("../../sql/reset_chain.sql");
 pub const HOLD_CHAIN: &str = include_str!("../../sql/hold_chain.sql");
 pub const SET_CURSOR: &str = include_str!("../../sql/set_cursor.sql");
 pub const SET_CHAIN_HEAD: &str = include_str!("../../sql/set_chain_head.sql");
+pub const SET_CHAIN_FINAL: &str = include_str!("../../sql/set_chain_final.sql");
 pub const SET_DEPLOY_BLOCK: &str = include_str!("../../sql/set_deploy_block.sql");
 pub const SET_PROTOCOL: &str = include_str!("../../sql/set_protocol.sql");
 pub const CLEAR_PROTOCOL: &str = include_str!("../../sql/clear_protocol.sql");

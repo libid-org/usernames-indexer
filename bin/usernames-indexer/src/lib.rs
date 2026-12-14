@@ -91,9 +91,10 @@ pub struct Config {
     #[arg(long, env = "CONFIRMATIONS", default_value_t = 5)]
     pub confirmations: u64,
 
-    /// `count` commits `CONFIRMATIONS` behind the head. `safe` and
-    /// `finalized` also keep the loop at or below the block the node tags so;
-    /// an endpoint that answers no such block refuses the start.
+    /// The rule for the chain's final block, which `/v1/status` serves as
+    /// `finalBlock`. `count`: `CONFIRMATIONS` behind the head. `safe` and
+    /// `finalized`: also no further than the block the node tags so; an
+    /// endpoint that answers no such block refuses the start.
     #[arg(long, env = "FINALITY", default_value_t = Finality::Count)]
     pub finality: Finality,
 
