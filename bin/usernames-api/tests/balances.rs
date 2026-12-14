@@ -922,6 +922,55 @@ async fn a_failed_call_is_failed() {
     chains.close().await;
 }
 
+/// Before any call every refusal bucket and failure kind is listed at 0,
+/// and no other: a series first listed at 1 shows a rule no rise.
+#[tokio::test]
+async fn every_series_is_listed_at_zero_before_a_call() {
+    let chains = Chains::open().await;
+    let upstream = Upstream::start().await;
+    let api = Api::keyed(&chains, &upstream, Limits::default());
+
+    let counters = api.counters().await;
+    let listed: BTreeMap<&str, u64> = counters
+        .0
+        .iter()
+        .filter(|(name, _)| {
+            name.starts_with("balances_failures_total")
+                || name.starts_with("balances_budget")
+        })
+        .map(|(name, count)| (name.as_str(), *count))
+        .collect();
+    let zero = [
+        "balances_budget_refusals_total{bucket=\"client\"}",
+        "balances_budget_refusals_total{bucket=\"shared\"}",
+        "balances_failures_total{kind=\"http\"}",
+        "balances_failures_total{kind=\"shape\"}",
+        "balances_failures_total{kind=\"stopped\"}",
+        "balances_failures_total{kind=\"too_large\"}",
+        "balances_failures_total{kind=\"url\"}",
+    ];
+    assert_eq!(listed, zero.into_iter().map(|name| (name, 0)).collect());
+    chains.close().await;
+}
+
+/// A failed page is counted by its kind, which an alert reads.
+#[tokio::test]
+async fn a_failed_page_is_counted_by_its_kind() {
+    let chains = Chains::open().await;
+    let upstream = Upstream::start().await;
+    upstream.fail();
+    let api = Api::keyed(&chains, &upstream, Limits::default());
+
+    assert_eq!(
+        api.of_wallet(wallet(0xD1)).await.chain().status,
+        BalanceStatus::Failed
+    );
+    let counters = api.counters().await;
+    assert_eq!(counters.of("balances_calls_total"), 1);
+    assert_eq!(counters.of("balances_failures_total{kind=\"http\"}"), 1);
+    chains.close().await;
+}
+
 /// Without a key every covered chain is `unavailable`, and nothing is
 /// called.
 #[tokio::test]

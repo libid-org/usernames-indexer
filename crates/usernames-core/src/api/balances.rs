@@ -63,6 +63,7 @@ use prometheus_client::{
 use self::{
     alchemy::{
         Alchemy,
+        AlchemyError,
         Networks,
         Page,
         Slug,
@@ -206,13 +207,36 @@ struct Served {
 struct Metrics {
     calls: Counter,
     refusals: Family<[(&'static str, &'static str); 1], Counter>,
+    failures: Family<[(&'static str, &'static str); 1], Counter>,
 }
 
+/// The `kind` of a read task that ended without an answer.
+const STOPPED: &str = "stopped";
+
 impl Metrics {
+    /// Every labelled series at 0, so the first refusal or failure is a rise
+    /// a rule's `increase` sees.
+    fn start(&self) {
+        for spent in Spent::ALL {
+            let refused = self.refusals.get_or_create(&[("bucket", spent.name())]);
+            drop(refused);
+        }
+        for kind in AlchemyError::NAMES.into_iter().chain([STOPPED]) {
+            let failed = self.failures.get_or_create(&[("kind", kind)]);
+            drop(failed);
+        }
+    }
+
     fn refused(&self, spent: Spent) {
         self.refusals
             .get_or_create(&[("bucket", spent.name())])
             .inc();
+    }
+
+    /// Counts a failed read: a page's `AlchemyError` by its name, or
+    /// `stopped` for a read task that ended without an answer.
+    fn failed(&self, kind: &'static str) {
+        self.failures.get_or_create(&[("kind", kind)]).inc();
     }
 }
 
@@ -284,9 +308,11 @@ impl Balances {
     }
 
     /// Adds the route's counters to `registry`: `balances_calls_total`, the
-    /// paid calls made, and `balances_budget_refusals_total`, the calls the
-    /// budget refused, by the `bucket` that refused.
+    /// paid calls made, `balances_budget_refusals_total`, the calls the
+    /// budget refused, by the `bucket` that refused, and
+    /// `balances_failures_total`, the reads that failed, by their `kind`.
     pub fn register(&self, registry: &mut Registry) {
+        self.metrics.start();
         registry.register(
             "balances_calls",
             "Paid calls the balances route made",
@@ -296,6 +322,11 @@ impl Balances {
             "balances_budget_refusals",
             "Balance calls the budget refused, by the bucket that refused",
             self.metrics.refusals.clone(),
+        );
+        registry.register(
+            "balances_failures",
+            "Balance reads that failed, by the kind of failure",
+            self.metrics.failures.clone(),
         );
     }
 
@@ -379,6 +410,7 @@ impl Balances {
                 Ok(answer) => answer,
                 Err(stopped) => {
                     tracing::warn!(%stopped, "a balances read stopped");
+                    settler.metrics.failed(STOPPED);
                     settler.settle(address, &failed);
                     failed
                 }
@@ -425,6 +457,7 @@ impl Balances {
                 },
                 Err(error) => {
                     tracing::warn!(%error, page, "a balances page failed");
+                    self.metrics.failed(error.name());
                     if page == 0 {
                         read.failed.extend(
                             ask.covered
