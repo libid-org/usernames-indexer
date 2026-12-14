@@ -281,7 +281,8 @@ fn price_twins_are_read_from_their_file() {
 }
 
 /// A line that is not two coins refuses the start, naming its line; so do a
-/// coin given two twins and a file that cannot be read.
+/// twin with a twin of its own, a coin given two twins and a file that
+/// cannot be read.
 #[test]
 fn a_price_twins_file_that_does_not_parse_is_refused() {
     let twin = "11155111:0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE 1:0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE";
@@ -304,6 +305,16 @@ fn a_price_twins_file_that_does_not_parse_is_refused() {
         assert!(refused.contains("STATS_PRICE_TWINS"), "{refused}");
         assert!(refused.contains(line), "{line}: {refused}");
     }
+
+    let chained = SettingFile::twins(&format!(
+        "{twin}\n1:0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE 10:0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE\n"
+    ));
+    let refused = chained
+        .config()
+        .price_twins()
+        .expect_err("a twin with a twin")
+        .to_string();
+    assert!(refused.contains("a twin of its own"), "{refused}");
 
     let twice = SettingFile::twins(&format!(
         "{twin}\n11155111:0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE 10:0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE\n"

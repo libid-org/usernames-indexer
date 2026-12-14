@@ -1796,3 +1796,56 @@ async fn a_twinned_coin_is_priced_as_its_twin() {
     suite.store().forget().await;
     suite.done();
 }
+
+/// A twinned coin is priced only while the source lists its twin's chain:
+/// once the list leaves it out, the coin is forgotten and unpriced at once,
+/// as a coin on any unlisted chain is.
+#[tokio::test]
+async fn a_twin_whose_chain_leaves_the_list_prices_nothing() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let mock = MockSource::start().await;
+    mock.unlist();
+    mock.list(MAINNET, MAINNET_LISTED_NAME);
+    mock.price_on(MAINNET_NAME, NATIVE, Coin::priced(2000.0, 18, "ETH"));
+    let twins = PriceTwins::of([PriceTwin {
+        coin: ListedAddress {
+            chain_id: CHAIN,
+            address: NATIVE,
+        },
+        twin: ListedAddress {
+            chain_id: MAINNET,
+            address: NATIVE,
+        },
+    }])
+    .expect("twins");
+    let source = mock.source_twinned(twins);
+    let api = || {
+        AppState::new(Store::new(suite.pool.clone()))
+            .pricing(Arc::clone(&source))
+            .router()
+    };
+    suite
+        .apply_tx(10, vec![NamesEvent::deposited(NATIVE, SENDER, ether(10))])
+        .await;
+    let listed = api().stats().await;
+    assert_eq!(
+        listed.chain(CHAIN).total.escrow.deposits.usd,
+        usd("2000.00")
+    );
+
+    mock.unlist();
+    mock.asked();
+    let unlisted = api().stats().await;
+    assert_eq!(mock.asked(), Vec::<String>::new());
+    assert_eq!(unlisted.priced_at, None);
+    assert_eq!(
+        unlisted.chain(CHAIN).total.escrow.deposits,
+        TokenFlows {
+            tokens: vec![TokenFlow::unpriced(NATIVE, ether(10).to())],
+            usd: Usd::default(),
+            other: None,
+        }
+    );
+    suite.store().forget().await;
+    suite.done();
+}

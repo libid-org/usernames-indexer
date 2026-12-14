@@ -358,7 +358,8 @@ impl ChainNames {
 }
 
 /// A coin priced as another, its twin: a testnet coin, which no source
-/// names, takes the price of the mainnet coin it stands for. Written
+/// names, takes the price of the mainnet coin it stands for, decimals
+/// included, so the two share decimals. Written
 /// `<chain id>:<address> <chain id>:<address>`, the coin first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PriceTwin {
@@ -406,17 +407,30 @@ pub struct PriceTwins(HashMap<ListedAddress, ListedAddress>);
 
 /// Why a set of price twins is refused.
 #[derive(Debug, thiserror::Error)]
-#[error("{0} is given a twin twice")]
-pub struct TwinnedTwice(ListedAddress);
+pub enum PriceTwinsError {
+    /// A coin given two twins.
+    #[error("{0} is given a twin twice")]
+    Twice(ListedAddress),
+    /// A twin that is itself priced as a twin, which would serve its coin
+    /// at another coin's price.
+    #[error("{0} is a twin and has a twin of its own")]
+    Chained(ListedAddress),
+}
 
 impl PriceTwins {
-    /// The `twins`, each coin at most once.
-    pub fn of(twins: impl IntoIterator<Item = PriceTwin>) -> Result<Self, TwinnedTwice> {
+    /// The `twins`, each coin at most once, and no twin a coin with a twin
+    /// of its own.
+    pub fn of(
+        twins: impl IntoIterator<Item = PriceTwin>,
+    ) -> Result<Self, PriceTwinsError> {
         let mut by_coin = HashMap::new();
         for PriceTwin { coin, twin } in twins {
             if by_coin.insert(coin, twin).is_some() {
-                return Err(TwinnedTwice(coin));
+                return Err(PriceTwinsError::Twice(coin));
             }
+        }
+        if let Some(twin) = by_coin.values().find(|twin| by_coin.contains_key(twin)) {
+            return Err(PriceTwinsError::Chained(*twin));
         }
         Ok(Self(by_coin))
     }
@@ -425,11 +439,6 @@ impl PriceTwins {
     /// itself.
     fn asked_as<'a>(&'a self, coin: &'a ListedAddress) -> &'a ListedAddress {
         self.0.get(coin).unwrap_or(coin)
-    }
-
-    /// Whether a coin on `chain_id` has a twin, which prices that chain.
-    fn prices_chain(&self, chain_id: i64) -> bool {
-        self.0.keys().any(|coin| coin.chain_id == chain_id)
     }
 }
 
@@ -839,10 +848,10 @@ impl Prices {
         Self { twins, ..self }
     }
 
-    /// Whether coins on `chain_id` are priced: the source names the chain,
-    /// or a coin on it has a twin.
-    fn prices_chain(&self, chains: &ChainNames, chain_id: i64) -> bool {
-        chains.name(chain_id).is_some() || self.twins.prices_chain(chain_id)
+    /// Whether `coin` is priced: the source names the chain of the coin it
+    /// is asked as, its twin's or its own.
+    fn prices(&self, chains: &ChainNames, coin: &ListedAddress) -> bool {
+        chains.name(self.twins.asked_as(coin).chain_id).is_some()
     }
 
     /// The coins priced with confidence before and kept, which stay among
@@ -934,13 +943,13 @@ impl Prices {
         }
         let listed: Vec<ListedAddress> = listed
             .iter()
-            .filter(|coin| self.prices_chain(&chains, coin.chain_id))
+            .filter(|coin| self.prices(&chains, coin))
             .copied()
             .collect();
         book.keep(
             candidates
                 .iter()
-                .filter(|candidate| self.prices_chain(&chains, candidate.coin.chain_id)),
+                .filter(|candidate| self.prices(&chains, &candidate.coin)),
             &listed,
         );
         let quotes = book.quotes();

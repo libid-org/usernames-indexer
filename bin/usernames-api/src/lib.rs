@@ -220,9 +220,10 @@ pub struct Config {
     /// `<chain id>:<address> <chain id>:<address>` per line, read at start;
     /// blank lines and lines starting with `#` are skipped. The source is
     /// asked for the second coin, such as a testnet coin's mainnet twin,
-    /// and `/v1/prices` serves its price under the first, with the first
-    /// coin's symbol rule. A chain with a twinned coin is priced though the
-    /// source names it not. Unset, each coin is asked as itself.
+    /// and `/v1/prices` serves its price and decimals under the first, with
+    /// the first coin's symbol rule, so the two share decimals. A twinned
+    /// coin is priced while the source names its twin's chain, whether or
+    /// not it names the coin's own. Unset, each coin is asked as itself.
     #[arg(long, env = "STATS_PRICE_TWINS")]
     pub stats_price_twins: Option<PathBuf>,
 
@@ -501,14 +502,18 @@ impl Config {
 
     /// The coins `STATS_PRICE_TWINS` prices as their twins, or none when it
     /// is unset. A file that cannot be read, a line that is not two coins,
-    /// or a coin given two twins is refused, so a deployment that meant to
-    /// price its coins does not start without them.
+    /// a coin given two twins, or a twin with a twin of its own is refused,
+    /// so a deployment that meant to price its coins does not start without
+    /// them.
     pub fn price_twins(&self) -> anyhow::Result<PriceTwins> {
         const SETTING: &str = "STATS_PRICE_TWINS";
         let twins: Vec<PriceTwin> =
             SettingFile::of(SETTING, self.stats_price_twins.as_deref()).values()?;
-        tracing::info!(coins = twins.len(), "price twins read");
-        PriceTwins::of(twins).map_err(|e| anyhow::anyhow!("{SETTING}: {e}"))
+        let coins = twins.len();
+        let twins =
+            PriceTwins::of(twins).map_err(|e| anyhow::anyhow!("{SETTING}: {e}"))?;
+        tracing::info!(coins, "price twins read");
+        Ok(twins)
     }
 
     /// The read pool, connected: `connect`, not `connect_and_migrate`, since
