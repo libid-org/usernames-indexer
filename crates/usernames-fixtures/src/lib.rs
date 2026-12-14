@@ -155,7 +155,10 @@ pub fn resolve_call(name: &[u8], inner: &[u8]) -> Vec<u8> {
     .abi_encode()
 }
 
-pub use indexed::IndexedChain;
+pub use indexed::{
+    Following,
+    IndexedChain,
+};
 pub use stats::{
     ChainEntry,
     StatsRoute,

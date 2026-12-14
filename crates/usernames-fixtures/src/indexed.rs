@@ -14,9 +14,14 @@ use alloy::{
     },
 };
 use sqlx::PgPool;
+use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use usernames_core::{
-    db::ChainStore,
+    db::{
+        ChainStore,
+        Superseded,
+        WriterLease,
+    },
     indexer,
 };
 
@@ -62,9 +67,26 @@ impl IndexedChain {
     /// Runs the indexer's own loop until it committed every block mined so
     /// far, then stops it. Three blocks a window, so a run spans several.
     pub async fn index(&self, pool: &PgPool) {
-        let provider = &self.node.provider;
-        let latest = provider.get_block_number().await.expect("latest");
-        provider.anvil_mine(Some(1), None).await.expect("mine");
+        self.index_under(pool, indexer::Finality::Count).await;
+    }
+
+    /// As [`IndexedChain::index`], under `finality`.
+    pub async fn index_under(&self, pool: &PgPool, finality: indexer::Finality) {
+        let latest = self.node.provider.get_block_number().await.expect("latest");
+        let mut following = self.follow(pool, finality).await;
+        following.watch.cursor_at(latest).await;
+        following.stop().await;
+    }
+
+    /// Mines one block, so every block before it is confirmed, and starts
+    /// the indexer's own loop under `finality`, one block of confirmation and
+    /// three blocks a window.
+    pub async fn follow(&self, pool: &PgPool, finality: indexer::Finality) -> Following {
+        self.node
+            .provider
+            .anvil_mine(Some(1), None)
+            .await
+            .expect("mine");
         let contracts = self.libid.contracts();
         let mut lease = self.store.acquire_writer().await.expect("writer lease");
         let writer = self
@@ -72,11 +94,12 @@ impl IndexedChain {
             .prepare(&mut lease, contracts)
             .await
             .expect("prepare");
+        let watch = ChainWatch::new(pool, &self.store).await;
         let cancel = CancellationToken::new();
         let config = indexer::IndexerConfig {
             contracts,
             confirmations: 1,
-            finality: indexer::Finality::Count,
+            finality,
             finality_max_age: Duration::from_secs(30 * 60),
             poll_interval: Duration::from_millis(20),
             max_block_range: 3,
@@ -92,15 +115,12 @@ impl IndexedChain {
             )
             .run(cancel.clone()),
         );
-        ChainWatch::new(pool, &self.store)
-            .await
-            .cursor_at(latest)
-            .await;
-        cancel.cancel();
-        task.await
-            .expect("the loop ends")
-            .expect("the loop ends cleanly");
-        lease.release().await.expect("the lease releases");
+        Following {
+            watch,
+            lease,
+            cancel,
+            task,
+        }
     }
 
     /// The time of the chain's latest block, in unix seconds.
@@ -142,5 +162,27 @@ impl IndexedChain {
             .anvil_remove_block_timestamp_interval()
             .await
             .expect("the clock starts");
+    }
+}
+
+/// The indexer's own loop running on an [`IndexedChain`], and a watch on
+/// the chain's row it writes.
+pub struct Following {
+    /// The chain's row, as each commit announces it.
+    pub watch: ChainWatch,
+    lease: WriterLease,
+    cancel: CancellationToken,
+    task: JoinHandle<Result<(), Superseded>>,
+}
+
+impl Following {
+    /// The loop stopped and the lease given back.
+    pub async fn stop(self) {
+        self.cancel.cancel();
+        self.task
+            .await
+            .expect("the loop ends")
+            .expect("the loop ends cleanly");
+        self.lease.release().await.expect("the lease releases");
     }
 }
