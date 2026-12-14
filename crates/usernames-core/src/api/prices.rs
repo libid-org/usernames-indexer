@@ -452,11 +452,11 @@ pub struct Quote {
 }
 
 impl Quote {
-    /// This quote with its symbol only when `named`: a listed token or a
+    /// This quote with its symbol only when `kept`: for a listed token or a
     /// chain's own coin, whose symbol names that one coin.
-    fn named(self, named: bool) -> Self {
+    fn keeping_symbol(self, kept: bool) -> Self {
         Self {
-            symbol: self.symbol.filter(|_| named),
+            symbol: self.symbol.filter(|_| kept),
             ..self
         }
     }
@@ -831,8 +831,8 @@ impl Prices {
         let mut book = self.book();
         for (id, quote) in fresh {
             if let Some(coin) = ids.get(&id) {
-                let named = coin.address == NATIVE_COIN || listed_coins.contains(coin);
-                book.learn(*coin, quote.map(|quote| quote.named(named)));
+                let kept = coin.address == NATIVE_COIN || listed_coins.contains(coin);
+                book.learn(*coin, quote.map(|quote| quote.keeping_symbol(kept)));
             }
         }
         let listed: Vec<ListedAddress> = listed
