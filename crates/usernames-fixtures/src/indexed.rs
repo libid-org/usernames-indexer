@@ -82,6 +82,18 @@ impl IndexedChain {
     /// the indexer's own loop under `finality`, one block of confirmation and
     /// three blocks a window.
     pub async fn follow(&self, pool: &PgPool, finality: indexer::Finality) -> Following {
+        let rpc = self.node.rpc().try_into().expect("anvil serves http");
+        self.follow_over(pool, finality, rpc).await
+    }
+
+    /// As [`IndexedChain::follow`], with the loop reading the chain through
+    /// `rpc`.
+    pub async fn follow_over(
+        &self,
+        pool: &PgPool,
+        finality: indexer::Finality,
+        rpc: indexer::RpcUrl,
+    ) -> Following {
         self.node
             .provider
             .anvil_mine(Some(1), None)
@@ -107,14 +119,8 @@ impl IndexedChain {
             start_block: None,
             stale_after: Duration::from_secs(120),
         };
-        let task = tokio::spawn(
-            indexer::Indexer::new(
-                writer,
-                self.node.rpc().try_into().expect("anvil serves http"),
-                config,
-            )
-            .run(cancel.clone()),
-        );
+        let task =
+            tokio::spawn(indexer::Indexer::new(writer, rpc, config).run(cancel.clone()));
         Following {
             watch,
             lease,

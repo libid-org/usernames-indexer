@@ -38,6 +38,7 @@ use usernames_fixtures::{
         Proof,
         BIND_FEE,
     },
+    relay::Relay,
     Entries,
     IndexedChain,
     Reads,
@@ -49,6 +50,7 @@ const BIND_CHAIN: u64 = 43175;
 const ESCROW_CHAIN: u64 = 43176;
 const REFERRAL_CHAIN: u64 = 43177;
 const DEEP_CHAIN: u64 = 43178;
+const RACE_CHAIN: u64 = 43179;
 
 /// Anvil's `finalized` tag trails its head by 64 blocks, so under it every
 /// block of a short test can still be replaced.
@@ -330,4 +332,47 @@ async fn a_fork_below_the_kept_blocks_stops_the_chain() {
         .await
         .answer();
     assert_eq!(resolved.bindings.len(), 1, "{resolved:?}");
+}
+
+/// A reorg that lands after a window's logs were read, before the window
+/// commits, is found before the next window and rolled back: the window
+/// keeps the hash it read before its logs, the replaced fork's.
+#[tokio::test]
+async fn a_reorg_while_a_window_is_read_is_rolled_back_before_the_next() {
+    let mut reorged = Reorged::start(RACE_CHAIN).await;
+    reorged.index().await;
+    let alice = reorged.chain.node.accounts()[1];
+    let bound = reorged
+        .chain
+        .libid
+        .bind(
+            alice,
+            proof(Handle(KnownPlatform::X, "reorg_race"), "866"),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    // Windows of three blocks from the bind on, so the bind's window ends
+    // below the head and reads its hash with a call of its own.
+    let provider = &reorged.chain.node.provider;
+    provider.anvil_mine(Some(6), None).await.expect("mine");
+    let relay = Relay::start(reorged.chain.node.rpc()).await;
+    relay.hold_after_logs_of(bound);
+    let mut following = reorged
+        .chain
+        .follow_over(&reorged.pool, REVERSIBLE, relay.url())
+        .await;
+
+    relay.holding().await;
+    reorged.replace_from(bound).await;
+    let head = provider.get_block_number().await.expect("head");
+    relay.release();
+    following.watch.cursor_at(head - 1).await;
+    following.stop().await;
+
+    let (status, _) = reorged
+        .get::<HandleResolution>("/v1/resolve/handle/x/reorg_race")
+        .await
+        .refusal();
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

@@ -1,7 +1,9 @@
 //! An HTTP relay between the indexer and anvil: it records the JSON-RPC
 //! methods the indexer calls and when, and on demand stops answering,
-//! refuses every call, or answers `eth_getLogs` without the logs' block
-//! times.
+//! refuses every call, answers `eth_getLogs` without the logs' block times,
+//! or holds the calls that follow the `eth_getLogs` answers of the window
+//! holding a given block, so the chain can move between that window's logs
+//! and the read after them.
 
 use std::{
     net::SocketAddr,
@@ -10,6 +12,7 @@ use std::{
 };
 
 use alloy::{
+    primitives::U64,
     rpc::types::Log,
     transports::http::reqwest,
 };
@@ -58,6 +61,22 @@ struct Shared {
     deaf: watch::Sender<bool>,
     /// Whether every call is answered `503 Service Unavailable`.
     refused: watch::Sender<bool>,
+    /// Where the hold after an `eth_getLogs` answer stands.
+    hold: watch::Sender<Hold>,
+}
+
+/// The hold after a window's `eth_getLogs` answers. A window asks once per
+/// address batch, so the hold starts at the first other call after them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hold {
+    /// Every call relays.
+    Off,
+    /// Waiting for an `eth_getLogs` answer for a range holding this block.
+    Armed(u64),
+    /// An `eth_getLogs` answer went out: the next other call holds.
+    LogsRead,
+    /// Every call waits until the test releases it.
+    Holding,
 }
 
 /// One call the indexer made, and when the relay took it.
@@ -83,6 +102,28 @@ struct Call {
     method: String,
 }
 
+/// The part of an `eth_getLogs` request the relay reads: its one filter.
+#[derive(Deserialize)]
+struct LogsCall {
+    params: (LogsRange,),
+}
+
+/// The blocks an `eth_getLogs` filter spans, inclusive.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LogsRange {
+    from_block: U64,
+    to_block: U64,
+}
+
+impl LogsCall {
+    /// Whether the filter spans `block`.
+    fn spans(&self, block: u64) -> bool {
+        let (range,) = &self.params;
+        (range.from_block.to::<u64>()..=range.to_block.to::<u64>()).contains(&block)
+    }
+}
+
 impl Relay {
     /// Listen on a free local port, relaying every call to `upstream`.
     pub async fn start(upstream: Url) -> Self {
@@ -97,6 +138,7 @@ impl Relay {
             timeless: watch::Sender::new(false),
             deaf: watch::Sender::new(false),
             refused: watch::Sender::new(false),
+            hold: watch::Sender::new(Hold::Off),
         });
         let app = Router::new()
             .route("/", post(Shared::relay))
@@ -127,6 +169,30 @@ impl Relay {
     /// it again.
     pub fn strip_block_times(&self, strip: bool) {
         self.shared.timeless.send_replace(strip);
+    }
+
+    /// Hold the first call other than `eth_getLogs` that comes after the
+    /// `eth_getLogs` answers of the window holding `block`, and every call
+    /// after it, until [`Relay::release`].
+    pub fn hold_after_logs_of(&self, block: u64) {
+        self.shared.hold.send_replace(Hold::Armed(block));
+    }
+
+    /// Return once a window's `eth_getLogs` answers have gone out and the
+    /// call after them is held.
+    pub async fn holding(&self) {
+        self.shared
+            .hold
+            .subscribe()
+            .wait_for(|hold| *hold == Hold::Holding)
+            .await
+            .map(drop)
+            .expect("the relay outlives its calls");
+    }
+
+    /// Relay every held call and every call after it.
+    pub fn release(&self) {
+        self.shared.hold.send_replace(Hold::Off);
     }
 
     /// How many times the indexer has called `method` through the relay.
@@ -167,8 +233,28 @@ impl Shared {
     /// Relay one call, recording its method. A deaf relay holds the call
     /// until it hears again, and the caller gives up first.
     async fn relay(State(shared): State<Arc<Self>>, call: Bytes) -> Response {
-        if let Ok(Call { method }) = serde_json::from_slice(&call) {
+        let method = serde_json::from_slice(&call).map(|Call { method }| method);
+        let logs = method.as_ref().is_ok_and(|method| method == "eth_getLogs");
+        let window = serde_json::from_slice::<LogsCall>(&call).ok();
+        if !logs {
+            shared.hold.send_if_modified(|hold| match hold {
+                Hold::LogsRead => {
+                    *hold = Hold::Holding;
+                    true
+                }
+                Hold::Off | Hold::Armed(_) | Hold::Holding => false,
+            });
+        }
+        shared
+            .hold
+            .subscribe()
+            .wait_for(|hold| *hold != Hold::Holding)
+            .await
+            .map(drop)
+            .expect("the relay outlives its calls");
+        if let Ok(method) = &method {
             let at = Instant::now();
+            let method = method.clone();
             shared
                 .calls
                 .send_modify(|calls| calls.push(Called { method, at }));
@@ -197,6 +283,15 @@ impl Shared {
             Ok(answer) => answer.bytes().await,
             Err(error) => Err(error),
         };
+        if let Some(logs_call) = &window {
+            shared.hold.send_if_modified(|hold| match hold {
+                Hold::Armed(block) if logs_call.spans(*block) => {
+                    *hold = Hold::LogsRead;
+                    true
+                }
+                Hold::Off | Hold::Armed(_) | Hold::LogsRead | Hold::Holding => false,
+            });
+        }
         match answer {
             Ok(answer) if *shared.timeless.borrow() => {
                 ([(CONTENT_TYPE, "application/json")], Self::timeless(answer))

@@ -364,7 +364,17 @@ impl<'a> Session<'a> {
             .await;
 
         let mut total = 0usize;
+        // Whether the newest kept hash was compared with the chain since it
+        // was kept: a reorg between two windows, or while one is read,
+        // leaves an older fork's hash under a newer one's, which the next
+        // cycle's comparison of the newest alone never reads.
+        let mut compared = true;
         while from <= target && !cancel.is_cancelled() {
+            if !compared {
+                if let Some(fork) = self.fork(&head).await? {
+                    from = fork + 1;
+                }
+            }
             let to = config.window_end(from, target);
             // Renewed before the fetch as well as after the commit: the fetch
             // is the slow part, and a report expiring during it would refuse
@@ -378,6 +388,7 @@ impl<'a> Session<'a> {
             let span = to - from + 1;
             let hash =
                 (to == target || to.saturating_add(span) >= final_block).then_some(&head);
+            compared = hash.is_none();
             total += self.commit_fetched(from, to, target, hash).await?;
             from = to + 1;
         }
@@ -401,13 +412,15 @@ impl<'a> Session<'a> {
         target: u64,
         keep_hash: Option<&Head>,
     ) -> anyhow::Result<usize> {
-        let logs = self.fetch(from, to).await?;
+        // Read before the logs: a reorg between the two reads then leaves
+        // the replaced fork's hash kept, which the next comparison finds.
         let hash = match keep_hash {
             Some(head) => Some(self.hash_of(head, to).await?.with_context(|| {
-                format!("block {to} is past the chain's head, which moved back while its logs were read")
+                format!("block {to} is past the chain's head, which moved back while the window was read")
             })?),
             None => None,
         };
+        let logs = self.fetch(from, to).await?;
         // A log of block `to` from another block than the one whose hash is
         // kept: the chain moved while the window was read, and the next
         // cycle reads it again.
