@@ -51,6 +51,8 @@ const ESCROW_CHAIN: u64 = 43176;
 const REFERRAL_CHAIN: u64 = 43177;
 const DEEP_CHAIN: u64 = 43178;
 const RACE_CHAIN: u64 = 43179;
+const LAG_CHAIN: u64 = 43180;
+const LOST_CHAIN: u64 = 43181;
 
 /// Anvil's `finalized` tag trails its head by 64 blocks, so under it every
 /// block of a short test can still be replaced.
@@ -375,4 +377,90 @@ async fn a_reorg_while_a_window_is_read_is_rolled_back_before_the_next() {
         .await
         .refusal();
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// A node whose head is behind the newest kept block, as a load-balanced
+/// endpoint answers now and then, is behind and not forked: no block is
+/// rolled back and no cycle fails.
+#[tokio::test]
+async fn a_head_behind_the_kept_blocks_neither_rolls_back_nor_fails() {
+    let mut reorged = Reorged::start(LAG_CHAIN).await;
+    let alice = reorged.chain.node.accounts()[1];
+    let bound = reorged
+        .chain
+        .libid
+        .bind(
+            alice,
+            proof(Handle(KnownPlatform::X, "reorg_lag"), "877"),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    let provider = &reorged.chain.node.provider;
+    provider.anvil_mine(Some(6), None).await.expect("mine");
+    reorged.index().await;
+    let indexed = reorged
+        .chain
+        .store
+        .state()
+        .await
+        .expect("the chain's row")
+        .position()
+        .cursor;
+
+    // A head below the bind: a rollback to any block the node still
+    // answers would take the bind out.
+    let relay = Relay::start(reorged.chain.node.rpc()).await;
+    relay.pin_latest(Some(bound - 1));
+    let calls = relay.count("eth_getBlockByNumber");
+    let mut following = reorged
+        .chain
+        .follow_over(&reorged.pool, REVERSIBLE, relay.url())
+        .await;
+    relay.called("eth_getBlockByNumber", calls + 9).await;
+    let state = following.watch.until(|_| true).await;
+    following.stop().await;
+
+    assert_eq!(state.window_error, None);
+    assert_eq!(state.position().cursor, indexed);
+    let resolved: HandleResolution =
+        reorged.get("/v1/resolve/handle/x/reorg_lag").await.answer();
+    assert_eq!(resolved.bindings.len(), 1, "{resolved:?}");
+}
+
+/// A node that answers no block for the newest kept one, below its head,
+/// fails the cycle and rolls nothing back: an absent block is no fork.
+#[tokio::test]
+async fn an_unanswered_kept_block_fails_the_cycle_and_rolls_nothing_back() {
+    let reorged = Reorged::start(LOST_CHAIN).await;
+    let provider = &reorged.chain.node.provider;
+    provider.anvil_mine(Some(6), None).await.expect("mine");
+    reorged.index().await;
+    let indexed = reorged
+        .chain
+        .store
+        .state()
+        .await
+        .expect("the chain's row")
+        .position()
+        .cursor
+        .expect("a cursor");
+
+    let relay = Relay::start(reorged.chain.node.rpc()).await;
+    relay.forget(Some(indexed as u64));
+    let mut following = reorged
+        .chain
+        .follow_over(&reorged.pool, REVERSIBLE, relay.url())
+        .await;
+    let state = following
+        .watch
+        .until(|state| state.window_error.is_some())
+        .await;
+    let error = state.window_error.as_deref().expect("the cycle failed");
+    assert!(error.contains("answered no block"), "{error}");
+    assert_eq!(state.position().cursor, Some(indexed));
+
+    relay.forget(None);
+    following.watch.cursor_at(indexed as u64 + 1).await;
+    following.stop().await;
 }

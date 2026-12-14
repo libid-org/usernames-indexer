@@ -1,6 +1,7 @@
 //! An HTTP relay between the indexer and anvil: it records the JSON-RPC
 //! methods the indexer calls and when, and on demand stops answering,
 //! refuses every call, answers `eth_getLogs` without the logs' block times,
+//! answers `latest` with an older block, answers one block as absent,
 //! or holds the calls that follow the `eth_getLogs` answers of the window
 //! holding a given block, so the chain can move between that window's logs
 //! and the read after them.
@@ -12,6 +13,7 @@ use std::{
 };
 
 use alloy::{
+    eips::BlockNumberOrTag,
     primitives::U64,
     rpc::types::Log,
     transports::http::reqwest,
@@ -63,6 +65,10 @@ struct Shared {
     refused: watch::Sender<bool>,
     /// Where the hold after an `eth_getLogs` answer stands.
     hold: watch::Sender<Hold>,
+    /// The block `latest` is answered with, as a node behind answers.
+    latest: watch::Sender<Option<u64>>,
+    /// The block answered as absent, as a node that lost it answers.
+    forgotten: watch::Sender<Option<u64>>,
 }
 
 /// The hold after a window's `eth_getLogs` answers. A window asks once per
@@ -102,6 +108,32 @@ struct Call {
     method: String,
 }
 
+/// An `eth_getBlockByNumber` request, which the relay may point at another
+/// block.
+#[derive(Deserialize, Serialize)]
+struct BlockCall {
+    jsonrpc: String,
+    id: u64,
+    method: String,
+    params: (BlockNumberOrTag, bool),
+}
+
+/// A block request as the switches leave it.
+enum Repointed {
+    /// The call to relay.
+    Relay(Bytes),
+    /// The answer that the block is absent.
+    Absent(Bytes),
+}
+
+/// A JSON-RPC answer naming no block.
+#[derive(Serialize)]
+struct NoBlock {
+    jsonrpc: &'static str,
+    id: u64,
+    result: Option<()>,
+}
+
 /// The part of an `eth_getLogs` request the relay reads: its one filter.
 #[derive(Deserialize)]
 struct LogsCall {
@@ -139,6 +171,8 @@ impl Relay {
             deaf: watch::Sender::new(false),
             refused: watch::Sender::new(false),
             hold: watch::Sender::new(Hold::Off),
+            latest: watch::Sender::new(None),
+            forgotten: watch::Sender::new(None),
         });
         let app = Router::new()
             .route("/", post(Shared::relay))
@@ -193,6 +227,17 @@ impl Relay {
     /// Relay every held call and every call after it.
     pub fn release(&self) {
         self.shared.hold.send_replace(Hold::Off);
+    }
+
+    /// Answer `latest` with `block` from now on, or with the chain's head
+    /// again.
+    pub fn pin_latest(&self, block: Option<u64>) {
+        self.shared.latest.send_replace(block);
+    }
+
+    /// Answer `block` as absent from now on, or as the chain holds it again.
+    pub fn forget(&self, block: Option<u64>) {
+        self.shared.forgotten.send_replace(block);
     }
 
     /// How many times the indexer has called `method` through the relay.
@@ -272,6 +317,15 @@ impl Shared {
                 .expect("the relay outlives its calls");
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
+        let call = match serde_json::from_slice::<BlockCall>(&call) {
+            Ok(block_call) => match shared.repoint(block_call) {
+                Repointed::Relay(call) => call,
+                Repointed::Absent(answer) => {
+                    return ([(CONTENT_TYPE, "application/json")], answer).into_response()
+                }
+            },
+            Err(_) => call,
+        };
         let answered = shared
             .client
             .post(shared.upstream.clone())
@@ -300,6 +354,29 @@ impl Shared {
             Ok(answer) => ([(CONTENT_TYPE, "application/json")], answer).into_response(),
             Err(error) => (StatusCode::BAD_GATEWAY, error.to_string()).into_response(),
         }
+    }
+
+    /// A block request as the switches answer it.
+    fn repoint(&self, mut call: BlockCall) -> Repointed {
+        let (block, _) = &mut call.params;
+        if let (BlockNumberOrTag::Latest, Some(pinned)) = (*block, *self.latest.borrow())
+        {
+            *block = BlockNumberOrTag::Number(pinned);
+        }
+        if let (BlockNumberOrTag::Number(number), Some(forgotten)) =
+            (*block, *self.forgotten.borrow())
+        {
+            if number == forgotten {
+                let absent = NoBlock {
+                    jsonrpc: "2.0",
+                    id: call.id,
+                    result: None,
+                };
+                let answer = serde_json::to_vec(&absent).expect("an answer serializes");
+                return Repointed::Absent(answer.into());
+            }
+        }
+        Repointed::Relay(serde_json::to_vec(&call).expect("a call serializes").into())
     }
 
     /// `answer` without the block times of the logs it carries.

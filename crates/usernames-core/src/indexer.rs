@@ -465,7 +465,10 @@ impl<'a> Session<'a> {
     /// after it. A cycle whose newest kept block is still the chain's makes no
     /// call when the head is that block or the next one, and one otherwise.
     /// A chain that replaced every kept block, the one at or below its final
-    /// block too, stops: its replay is the operator's.
+    /// block too, stops: its replay is the operator's. A head below the
+    /// newest kept block is a node behind, not a fork: nothing is compared,
+    /// and the cycle's target is below the cursor. A node that answers no
+    /// block it should hold fails the cycle, which the next one repeats.
     async fn fork(&mut self, head: &Head) -> anyhow::Result<Option<u64>> {
         let writer = &self.indexer.writer;
         let kept = writer
@@ -475,12 +478,16 @@ impl<'a> Session<'a> {
         let Some((newest, older)) = kept.split_first() else {
             return Ok(None);
         };
-        if self.hash_of(head, Self::number(newest)?).await? == Some(newest.block_hash) {
+        let newest_block = Self::number(newest)?;
+        if head.number < newest_block {
+            return Ok(None);
+        }
+        if self.held_hash(head, newest_block).await? == newest.block_hash {
             return Ok(None);
         }
         for kept in older {
             let block = Self::number(kept)?;
-            if self.hash_of(head, block).await? == Some(kept.block_hash) {
+            if self.held_hash(head, block).await? == kept.block_hash {
                 writer.begin_window().await?.roll_back(block).await?;
                 let depth = newest.block_number - kept.block_number;
                 tracing::warn!(
@@ -509,6 +516,17 @@ impl<'a> Session<'a> {
     fn number(kept: &KeptBlock) -> anyhow::Result<u64> {
         u64::try_from(kept.block_number)
             .with_context(|| format!("kept block {} is negative", kept.block_number))
+    }
+
+    /// The hash of block `number`, at or below `head`, which the node must
+    /// hold: one it answers without is a node that lost or never had it.
+    async fn held_hash(&self, head: &Head, number: u64) -> anyhow::Result<B256> {
+        self.hash_of(head, number).await?.with_context(|| {
+            format!(
+                "the node answered no block {number} below its head {}",
+                head.number
+            )
+        })
     }
 
     /// The hash of block `number` on the chain whose head is `head`: the
