@@ -1508,8 +1508,8 @@ async fn prices_list_the_coins_the_totals_are_valued_at() {
 
 /// The source's symbol is served for a listed token and a chain's own coin
 /// alone: a token the deployment does not list carries none in
-/// `/v1/prices`, `/v1/stats` or `/v1/escrow/totals`, whatever its creator
-/// named it, and is valued all the same.
+/// `/v1/prices`, `/v1/stats`, `/v1/escrow/totals` or a paged escrow list,
+/// whatever its creator named it, and is valued all the same.
 #[tokio::test]
 async fn a_symbol_names_only_a_listed_token_or_a_chains_own_coin() {
     let suite = Suite::open(&SUITE, CHAIN).await;
@@ -1540,6 +1540,9 @@ async fn a_symbol_names_only_a_listed_token_or_a_chains_own_coin() {
     let stats = api.stats().await;
     let (prices, _) = api.cached::<PriceList>("/v1/prices").await;
     let totals: AddressTotals = api.answer(&format!("/v1/escrow/totals/{HOLDER}")).await;
+    let handle: HandleAmounts = api
+        .answer(&format!("/v1/escrow/handle/x/dave?chain={CHAIN}"))
+        .await;
 
     let named = BTreeMap::from([
         (USDC, Some("USDC".to_string())),
@@ -1570,6 +1573,12 @@ async fn a_symbol_names_only_a_listed_token_or_a_chains_own_coin() {
         .map(|token| (token.token, token.symbol))
         .collect();
     assert_eq!(held, named);
+    let paged: BTreeMap<Address, Option<String>> = handle
+        .priced()
+        .into_iter()
+        .map(|(token, value)| (token, value.symbol))
+        .collect();
+    assert_eq!(paged, named);
     assert_eq!(
         totals.usd.claimable,
         usd("2005.00"),
