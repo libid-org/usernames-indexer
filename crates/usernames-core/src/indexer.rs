@@ -476,6 +476,7 @@ impl<'a> Session<'a> {
                 kept.block_number <= i64::try_from(head.number).unwrap_or(i64::MAX)
             })
             .unwrap_or(kept.len());
+        let newest_kept = kept.first().map_or(0, |kept| kept.block_number);
         let Some((newest, older)) = kept[below..].split_first() else {
             return Ok(None);
         };
@@ -487,7 +488,7 @@ impl<'a> Session<'a> {
             let block = kept.number().context("a kept block number is negative")?;
             if self.held_hash(head, block).await? == kept.block_hash {
                 writer.begin_window().await?.roll_back(block).await?;
-                let depth = newest.block_number - kept.block_number;
+                let depth = newest_kept - kept.block_number;
                 tracing::warn!(
                     block,
                     depth,
