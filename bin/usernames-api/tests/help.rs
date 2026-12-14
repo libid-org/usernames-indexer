@@ -10,7 +10,7 @@ use usernames_api::Config;
 #[test]
 fn help_never_prints_a_secret() {
     let command = Config::command();
-    for secret in ["database_url", "ens_signer_key"] {
+    for secret in ["database_url", "ens_signer_key", "alchemy_data_key"] {
         let arg = command
             .get_arguments()
             .find(|a| a.get_id() == secret)

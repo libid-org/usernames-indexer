@@ -158,6 +158,38 @@ impl Plan {
         self
     }
 
+    /// Panics if the scans of `index` descend it more than `most` times in
+    /// all, over every loop: the `Index Searches` a run plan prints. A scan
+    /// that takes several keys at once in one search counts once. Needs
+    /// [`RUN`] or [`TOUCH`] output from Postgres 18 or later, which prints
+    /// the count under every scan.
+    pub(crate) fn searching_at_most(self, index: &str, most: i64) -> Self {
+        let lines: Vec<&str> = self.text.lines().collect();
+        let counts: Vec<Option<i64>> = self
+            .scans(index)
+            .into_iter()
+            .map(|at| {
+                lines[at + 1..]
+                    .iter()
+                    .take_while(|line| !line.contains("->"))
+                    .find_map(|line| line.trim().strip_prefix("Index Searches: "))?
+                    .parse()
+                    .ok()
+            })
+            .collect();
+        let Self { name, text, .. } = &self;
+        assert!(
+            !counts.is_empty() && counts.iter().all(Option::is_some),
+            "{name} prints no Index Searches under a scan of {index}:\n{text}"
+        );
+        let searches: i64 = counts.into_iter().flatten().sum();
+        assert!(
+            searches <= most,
+            "{name} searches {index} {searches} times, more than {most}:\n{text}"
+        );
+        self
+    }
+
     /// Panics unless the plan cuts the page before it seeks `index`: no scan
     /// of it sits under the outermost `Limit`, so the join runs once per row
     /// served rather than once per row the page was cut from.

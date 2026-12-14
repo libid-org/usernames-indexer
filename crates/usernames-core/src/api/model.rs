@@ -1009,6 +1009,67 @@ pub struct Totals<T> {
     pub awaiting: T,
 }
 
+/// `GET /v1/balances/{address}`: what the address holds on each chain the
+/// API indexes, in the chain's coin, the listed tokens and the tokens
+/// `/v1/stats` prices, as the balance data provider reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddressBalances {
+    /// The address asked about.
+    pub address: Address,
+    /// Unix seconds of the oldest price the balances are valued at, as in
+    /// [`AddressTotals`]; absent when none is priced.
+    pub priced_at: Option<i64>,
+    /// False when the provider had more pages than were read: a token that
+    /// is absent then is unread, not zero. When true, an absent coin or
+    /// listed token is zero, priced or not.
+    pub complete: bool,
+    /// Every chain the API indexes, by chain id.
+    pub chains: Vec<ChainBalances>,
+}
+
+/// One chain's balances for an address.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChainBalances {
+    /// The chain.
+    pub chain_id: i64,
+    /// Whether the provider answered for it.
+    pub status: BalanceStatus,
+    /// On `ok` only: the chain's coin first, then by token; a zero balance
+    /// is absent.
+    pub tokens: Vec<TokenBalance>,
+}
+
+/// Whether a chain's balances were read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BalanceStatus {
+    /// The provider answered for the chain.
+    Ok,
+    /// The provider failed for the chain, or the call failed.
+    Failed,
+    /// The deployment names no provider network for the chain.
+    NotCovered,
+    /// No provider key is set, or the call budget is spent.
+    Unavailable,
+}
+
+/// One token an address holds on one chain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenBalance {
+    /// The token; EIP-7528 `0xEeee…EEeE` is the chain's own coin.
+    pub token: Address,
+    /// The token's symbol, as its creator wrote it: text to show, never
+    /// markup. Absent when unpriced or not plain.
+    pub symbol: Option<String>,
+    /// The token's decimals; absent when unpriced.
+    pub decimals: Option<u8>,
+    /// The balance, and its worth when the token is priced.
+    pub balance: Amount,
+}
+
 /// One bind that named a handle as its referrer, and what became of the
 /// referrer's share of the fee.
 #[serde_as]

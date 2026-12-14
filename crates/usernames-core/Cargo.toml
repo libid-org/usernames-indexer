@@ -25,6 +25,7 @@ hmac.workspace = true
 icu_properties.workspace = true
 libid-contracts.workspace = true
 libid-identity.workspace = true
+prometheus-client.workspace = true
 reqwest = { workspace = true, features = ["rustls"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
