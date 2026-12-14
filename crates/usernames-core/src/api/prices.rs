@@ -6,11 +6,11 @@
 use std::{
     collections::{
         BTreeMap,
+        BTreeSet,
         HashMap,
     },
     fmt,
     future::Future,
-    ops::RangeInclusive,
     str::FromStr,
     sync::{
         Mutex,
@@ -26,6 +26,15 @@ use std::{
 use alloy::primitives::{
     Address,
     U512,
+};
+use icu_properties::{
+    props::{
+        DefaultIgnorableCodePoint,
+        GeneralCategory,
+        GeneralCategoryGroup,
+    },
+    CodePointMapData,
+    CodePointSetData,
 };
 use serde::{
     de::{
@@ -72,6 +81,11 @@ const MAX_BODY: usize = 1 << 20;
 /// How old a held price may be and still value a token.
 const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// How far past the computation's clock a quote's time may be: the clocks
+/// of the source and the API differ by seconds, and a quote dated later
+/// than this values nothing.
+const MAX_AHEAD: Duration = Duration::from_secs(5 * 60);
+
 /// The most decimals a token may have and be priced: `10^(decimals + 16)`
 /// must fit the arithmetic.
 const MAX_DECIMALS: u32 = 77;
@@ -91,14 +105,12 @@ const PRICE_DECIMALS: u8 = 18;
 /// The longest symbol served; a token's creator writes it.
 const MAX_SYMBOL: usize = 32;
 
-/// Format characters that reorder text or take no width, which a symbol
-/// could use to pass for another: zero-width spaces and joiners, the bidi
-/// marks, embeddings, overrides and isolates.
-const HIDDEN: [RangeInclusive<char>; 3] = [
-    '\u{200B}'..='\u{200F}',
-    '\u{202A}'..='\u{202E}',
-    '\u{2066}'..='\u{2069}',
-];
+/// The general categories a symbol may not hold beside the default
+/// ignorable code points: format characters (Cf), which reorder, join or
+/// tag text without width, and the line and paragraph separators (Zl, Zp).
+const HIDDEN: GeneralCategoryGroup = GeneralCategoryGroup::Format
+    .union(GeneralCategoryGroup::LineSeparator)
+    .union(GeneralCategoryGroup::ParagraphSeparator);
 
 /// Where `/v1/stats` reads USD prices and the chains they are for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -202,12 +214,14 @@ impl PriceSource {
         Ok(url)
     }
 
-    /// What the source answers at `url`, by coin id: each coin's quote,
-    /// or `None` where the answer is not confident or does not hold.
+    /// What the source answers at `url`, by coin id: each coin's quote at
+    /// unix second `now`, or `None` where the answer is not confident or
+    /// does not hold.
     async fn prices(
         self,
         client: reqwest::Client,
         url: Url,
+        now: i64,
     ) -> Result<HashMap<String, Option<Quote>>, PriceFetchError> {
         match self {
             Self::DefiLlama => {
@@ -215,7 +229,7 @@ impl PriceSource {
                 Ok(answer
                     .coins
                     .into_iter()
-                    .map(|(id, priced)| (id, priced.quote()))
+                    .map(|(id, priced)| (id, priced.quote(now)))
                     .collect())
             }
         }
@@ -275,29 +289,41 @@ pub struct ChainNames(pub BTreeMap<i64, String>);
 
 impl ChainNames {
     /// The `named` chains whose names fit a price request's path: ASCII
-    /// letters, digits, spaces, `-`, `_` and `.`. Where names share an id
-    /// (56 is `bsc` and `binance`), the least is kept, so a reordered list
-    /// names the chain the same way.
+    /// letters, digits, spaces, `-`, `_` and `.`. A name two ids share names
+    /// neither, since the source prices it as one chain. Where names share
+    /// an id (56 is `bsc` and `binance`), the least is kept, so a reordered
+    /// list names the chain the same way.
     fn of(named: impl IntoIterator<Item = (i64, String)>) -> Self {
-        let mut chains: BTreeMap<i64, String> = BTreeMap::new();
-        for (chain_id, name) in named {
-            let usable = !name.is_empty()
-                && name.bytes().all(|b| {
-                    b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-' | b'_' | b'.')
-                });
-            if !usable {
-                continue;
+        let named: BTreeSet<(i64, String)> = named
+            .into_iter()
+            .filter(|(_, name)| Self::fits(name))
+            .collect();
+        let mut ids: BTreeMap<&str, BTreeSet<i64>> = BTreeMap::new();
+        for (chain_id, name) in &named {
+            ids.entry(name).or_default().insert(*chain_id);
+        }
+        for (name, ids) in ids.iter().filter(|(_, ids)| ids.len() > 1) {
+            tracing::warn!(
+                name,
+                ?ids,
+                "chain name given to several chain ids: none is priced"
+            );
+        }
+        let mut chains = BTreeMap::new();
+        for (chain_id, name) in &named {
+            if ids.get(name.as_str()).is_some_and(|ids| ids.len() == 1) {
+                chains.entry(*chain_id).or_insert_with(|| name.clone());
             }
-            chains
-                .entry(chain_id)
-                .and_modify(|held| {
-                    if name < *held {
-                        held.clone_from(&name);
-                    }
-                })
-                .or_insert(name);
         }
         Self(chains)
+    }
+
+    /// Whether `name` fits a price request's path.
+    fn fits(name: &str) -> bool {
+        !name.is_empty()
+            && name.bytes().all(|b| {
+                b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-' | b'_' | b'.')
+            })
     }
 
     /// The source's name for `chain_id`.
@@ -468,24 +494,32 @@ struct Answer {
 
 impl Priced {
     /// The symbol as served: at most [`MAX_SYMBOL`] characters, none of
-    /// them a control character or one that reorders or hides text.
+    /// them a control character, a default ignorable code point or one in
+    /// [`HIDDEN`], which a symbol could use to pass for another.
     pub fn symbol(&self) -> Option<String> {
+        let ignorable = CodePointSetData::new::<DefaultIgnorableCodePoint>();
+        let category = CodePointMapData::<GeneralCategory>::new();
         self.symbol
             .as_deref()
             .filter(|symbol| {
                 symbol.chars().count() <= MAX_SYMBOL
                     && !symbol.chars().any(|c| {
-                        c.is_control() || HIDDEN.iter().any(|hidden| hidden.contains(&c))
+                        c.is_control()
+                            || ignorable.contains(c)
+                            || HIDDEN.contains(category.get(c))
                     })
             })
             .map(str::to_string)
     }
 
-    /// The quote this answer gives, when it is confident and every field
-    /// holds.
-    fn quote(&self) -> Option<Quote> {
+    /// The quote this answer gives at unix second `now`, when it is
+    /// confident, dated no later than [`MAX_AHEAD`] past `now`, and every
+    /// field holds.
+    fn quote(&self, now: i64) -> Option<Quote> {
         let decimals = self.decimals.filter(|d| *d <= u64::from(MAX_DECIMALS))?;
-        if self.confidence? < CONFIDENCE {
+        if self.confidence? < CONFIDENCE
+            || self.timestamp > now.saturating_add(MAX_AHEAD.as_secs() as i64)
+        {
             return None;
         }
         Some(Quote {
@@ -708,7 +742,8 @@ impl Prices {
     /// now on the chains the source lists. A coin the source prices with
     /// confidence takes the new quote, and one it answers otherwise is not
     /// valued until it is again; a request that fails keeps the quotes of
-    /// its coins. A quote older than a day values nothing. Each listed chain
+    /// its coins. A quote older than a day, or dated more than
+    /// [`MAX_AHEAD`] past now, values nothing. Each listed chain
     /// keeps its priced `listed` coins and the [`KEPT_PER_CHAIN`] other
     /// priced coins that moved the most USD; the rest, and every coin of a
     /// chain the list no longer names, are forgotten and not valued.
@@ -726,11 +761,12 @@ impl Prices {
             .collect();
         let mut asked: Vec<&String> = ids.keys().collect();
         asked.sort();
+        let now = unix_now();
         let mut requests = JoinSet::new();
         for batch in asked.chunks(BATCH) {
             let url = self.source.price_url(&self.endpoints.prices, batch);
             let (source, client) = (self.source, self.client.clone());
-            requests.spawn(async move { source.prices(client, url?).await });
+            requests.spawn(async move { source.prices(client, url?, now).await });
         }
         let mut fresh = HashMap::new();
         while let Some(answer) = requests.join_next().await {

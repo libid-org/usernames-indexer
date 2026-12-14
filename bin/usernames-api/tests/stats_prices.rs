@@ -274,6 +274,16 @@ impl MockSource {
         drop(book);
     }
 
+    /// The chain list also names `chain_id` as `name` from now on.
+    fn list(&self, chain_id: i64, name: &str) {
+        let mut book = self.book.lock().expect("the book");
+        book.chains.push(ListedChain {
+            chain_id,
+            name: name.to_string(),
+        });
+        drop(book);
+    }
+
     /// The chain list leaves the suite's chain out from now on.
     fn unlist(&self) {
         let mut book = self.book.lock().expect("the book");
@@ -1070,6 +1080,76 @@ async fn a_price_older_than_a_day_is_not_used() {
         .router()
         .stats()
         .await;
+    assert_eq!(stats.priced_at, None);
+    assert_eq!(
+        stats.chain(CHAIN).total.escrow.deposits.tokens,
+        [TokenFlow::unpriced(NATIVE, ether(10).to())]
+    );
+    suite.store().forget().await;
+    suite.done();
+}
+
+/// A price dated more than five minutes past the API's clock values
+/// nothing, and one a minute ahead still does: the two clocks differ by
+/// seconds.
+#[tokio::test]
+async fn a_price_dated_ahead_of_the_clock_is_not_used() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let mock = MockSource::start().await;
+    mock.price(
+        NATIVE,
+        Coin {
+            timestamp: now() + 10 * 60,
+            ..Coin::priced(2000.0, 18, "ETH")
+        },
+    );
+    suite
+        .apply(10, NamesEvent::deposited(NATIVE, SENDER, ether(10)))
+        .await;
+    let api = || {
+        AppState::new(Store::new(suite.pool.clone()))
+            .pricing(mock.source())
+            .router()
+    };
+
+    let ahead = api().stats().await;
+    assert_eq!(ahead.priced_at, None);
+    assert_eq!(
+        ahead.chain(CHAIN).total.escrow.deposits.tokens,
+        [TokenFlow::unpriced(NATIVE, ether(10).to())]
+    );
+
+    mock.price(
+        NATIVE,
+        Coin {
+            timestamp: now() + 60,
+            ..Coin::priced(2000.0, 18, "ETH")
+        },
+    );
+    let close = api().stats().await;
+    assert_eq!(close.chain(CHAIN).total.escrow.deposits.usd, usd("2000.00"));
+    suite.store().forget().await;
+    suite.done();
+}
+
+/// A chain name the source's list gives two chain ids prices neither: the
+/// source answers it as one chain, so nothing is asked under it.
+#[tokio::test]
+async fn a_name_two_chains_share_prices_neither() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let mock = MockSource::start().await;
+    mock.price(NATIVE, Coin::priced(2000.0, 18, "ETH"));
+    mock.list(CHAIN + 1, CHAIN_NAME);
+    suite
+        .apply(10, NamesEvent::deposited(NATIVE, SENDER, ether(10)))
+        .await;
+
+    let stats = AppState::new(Store::new(suite.pool.clone()))
+        .pricing(mock.source())
+        .router()
+        .stats()
+        .await;
+    assert_eq!(mock.asked(), Vec::<String>::new());
     assert_eq!(stats.priced_at, None);
     assert_eq!(
         stats.chain(CHAIN).total.escrow.deposits.tokens,

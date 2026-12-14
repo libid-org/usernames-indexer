@@ -144,6 +144,52 @@ fn a_symbol_is_served_only_short_and_without_control_characters() {
     assert_eq!(symbol("US\u{202E}DC"), None);
     assert_eq!(symbol("US\u{200B}DC"), None);
     assert_eq!(symbol("US\u{2066}DC"), None);
+    for hidden in [
+        '\u{00AD}',
+        '\u{180E}',
+        '\u{2028}',
+        '\u{2029}',
+        '\u{2060}',
+        '\u{2064}',
+        '\u{FE00}',
+        '\u{FE0F}',
+        '\u{FEFF}',
+        '\u{E0001}',
+        '\u{E007F}',
+        '\u{E0100}',
+        '\u{E01EF}',
+        '\u{034F}',
+        '\u{180B}',
+        '\u{180D}',
+        '\u{180F}',
+        '\u{206A}',
+        '\u{206F}',
+        '\u{061C}',
+        '\u{115F}',
+        '\u{1160}',
+        '\u{17B4}',
+        '\u{17B5}',
+        '\u{3164}',
+        '\u{FFA0}',
+        '\u{FFF9}',
+        '\u{FFFA}',
+        '\u{FFFB}',
+    ] {
+        assert_eq!(
+            symbol(&format!("US{hidden}DC")),
+            None,
+            "{:04X}",
+            u32::from(hidden)
+        );
+    }
+    for shown in [
+        "US\u{00AE}DC",
+        "\u{039E}ETH",
+        "\u{20AC}URC",
+        "\u{0414}\u{0418}\u{0412}",
+    ] {
+        assert_eq!(symbol(shown).as_deref(), Some(shown));
+    }
 }
 
 /// A known coin of chain 1 with 18 decimals, priced at `dollars` at
