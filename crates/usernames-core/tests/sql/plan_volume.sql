@@ -93,6 +93,9 @@ FROM generate_series(1, 1000) i;
 INSERT INTO names.handle_nodes (chain_id, handle_node, platform_id, handle)
 SELECT 1, handle_node, platform_id, md5(handle_node::text)
 FROM names.handles WHERE chain_id = 1;
+UPDATE names.handles h SET handle = v.handle
+FROM names.handle_nodes v
+WHERE v.chain_id = h.chain_id AND v.handle_node = h.handle_node;
 -- Escrow slots on five chains, as on mainnet, one of the tokens the probes'
 -- 0xee..ee: a list on one chain and in one token then has the other chains'
 -- slots of that token to pass if it seeks across them.
@@ -161,8 +164,25 @@ SELECT 1, 10000 + i, 3, 10000 + i, sha256('spam node'::bytea),
        CASE WHEN i % 2 = 0 THEN 'held' ELSE 'claimed' END,
        decode(repeat('ee', 20), 'hex'), 0
 FROM generate_series(1, 10000) i;
+-- A busy sender, 0x5a..5a: 5000 deposits over the five chains, each with
+-- its history row. A history page that walked its rows would read them all,
+-- and over several chains a read that skips over the key's leading chain
+-- pays a descent per chain, as in production.
+INSERT INTO names.events
+    (chain_id, block_number, log_index, tx_hash, block_time, kind, handle_node,
+     token, sender, round, amount, refundable_at)
+SELECT 1 + i % 5, 20000 + i, 0, sha256(('busy' || i)::bytea), 20000 + i,
+       'deposited', sha256(('node' || i % 1000)::bytea),
+       substring(sha256(('token' || i % 5)::bytea) FROM 1 FOR 20),
+       decode(repeat('5a', 20), 'hex'), 0, i, i
+FROM generate_series(1, 5000) i;
+INSERT INTO names.address_events
+    (chain_id, address, block_number, log_index, block_time, roles)
+SELECT 1 + i % 5, decode(repeat('5a', 20), 'hex'), 20000 + i, 0, 20000 + i,
+       ARRAY['sender']
+FROM generate_series(1, 5000) i;
 -- Vacuum moves a GIN index's pending entries into it; the rows above wait there.
-SELECT gin_clean_pending_list('names.handle_nodes_handle_trgm_idx');
+SELECT gin_clean_pending_list('names.handles_handle_trgm_idx');
 ANALYZE names.handles, names.ids, names.published, names.events,
         names.address_events, names.handle_nodes,
         names.escrow_held, names.escrow_refundable, names.referrals;
@@ -224,3 +244,20 @@ FROM generate_series(0, 5) chain, generate_series(1, 20) w,
                                 ELSE 'users' END AS measure) m;
 ANALYZE names.stats_counts, names.stats_totals, names.stats_wallet_days,
         names.stats_firsts;
+-- A lopsided sender, 0x6c..6c: its 10 oldest deposits on chain 1 and 5000
+-- newer ones on chain 2, after the statistics, as an address outside them
+-- looks: the planner sizes it at a few rows on either index.
+INSERT INTO names.events
+    (chain_id, block_number, log_index, tx_hash, block_time, kind, handle_node,
+     token, sender, round, amount, refundable_at)
+SELECT CASE WHEN i <= 10 THEN 1 ELSE 2 END, 30000 + i, 0,
+       sha256(('lopsided' || i)::bytea), 30000 + i, 'deposited',
+       sha256(('node' || i % 1000)::bytea),
+       substring(sha256(('token' || i % 5)::bytea) FROM 1 FOR 20),
+       decode(repeat('6c', 20), 'hex'), 0, i, i
+FROM generate_series(1, 5010) i;
+INSERT INTO names.address_events
+    (chain_id, address, block_number, log_index, block_time, roles)
+SELECT CASE WHEN i <= 10 THEN 1 ELSE 2 END, decode(repeat('6c', 20), 'hex'),
+       30000 + i, 0, 30000 + i, ARRAY['sender']
+FROM generate_series(1, 5010) i;

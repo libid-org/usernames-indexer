@@ -2310,6 +2310,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
 
 [[package]]
+name = "dtoa"
+version = "1.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c3cf4824e2d5f025c7b531afcb2325364084a16806f6d47fbc1f5fbd9960590"
+
+[[package]]
 name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3471,9 +3477,9 @@ checksum = "d6e87edb239e45fe0817b7ab55d143bb5b06b26ad24f73a9b2c2a43908e5c80e"
 
 [[package]]
 name = "libid-signer"
-version = "0.7.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "457ce8cc5e54d6a6beac191d9d76675cb4de84a612d1f445742439d08dd34ffa"
+checksum = "e80eabee664fafadb3f290680b2ea0e6c336f4979d5870f30ef26c8357d307d6"
 dependencies = [
  "alloy",
  "aws-config",
@@ -4009,6 +4015,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "prometheus-client"
+version = "0.25.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6d150ad7bf80e60f45769d18a0a8c01028ab8f56355f33ed7bfce3a31f82e696"
+dependencies = [
+ "dtoa",
+ "itoa",
+ "parking_lot",
+ "prometheus-client-derive-encode",
+]
+
+[[package]]
+name = "prometheus-client-derive-encode"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01e34894696ff94f64a20c2c373a6440903e9c2789a303d68ec6e6f953f890e4"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.3",
 ]
 
 [[package]]
@@ -5659,7 +5688,7 @@ checksum = "daf8dba3b7eb870caf1ddeed7bc9d2a049f3cfdfae7cb521b087cc33ae4c49da"
 
 [[package]]
 name = "usernames-api"
-version = "0.13.1"
+version = "0.17.1"
 dependencies = [
  "alloy",
  "anyhow",
@@ -5673,9 +5702,11 @@ dependencies = [
  "humantime",
  "libid-contracts 0.25.0",
  "libid-signer",
+ "prometheus-client",
  "serde",
  "serde_json",
  "sqlx",
+ "tempfile",
  "tokio",
  "tokio-util",
  "tower",
@@ -5689,7 +5720,7 @@ dependencies = [
 
 [[package]]
 name = "usernames-core"
-version = "0.13.1"
+version = "0.17.1"
 dependencies = [
  "alloy",
  "alloy-primitives",
@@ -5704,6 +5735,7 @@ dependencies = [
  "libid-contracts 0.25.0",
  "libid-identity",
  "libid-profiles",
+ "prometheus-client",
  "reqwest",
  "serde",
  "serde_json",
@@ -5724,7 +5756,7 @@ dependencies = [
 
 [[package]]
 name = "usernames-fixtures"
-version = "0.13.1"
+version = "0.17.1"
 dependencies = [
  "alloy",
  "axum",
@@ -5743,7 +5775,7 @@ dependencies = [
 
 [[package]]
 name = "usernames-indexer"
-version = "0.13.1"
+version = "0.17.1"
 dependencies = [
  "alloy",
  "anyhow",

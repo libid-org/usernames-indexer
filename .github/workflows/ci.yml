@@ -53,7 +53,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
 
-      - run: cargo check --all-targets
+      - run: cargo check --locked --all-targets
 
   test:
     name: Clippy and tests
@@ -61,7 +61,8 @@ jobs:
     timeout-minutes: 45
     services:
       postgres:
-        image: postgres:16-alpine
+        # postgres:18.7-alpine, 2026-12-13
+        image: postgres:18.7-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
         env:
           POSTGRES_DB: usernames
           POSTGRES_USER: usernames
@@ -92,9 +93,9 @@ jobs:
           version: ${{ env.FOUNDRY_VERSION }}
 
       - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       # The integration tests need the service database; DATABASE_URL is set
       # job-wide, so nothing here skips.
       - name: Tests
-        run: cargo test --all
+        run: cargo test --locked --all

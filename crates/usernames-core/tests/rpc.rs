@@ -222,8 +222,7 @@ async fn an_unanswered_read_is_sent_once() {
 #[test]
 fn only_an_http_endpoint_parses() {
     for rpc in ["https://node.example/rpc", "http://127.0.0.1:8545/"] {
-        let parsed: RpcUrl = rpc.parse().expect("an http(s) URL");
-        assert_eq!(parsed.to_string(), rpc);
+        rpc.parse::<RpcUrl>().expect("an http(s) URL");
     }
     for rpc in [
         "wss://node.example/rpc",
@@ -253,6 +252,50 @@ fn a_redacted_error_names_the_endpoint_by_its_setting() {
     let stored = rpc.redact(&error);
     assert!(!stored.contains("secret"), "{stored}");
     assert!(stored.contains("<RPC_URL>"), "{stored}");
+}
+
+/// An HTTP client's error names the URL it called without its
+/// `user:password@`, and its path still holds the key.
+#[test]
+fn a_redacted_error_names_an_endpoint_with_userinfo_by_its_setting() {
+    let rpc: RpcUrl = "http://u:MARKER-A@127.0.0.1:1/v2/MARKER-B"
+        .parse()
+        .expect("an http URL");
+    let error =
+        anyhow::anyhow!("error sending request for url (http://127.0.0.1:1/v2/MARKER-B)");
+    let stored = rpc.redact(&error);
+    assert!(!stored.contains("MARKER"), "{stored}");
+    assert!(stored.contains("<RPC_URL>"), "{stored}");
+}
+
+/// The setting reads whatever it is given, so no parser quotes it, and
+/// neither the setting, its endpoint nor its refusal prints any of it.
+#[test]
+fn an_rpc_setting_prints_none_of_its_url() {
+    let printed = |given: &str| {
+        let Ok(setting) = given.parse::<RpcUrlSetting>();
+        assert_eq!(format!("{setting:?}"), "<RPC_URL>");
+        setting
+            .url()
+            .map(|url| format!("{url:?}"))
+            .map_err(|refused| {
+                let shown = format!("{refused} {refused:?}");
+                assert!(!shown.contains("MARKER"), "{shown}");
+                refused
+            })
+    };
+    assert_eq!(
+        printed("https://u:MARKER-A@node.example/v2/MARKER-B").ok(),
+        Some("<RPC_URL>".to_string())
+    );
+    assert!(matches!(
+        printed("wss://u:MARKER-A@node.example/v2/MARKER-B"),
+        Err(RpcUrlError::Scheme(_))
+    ));
+    assert!(matches!(
+        printed("MARKER-C, not a URL"),
+        Err(RpcUrlError::Url(_))
+    ));
 }
 
 /// An endpoint that takes the connection and never answers fails each

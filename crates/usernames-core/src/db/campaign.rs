@@ -31,7 +31,7 @@ use super::{
 pub const CAMPAIGN_DEADLINE: Duration = Duration::from_secs(20);
 
 /// Postgres' code for a statement its `statement_timeout` cancelled.
-const QUERY_CANCELED: &str = "57014";
+pub const QUERY_CANCELED: &str = "57014";
 
 /// Why a batch's reach or activity has no answer.
 #[derive(Debug, thiserror::Error)]

@@ -12,6 +12,7 @@
 //! version-bump re-index — converges instead of counting an event twice.
 
 use std::{
+    str::FromStr,
     sync::LazyLock,
     time::Duration,
 };
@@ -27,7 +28,10 @@ use sqlx::{
         MigrateError,
         Migrator,
     },
-    postgres::PgPoolOptions,
+    postgres::{
+        PgConnectOptions,
+        PgPoolOptions,
+    },
     types::Json,
     Connection,
     PgPool,
@@ -61,6 +65,7 @@ pub mod page;
 pub mod reads;
 pub mod referral;
 pub mod referrals;
+pub mod search;
 // Each statement is named by its file under `sql/`, which says what it does.
 #[allow(missing_docs)]
 pub mod sql;
@@ -106,16 +111,21 @@ pub use self::{
         HandleNodeRow,
         HandleRow,
         IdentityRow,
-        Search,
-        SearchRow,
     },
     referral::{
         CodeOwner,
+        ReferrerNode,
         ReferrerRow,
     },
     referrals::{
         ReferralRow,
         Referrer,
+    },
+    search::{
+        Search,
+        SearchCursor,
+        SearchGroup,
+        SearchRow,
     },
     stats::{
         Candidate,
@@ -367,6 +377,12 @@ pub const INDEXER_CONNECTIONS: u32 = 2;
 /// The most connections the read API's pool opens unless configured.
 pub const DEFAULT_API_CONNECTIONS: u32 = 10;
 
+/// How long one statement of the read API may run unless configured: far
+/// above what a read takes, so only a runaway statement reaches it, and below
+/// [`crate::api::STATS_DEADLINE`], so a stopped statement frees its
+/// connection before a request waiting on it gives up.
+pub const DEFAULT_API_STATEMENT_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Connect and build the schema on an empty database, or check the one there.
 pub async fn connect_and_migrate(database_url: &str) -> Result<PgPool, ConnectError> {
     let pool = PgPoolOptions::new()
@@ -377,18 +393,28 @@ pub async fn connect_and_migrate(database_url: &str) -> Result<PgPool, ConnectEr
     Ok(pool)
 }
 
-/// Connect without touching the schema, opening at most `max_connections`.
+/// Connect without touching the schema, opening at most `max_connections`,
+/// each session's statements stopped after `statement_timeout`.
 ///
 /// For the read API: the indexer owns the schema and migrates it, so the API's
 /// role needs no right to change it. On a reader started before the schema
 /// exists, queries fail until the indexer has migrated it.
+///
+/// The timeout is a startup parameter of every connection, so no session of
+/// the pool runs a statement without it. A transaction that sets its own,
+/// as the stats and campaign reads do, keeps that one until it ends.
 pub async fn connect(
     database_url: &str,
     max_connections: u32,
+    statement_timeout: Duration,
 ) -> Result<PgPool, sqlx::Error> {
+    let options = PgConnectOptions::from_str(database_url)?.options([(
+        "statement_timeout",
+        statement_timeout.as_millis().to_string(),
+    )]);
     PgPoolOptions::new()
         .max_connections(max_connections)
-        .connect(database_url)
+        .connect_with(options)
         .await
 }
 

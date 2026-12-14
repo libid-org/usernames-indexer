@@ -2,7 +2,8 @@
 //! in USD where a token is priced. The totals are computed at most once per
 //! time to live, [`STATS_TTL`] by default, however many requests arrive; a
 //! page of days is read per request, its size capped, and names and values
-//! tokens as the totals being served do.
+//! tokens as the totals being served do. `GET /v1/prices` serves the prices
+//! those totals are valued at.
 
 use std::{
     collections::BTreeMap,
@@ -22,7 +23,10 @@ use alloy::primitives::{
 use axum::{
     body::Bytes,
     extract::State,
-    http::header::CONTENT_TYPE,
+    http::header::{
+        CACHE_CONTROL,
+        CONTENT_TYPE,
+    },
     response::{
         IntoResponse,
         Response,
@@ -51,6 +55,7 @@ use super::{
         OtherTokens,
         PlatformHandles,
         PlatformLinks,
+        PriceList,
         RegistrationFees,
         Stats,
         StatsDays,
@@ -97,6 +102,11 @@ pub const STATS_TTL: Duration = Duration::from_secs(5 * 60);
 /// How long one computation may take by default, its statements together.
 /// The lock is held through it, and every request behind it waits that long.
 pub const STATS_DEADLINE: Duration = Duration::from_secs(30);
+
+/// How long a browser-facing request may take by default before the API
+/// answers it with a refusal: past [`STATS_DEADLINE`], so a request waiting
+/// behind a stats computation is answered by the computation first.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// `GET /v1/stats` — totals per chain and across them, from one snapshot of
 /// the store.
@@ -152,6 +162,21 @@ pub(crate) async fn days(
     })
 }
 
+/// `GET /v1/prices` — the coin prices the served totals are valued at,
+/// cached by clients for as long as the totals are served. A failed
+/// computation answers its error, uncached, never an empty list.
+pub(crate) async fn prices(State(state): State<AppState>) -> Response {
+    let cache = state.stats.cache_control();
+    match state.served_stats().await {
+        Ok(served) => (
+            [(CACHE_CONTROL, cache)],
+            Json(PriceList::from(&*served.quotes)),
+        )
+            .into_response(),
+        Err(error) => ([(CACHE_CONTROL, "no-store".to_string())], error).into_response(),
+    }
+}
+
 impl AppState {
     /// The prices the served totals hold, to value amounts on a request
     /// path without asking the source: none, with a warning, when the
@@ -171,9 +196,11 @@ impl AppState {
         let AppState {
             store,
             prices,
+            listed_tokens,
             fee_receivers,
             stats,
             max_lag_blocks: _,
+            balances: _,
         } = self;
         let deadline = stats.deadline;
         stats
@@ -188,7 +215,9 @@ impl AppState {
                 let (snapshot, quotes) = store
                     .stats(&listing, deadline, |candidates| async move {
                         match prices.as_deref() {
-                            Some(source) => source.quotes(&candidates).await,
+                            Some(source) => {
+                                source.quotes(&candidates, &listed_tokens).await
+                            }
                             None => Quotes::default(),
                         }
                     })
@@ -301,6 +330,11 @@ impl StatsCache {
             ttl,
             deadline,
         }
+    }
+
+    /// The `Cache-Control` of an answer it serves: public, for its `ttl`.
+    fn cache_control(&self) -> String {
+        format!("public, max-age={}", self.ttl.as_secs())
     }
 
     /// The answer, from `compute` when none younger than the cache's `ttl`

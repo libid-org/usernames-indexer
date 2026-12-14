@@ -17,6 +17,8 @@ use sqlx::PgConnection;
 use crate::{
     explain,
     Plan,
+    RUN,
+    TOUCH,
 };
 use usernames_core::db::history::*;
 /// The histories' reads, planned.
@@ -35,10 +37,11 @@ impl HistoryPlans for PgConnection {
             block_number: 10,
             log_index: 0,
         });
+        let limit = 20;
         let page = |chain, before| Page {
             chain,
             before,
-            limit: 20,
+            limit,
         };
         let across: &[&str] = &["address_events_history_idx"];
         let one: &[&str] = &["address_events_pkey"];
@@ -87,6 +90,71 @@ impl HistoryPlans for PgConnection {
             ),
         ] {
             plans.push(Plan::of(self, name, Some(seeks), statement).await);
+        }
+        // The volume's busy sender: a page reads its own rows and the one
+        // that proves more exist, however many the address holds.
+        let busy = Address::repeat_byte(0x5a);
+        let midway = Some(HistoryCursor {
+            block_time: 22_500,
+            chain_id: 3,
+            block_number: 22_500,
+            log_index: 0,
+        });
+        for (name, seeks, statement) in [
+            (
+                "a busy address's history",
+                across,
+                page(None, None).address_lookup(RUN, busy),
+            ),
+            (
+                "a busy address's history, past a cursor",
+                across,
+                page(None, midway).address_lookup(RUN, busy),
+            ),
+            (
+                "a busy address's history, one chain",
+                one,
+                page(Some(1), None).address_lookup(RUN, busy),
+            ),
+            (
+                "a busy address's history, one chain, past a cursor",
+                one,
+                page(Some(1), midway).address_lookup(RUN, busy),
+            ),
+        ] {
+            plans.push(
+                Plan::of(self, name, Some(seeks), statement)
+                    .await
+                    .reading_at_most("address_events_history_idx", limit + 1)
+                    .reading_at_most("address_events_pkey", limit + 1),
+            );
+        }
+        // The volume's lopsided sender, which the statistics have not seen:
+        // its page on the chain where it holds few rows touches a few pages
+        // of the key, not every entry it holds on the other chain.
+        let lopsided = Address::repeat_byte(0x6c);
+        let newest_few = Some(HistoryCursor {
+            block_time: 30_005,
+            chain_id: 1,
+            block_number: 30_005,
+            log_index: 0,
+        });
+        for (name, statement) in [
+            (
+                "a lopsided address's history, one chain",
+                page(Some(1), None).address_lookup(TOUCH, lopsided),
+            ),
+            (
+                "a lopsided address's history, one chain, past a cursor",
+                page(Some(1), newest_few).address_lookup(TOUCH, lopsided),
+            ),
+        ] {
+            plans.push(
+                Plan::of(self, name, Some(one), statement)
+                    .await
+                    .touching_at_most("address_events_pkey", 10)
+                    .touching_at_most("address_events_history_idx", 10),
+            );
         }
 
         let on_chain = ChainEvents {

@@ -182,7 +182,9 @@ CREATE INDEX ids_owner_chain_idx
 -- Mirrors handleBindings plus idNodeByHandle: one row per handle node ever
 -- bound. owner NULL mirrors the contract's address(0) after HandleRetired;
 -- the observed_at watermark survives retirement, because the contract keeps
--- it to refuse older proofs from retaking the node.
+-- it to refuse older proofs from retaking the node. `handle` is the node's
+-- disclosed text from handle_nodes, set once by whichever of the bind and
+-- the reveal comes second, so search reads liveness and text in one row.
 CREATE TABLE names.handles (
     chain_id         BIGINT      NOT NULL,
     handle_node      BYTEA       NOT NULL,
@@ -191,6 +193,7 @@ CREATE TABLE names.handles (
     observed_at      BIGINT      NOT NULL,
     ceremony_version BIGINT      NOT NULL,   -- of the last binding at this node
     id_node          BYTEA       NOT NULL,   -- idNodeByHandle back-pointer
+    handle           TEXT COLLATE "C",       -- handle_nodes.handle, once disclosed
     PRIMARY KEY (chain_id, handle_node)
 );
 CREATE INDEX handles_node_chain_idx
@@ -202,6 +205,24 @@ CREATE INDEX handles_owner_chain_node_idx
 -- stats_handles: the live handles in its group order.
 CREATE INDEX handles_live_idx
     ON names.handles (chain_id, platform_id, owner)
+    WHERE owner IS NOT NULL;
+-- Search over live, disclosed handles, shortest first: an exact or prefix
+-- match seeks one length at a time, and a page resumes after the last key
+-- it served. The second serves a search on one platform.
+CREATE INDEX handles_search_idx
+    ON names.handles (length(handle), handle, chain_id, handle_node)
+    WHERE owner IS NOT NULL AND handle IS NOT NULL;
+CREATE INDEX handles_platform_search_idx
+    ON names.handles (platform_id, length(handle), handle, chain_id, handle_node)
+    WHERE owner IS NOT NULL AND handle IS NOT NULL;
+-- The planner reads no statistics from a partial index's expressions, and
+-- without the lengths' spread it takes a length for a handful of rows and
+-- sorts all of a long one where it should read the index in order.
+CREATE STATISTICS handles_handle_length_stats ON (length(handle)) FROM names.handles;
+-- Substring and fuzzy search over live handles: LIKE '%q%' and pg_trgm
+-- similarity.
+CREATE INDEX handles_handle_trgm_idx
+    ON names.handles USING gin (handle gin_trgm_ops)
     WHERE owner IS NOT NULL;
 
 -- Every handle node an event named with its platform: a bind,
@@ -216,9 +237,6 @@ CREATE TABLE names.handle_nodes (
     handle      TEXT,
     PRIMARY KEY (chain_id, handle_node)
 );
--- Substring and fuzzy search: pg_trgm similarity and LIKE '%q%'.
-CREATE INDEX handle_nodes_handle_trgm_idx
-    ON names.handle_nodes USING gin (handle gin_trgm_ops);
 -- A handle node's platform and text on every chain, for the histories and
 -- escrow amounts asked by node.
 CREATE INDEX handle_nodes_node_chain_idx

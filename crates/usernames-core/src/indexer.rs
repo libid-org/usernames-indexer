@@ -30,6 +30,7 @@ use self::head::Head;
 pub use self::rpc::{
     RpcUrl,
     RpcUrlError,
+    RpcUrlSetting,
 };
 use crate::{
     chain::Contracts,

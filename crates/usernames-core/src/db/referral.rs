@@ -8,6 +8,7 @@ use alloy::primitives::{
 use sqlx::QueryBuilder;
 
 use super::{
+    reads::HandleText,
     sql,
     Statement,
     Store,
@@ -26,6 +27,31 @@ pub struct ReferrerRow {
     /// Its text, where the holder published it as its name and the chain
     /// disclosed it.
     pub published_handle: Option<String>,
+    /// Its text, once any chain disclosed it: a reveal, a publish or a
+    /// payment to the handle by text through the escrow.
+    pub handle: Option<String>,
+}
+
+/// A referrer's handle node, read on every chain that bound it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReferrerNode(pub B256);
+
+impl ReferrerNode {
+    /// The node's rows by chain, each with the text any chain disclosed,
+    /// behind `prefix`.
+    pub fn lookup(&self, prefix: &str) -> Statement {
+        let mut statement =
+            QueryBuilder::new(format!("{prefix}{}", sql::REFERRAL_CODE_REFERRER));
+        statement
+            .push(HandleText {
+                node: "h.handle_node",
+                alias: "t",
+            })
+            .push(" WHERE h.handle_node = ")
+            .push_bind(self.0)
+            .push(" ORDER BY h.chain_id");
+        statement
+    }
 }
 
 /// What a referral code names among the bound handle nodes.
@@ -95,8 +121,9 @@ impl Store {
 
     /// `node` on every chain that bound it, by chain.
     pub async fn referrer(&self, node: B256) -> Result<Vec<ReferrerRow>, sqlx::Error> {
-        sqlx::query_as(sql::REFERRAL_CODE_REFERRER)
-            .bind(node)
+        ReferrerNode(node)
+            .lookup("")
+            .build_query_as()
             .fetch_all(&self.pool)
             .await
     }

@@ -2,16 +2,13 @@
 
 use alloy::primitives::B256;
 use usernames_core::{
-    db::sql,
+    db::ReferrerNode,
     referral::Code,
 };
 
 use sqlx::PgConnection;
 
-use crate::{
-    explain,
-    Plan,
-};
+use crate::Plan;
 
 /// The referral codes' reads, planned.
 pub(crate) trait ReferralPlans {
@@ -33,20 +30,20 @@ impl ReferralPlans for PgConnection {
                 Plan::of(self, name, Some(owner), code.owner_lookup("EXPLAIN ")).await,
             );
         }
-        let text: Vec<String> = sqlx::query_scalar(&explain(sql::REFERRAL_CODE_REFERRER))
-            .bind(B256::repeat_byte(3))
-            .fetch_all(&mut *self)
-            .await
-            .expect("a referrer's plan");
-        plans.push(Plan {
-            name: "a referrer",
-            seeks: Some(&[
-                "handles_node_chain_idx",
-                "published_pkey",
-                "handle_nodes_pkey|handle_nodes_node_chain_idx",
-            ]),
-            text: text.join("\n"),
-        });
+        plans.push(
+            Plan::of(
+                self,
+                "a referrer",
+                Some(&[
+                    "handles_node_chain_idx",
+                    "published_pkey",
+                    "handle_nodes_pkey|handle_nodes_node_chain_idx",
+                    "handle_nodes_node_chain_idx",
+                ]),
+                ReferrerNode(B256::repeat_byte(3)).lookup("EXPLAIN "),
+            )
+            .await,
+        );
         plans
     }
 }

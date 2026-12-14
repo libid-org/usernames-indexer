@@ -40,6 +40,7 @@ use usernames_core::{
         HandleHistory,
         HandleResolution,
         Stats,
+        Status,
     },
     db::{
         self,
@@ -51,6 +52,7 @@ use usernames_core::{
     indexer::{
         Indexer,
         IndexerConfig,
+        RpcUrl,
     },
     nodes::KnownPlatform,
 };
@@ -159,8 +161,13 @@ impl Chain {
 
     /// Run the indexer over the relay.
     fn run(&self, config: IndexerConfig) -> Running {
+        self.run_over(self.relay.url(), config)
+    }
+
+    /// Run the indexer over `rpc`.
+    fn run_over(&self, rpc: RpcUrl, config: IndexerConfig) -> Running {
         let cancel = CancellationToken::new();
-        let indexer = Indexer::new(self.writer.clone(), self.relay.url(), config);
+        let indexer = Indexer::new(self.writer.clone(), rpc, config);
         let task = tokio::spawn(indexer.run(cancel.clone()));
         Running { cancel, task }
     }
@@ -331,10 +338,17 @@ async fn a_deaf_endpoint_is_left_and_the_next_session_catches_up() {
     chain.wait_for_index(chain.head().await - 2).await;
 
     let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
-    // The next poll asks for the head, and nothing answers.
+    // The next poll asks for the head, and nothing answers. A head that
+    // aged past `stale_after` on a loaded runner may store its own error
+    // first; the wait passes over it to the deaf call's.
     chain.relay.deafen(true);
     let stored = watch
-        .until(|state| state.window_error.is_some())
+        .until(|state| {
+            state
+                .window_error
+                .as_deref()
+                .is_some_and(|error| error.contains("no answer within"))
+        })
         .await
         .window_error
         .expect("the unanswered call failed and its error was stored");
@@ -405,6 +419,36 @@ async fn an_unknown_escrow_topic_stops_the_index_before_it() {
         "cursor {cursor:?}, bound at {bound}, logged at {logged}"
     );
     assert_eq!(chain.resolve("unknown_1").await, Ok(holder));
+    chain.stop(running).await;
+}
+
+/// A failed call's error names the URL it called, without its
+/// `user:password@` but with the key in its path. The stored error and
+/// `/v1/status` name the endpoint by its setting alone.
+#[tokio::test]
+async fn a_failed_window_names_an_endpoint_with_userinfo_by_its_setting() {
+    let chain = Chain::start(43182).await;
+    let rpc = "http://u:MARKER-A@127.0.0.1:1/v2/MARKER-B"
+        .parse()
+        .expect("an http URL");
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    let running = chain.run_over(rpc, chain.config(1));
+    let stored = watch
+        .until(|state| state.window_error.is_some())
+        .await
+        .window_error
+        .expect("the refused call's error was stored");
+    assert!(stored.contains("<RPC_URL>"), "{stored}");
+    assert!(!stored.contains("MARKER"), "{stored}");
+
+    let status: Status = chain.pool.get("/v1/status").await.answer();
+    let shown = status
+        .chains
+        .iter()
+        .find(|c| c.chain_id == 43182)
+        .and_then(|c| c.last_window_error.clone())
+        .unwrap_or_else(|| panic!("the chain shows its error: {status:?}"));
+    assert!(!shown.contains("MARKER"), "{shown}");
     chain.stop(running).await;
 }
 
@@ -580,6 +624,31 @@ async fn a_catch_up_reads_the_protocol_values_once_at_its_target() {
     );
     let state = chain.writer.store().state().await.expect("the chain's row");
     assert_eq!(state.protocol().map(|protocol| protocol.block), Some(head));
+    chain.stop(running).await;
+}
+
+/// The indexer reads a window in one `eth_getLogs` per `max_log_addresses`
+/// watched contracts: at two, a catch-up in a single window, before any
+/// protocol values are known, asks once per two contracts. A limit of one
+/// or of ten, wherever it comes from, asks a different number of times.
+#[tokio::test]
+async fn a_window_asks_once_per_max_log_addresses_contracts() {
+    let chain = Chain::start(43133).await;
+    let head = chain.head().await;
+    let limit = NonZeroUsize::new(2).expect("two");
+    let running = chain.run(IndexerConfig {
+        max_block_range: head + 1,
+        max_log_addresses: limit,
+        ..chain.config(0)
+    });
+    chain.wait_for_index(head).await;
+
+    let watched = chain.libid.contracts().watched().len();
+    assert!(watched > limit.get(), "the watched set fits one filter");
+    assert_eq!(
+        chain.relay.count("eth_getLogs"),
+        watched.div_ceil(limit.get())
+    );
     chain.stop(running).await;
 }
 

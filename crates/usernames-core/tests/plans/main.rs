@@ -8,6 +8,7 @@ mod history;
 mod links;
 mod referral;
 mod referrals;
+mod search;
 mod stats;
 mod totals;
 
@@ -25,10 +26,7 @@ use sqlx::{
 use usernames_fixtures::database_url;
 
 use usernames_core::db::{
-    reads::{
-        Scope,
-        Search,
-    },
+    reads::Scope,
     *,
 };
 
@@ -40,6 +38,7 @@ use crate::{
     links::ReferralLinkPlans,
     referral::ReferralPlans,
     referrals::ReferralHistoryPlans,
+    search::SearchPlans,
     stats::StatsPlans,
     totals::TotalsPlans,
 };
@@ -51,6 +50,8 @@ const VOLUME: &str = include_str!("../sql/plan_volume.sql");
 const VACUUM: &str = include_str!("../sql/plan_vacuum.sql");
 /// The campaign read's heavy keys, beside the volume.
 const CAMPAIGN: &str = include_str!("../sql/plan_campaign.sql");
+/// A deep prefix group for the search pages, beside the volume.
+const SEARCH: &str = include_str!("../sql/plan_search.sql");
 
 /// One statement's plan, and the indexes it must seek: `a|b` where either
 /// seeks exactly, `None` where only the row count decides between them.
@@ -93,6 +94,98 @@ impl Plan {
         assert_eq!(
             reads, 1,
             "{name} reads the holder's handles {reads} times:\n{text}"
+        );
+        self
+    }
+
+    /// Panics unless the run plan's scans of `index` read at most `most`
+    /// entries in all: each scan's rows times its loops.
+    pub(crate) fn reading_at_most(self, index: &str, most: i64) -> Self {
+        let read: i64 = self
+            .scans(index)
+            .into_iter()
+            .filter_map(|at| {
+                let line = self.text.lines().nth(at)?;
+                let counts = line.split("(actual ").nth(1)?;
+                let field = |name: &str| -> Option<i64> {
+                    counts
+                        .split(name)
+                        .nth(1)?
+                        .split(|c: char| !c.is_ascii_digit())
+                        .next()?
+                        .parse()
+                        .ok()
+                };
+                Some(field("rows=")? * field("loops=")?)
+            })
+            .sum();
+        let Self { name, text, .. } = &self;
+        assert!(
+            read <= most,
+            "{name} reads {read} entries of {index}, more than {most}:\n{text}"
+        );
+        self
+    }
+
+    /// Panics if the scans of `index` touch more than `most` buffers in all,
+    /// hit or read: the pages a scan steps through, which its row counts
+    /// leave out. Needs [`TOUCH`] output.
+    pub(crate) fn touching_at_most(self, index: &str, most: i64) -> Self {
+        let lines: Vec<&str> = self.text.lines().collect();
+        let touched: i64 = self
+            .scans(index)
+            .into_iter()
+            .filter_map(|at| {
+                let buffers = lines[at + 1..]
+                    .iter()
+                    .take_while(|line| !line.contains("->"))
+                    .find_map(|line| line.trim().strip_prefix("Buffers: shared "))?;
+                Some(
+                    buffers
+                        .split(' ')
+                        .filter_map(|count| count.split_once('='))
+                        .filter(|(kind, _)| matches!(*kind, "hit" | "read"))
+                        .filter_map(|(_, pages)| pages.parse::<i64>().ok())
+                        .sum::<i64>(),
+                )
+            })
+            .sum();
+        let Self { name, text, .. } = &self;
+        assert!(
+            touched <= most,
+            "{name} touches {touched} buffers of {index}, more than {most}:\n{text}"
+        );
+        self
+    }
+
+    /// Panics if the scans of `index` descend it more than `most` times in
+    /// all, over every loop: the `Index Searches` a run plan prints. A scan
+    /// that takes several keys at once in one search counts once. Needs
+    /// [`RUN`] or [`TOUCH`] output from Postgres 18 or later, which prints
+    /// the count under every scan.
+    pub(crate) fn searching_at_most(self, index: &str, most: i64) -> Self {
+        let lines: Vec<&str> = self.text.lines().collect();
+        let counts: Vec<Option<i64>> = self
+            .scans(index)
+            .into_iter()
+            .map(|at| {
+                lines[at + 1..]
+                    .iter()
+                    .take_while(|line| !line.contains("->"))
+                    .find_map(|line| line.trim().strip_prefix("Index Searches: "))?
+                    .parse()
+                    .ok()
+            })
+            .collect();
+        let Self { name, text, .. } = &self;
+        assert!(
+            !counts.is_empty() && counts.iter().all(Option::is_some),
+            "{name} prints no Index Searches under a scan of {index}:\n{text}"
+        );
+        let searches: i64 = counts.into_iter().flatten().sum();
+        assert!(
+            searches <= most,
+            "{name} searches {index} {searches} times, more than {most}:\n{text}"
         );
         self
     }
@@ -208,6 +301,12 @@ impl Plan {
     }
 }
 
+/// `EXPLAIN` that runs the statement and counts what each node read.
+pub(crate) const RUN: &str = "EXPLAIN (ANALYZE, TIMING OFF, BUFFERS OFF) ";
+/// `EXPLAIN` that runs the statement and counts the buffers each node
+/// touched.
+pub(crate) const TOUCH: &str = "EXPLAIN (ANALYZE, TIMING OFF, BUFFERS) ";
+
 /// `EXPLAIN` in front of a statement file.
 pub(crate) fn explain(sql: &str) -> String {
     format!("EXPLAIN {sql}")
@@ -269,24 +368,30 @@ impl StorePlans for PgConnection {
                 "search by wallet, any chain",
                 Some(&["handles_owner_chain_node_idx"][..]),
                 Search {
-                    chain: None,
+                    page: Page {
+                        chain: None,
+                        before: None,
+                        limit: 10,
+                    },
                     platform_id: None,
                     owner: Some(owner),
                     folded_query: None,
-                    limit: 10,
                     offset: 0,
                 }
                 .lookup("EXPLAIN "),
             ),
             (
                 "search by wallet on a platform, one chain",
-                Some(&["handles_owner_chain_node_idx"][..]),
+                Some(&["handles_owner_chain_node_idx|handles_live_idx"][..]),
                 Search {
-                    chain: Some(1),
+                    page: Page {
+                        chain: Some(1),
+                        before: None,
+                        limit: 10,
+                    },
                     platform_id: Some(platform),
                     owner: Some(owner),
                     folded_query: None,
-                    limit: 10,
                     offset: 0,
                 }
                 .lookup("EXPLAIN "),
@@ -295,37 +400,46 @@ impl StorePlans for PgConnection {
                 "search by wallet and a short text, any chain",
                 Some(&["handles_owner_chain_node_idx"][..]),
                 Search {
-                    chain: None,
+                    page: Page {
+                        chain: None,
+                        before: None,
+                        limit: 10,
+                    },
                     platform_id: None,
                     owner: Some(owner),
                     folded_query: Some("a"),
-                    limit: 10,
                     offset: 0,
                 }
                 .lookup("EXPLAIN "),
             ),
             (
                 "search by text, any chain",
-                Some(&["handle_nodes_handle_trgm_idx"][..]),
+                Some(&["handles_search_idx", "handles_handle_trgm_idx"][..]),
                 Search {
-                    chain: None,
+                    page: Page {
+                        chain: None,
+                        before: None,
+                        limit: 10,
+                    },
                     platform_id: None,
                     owner: None,
                     folded_query: Some("ali"),
-                    limit: 10,
                     offset: 0,
                 }
                 .lookup("EXPLAIN "),
             ),
             (
                 "search by text on a platform, one chain",
-                Some(&["handle_nodes_handle_trgm_idx"][..]),
+                Some(&["handles_platform_search_idx", "handles_handle_trgm_idx"][..]),
                 Search {
-                    chain: Some(1),
+                    page: Page {
+                        chain: Some(1),
+                        before: None,
+                        limit: 10,
+                    },
                     platform_id: Some(platform),
                     owner: None,
                     folded_query: Some("ali"),
-                    limit: 10,
                     offset: 0,
                 }
                 .lookup("EXPLAIN "),
@@ -417,6 +531,10 @@ async fn every_read_over_the_big_tables_seeks_its_index() {
         .execute(&mut *conn)
         .await
         .expect("the campaign's keys load");
+    sqlx::raw_sql(SEARCH)
+        .execute(&mut *conn)
+        .await
+        .expect("the search's deep group loads");
 
     let mut all = conn.store_plans().await;
     all.extend(conn.history_plans().await);
@@ -428,6 +546,7 @@ async fn every_read_over_the_big_tables_seeks_its_index() {
     all.extend(conn.referral_link_plans().await);
     all.extend(conn.totals_plans().await);
     all.extend(conn.campaign_plans().await);
+    all.extend(conn.search_plans().await);
     for plan in all {
         plan.check();
     }

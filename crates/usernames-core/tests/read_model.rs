@@ -29,15 +29,18 @@ use tokio::sync::{
     MutexGuard,
 };
 use usernames_core::{
-    api::model::{
-        AddressHistory,
-        AddressResolution,
-        ErrorCode,
-        HandleResolution,
-        HistoryEvent,
-        IdResolution,
-        SearchResults,
-        Status,
+    api::{
+        model::{
+            AddressHistory,
+            AddressResolution,
+            ErrorCode,
+            HandleResolution,
+            HistoryEvent,
+            IdResolution,
+            SearchResults,
+            Status,
+        },
+        SEARCH_MAX_QUERY,
     },
     chain::Contracts,
     db::{
@@ -46,6 +49,8 @@ use usernames_core::{
         ChainStore,
         ChainWriter,
         LeaseLost,
+        SearchCursor,
+        SearchGroup,
         Superseded,
         WindowError,
     },
@@ -168,6 +173,31 @@ impl Handles for SearchResults {
     }
 }
 
+/// A search walked to its end by cursor.
+trait Walk {
+    /// The handles `route` lists on the suite's chain, a page at a time,
+    /// each page past the cursor the one before handed out.
+    async fn walk(&self, route: &str) -> Vec<String>;
+}
+
+impl Walk for PgPool {
+    async fn walk(&self, route: &str) -> Vec<String> {
+        let mut handles = Vec::new();
+        let mut after = String::new();
+        loop {
+            let page: SearchResults = self
+                .get_on(CHAIN, &format!("{route}{after}"))
+                .await
+                .answer();
+            handles.extend(page.hits.into_iter().map(|hit| hit.handle));
+            match page.next {
+                Some(next) => after = format!("&after={next}"),
+                None => return handles,
+            }
+        }
+    }
+}
+
 /// Rows the API does not serve, read straight from the store.
 trait StoreRows {
     /// How many names `owner` publishes on the suite's chain.
@@ -175,6 +205,10 @@ trait StoreRows {
 
     /// The names `chain` goes by, as its status lists them.
     async fn names_of(&self, chain: i64) -> Vec<String>;
+
+    /// How many bound handles on the suite's chain hold no copy, or another
+    /// one, of the text their node disclosed.
+    async fn copies_differing(&self) -> i64;
 }
 
 impl StoreRows for PgPool {
@@ -185,6 +219,14 @@ impl StoreRows for PgPool {
             .fetch_one(self)
             .await
             .expect("a name count")
+    }
+
+    async fn copies_differing(&self) -> i64 {
+        sqlx::query_scalar(include_str!("sql/handle_copies_differing.sql"))
+            .bind(CHAIN)
+            .fetch_one(self)
+            .await
+            .expect("a count of copies")
     }
 
     async fn names_of(&self, chain: i64) -> Vec<String> {
@@ -721,6 +763,58 @@ async fn every_reveal_fills_one_map_and_sets_no_name() {
 }
 
 #[tokio::test]
+async fn a_bound_handle_copies_its_disclosed_text_in_either_order() {
+    let chains = Chains::open(1).await;
+    let writer = chains.store.writer().await;
+    let x = KnownPlatform::X;
+    let (gil, hal, ivy, jon) = (
+        Address::repeat_byte(0x61),
+        Address::repeat_byte(0x62),
+        Address::repeat_byte(0x63),
+        Address::repeat_byte(0x64),
+    );
+    // Revealed, then bound.
+    writer.apply(1, NamesEvent::revealed(x, "gil_a")).await;
+    writer
+        .apply_tx(2, NamesEvent::bind(gil, x, "71", "gil_a", 1_000, false))
+        .await;
+    // Bound, then revealed.
+    writer
+        .apply_tx(3, NamesEvent::bind(hal, x, "72", "hal_a", 1_000, false))
+        .await;
+    writer.apply(4, NamesEvent::revealed(x, "hal_a")).await;
+    // Bound and revealed in one transaction.
+    writer
+        .apply_tx(5, NamesEvent::bind(ivy, x, "73", "ivy_a", 1_000, true))
+        .await;
+    // Retired, then bound again by another holder.
+    writer
+        .apply_tx(
+            6,
+            vec![
+                NamesEvent::retire(x, "ivy_a", ivy),
+                NamesEvent::unpublish(ivy),
+            ],
+        )
+        .await;
+    writer
+        .apply_tx(7, NamesEvent::bind(jon, x, "74", "ivy_a", 2_000, false))
+        .await;
+
+    assert_eq!(chains.pool.copies_differing().await, 0);
+    for (holder, handle) in [(gil, "gil_a"), (hal, "hal_a"), (jon, "ivy_a")] {
+        let found: SearchResults = chains
+            .pool
+            .get_on(CHAIN, &format!("/v1/search?q={handle}"))
+            .await
+            .answer();
+        assert_eq!(found.handles()[0], handle, "{found:?}");
+        assert_eq!(found.hits[0].owner, holder);
+    }
+    chains.done();
+}
+
+#[tokio::test]
 async fn search_ranks_exact_prefix_substring() {
     let chains = Chains::open(1).await;
     let writer = chains.store.writer().await;
@@ -781,6 +875,15 @@ async fn search_ranks_exact_prefix_substring() {
     assert!(exact.published);
     assert_eq!(results.query.as_deref(), Some("ali"));
 
+    // A text at the bound is served, the bound counted after folding.
+    let longest = format!("@{}", "A".repeat(SEARCH_MAX_QUERY));
+    let results: SearchResults = chains
+        .pool
+        .get_on(CHAIN, &format!("/v1/search?q={longest}"))
+        .await
+        .answer();
+    assert!(results.hits.is_empty(), "{results:?}");
+
     // Pages walk the same ranked list; a short page is the last one.
     let page: SearchResults = chains
         .pool
@@ -795,6 +898,72 @@ async fn search_ranks_exact_prefix_substring() {
         .await
         .answer();
     assert_eq!(page.hits.len(), 1, "{page:?}");
+    // An offset past ten thousand is served as asked: it skips entries, so
+    // it has no cap.
+    let page: SearchResults = chains
+        .pool
+        .get_on(CHAIN, "/v1/search?q=ali&offset=20000")
+        .await
+        .answer();
+    assert_eq!(page.offset, 20_000);
+    assert!(page.hits.is_empty(), "{page:?}");
+    // A cursor walks the same list a page at a time, across the groups.
+    assert_eq!(
+        chains.pool.walk("/v1/search?q=ali&limit=1").await,
+        ["ali", "alice_1", "alicorn", "malice"]
+    );
+    // An offset counts past the cursor.
+    let first: SearchResults = chains
+        .pool
+        .get_on(CHAIN, "/v1/search?q=ali&limit=1")
+        .await
+        .answer();
+    let next = first.next.expect("more than one hit");
+    let page: SearchResults = chains
+        .pool
+        .get_on(
+            CHAIN,
+            &format!("/v1/search?q=ali&limit=1&offset=1&after={next}"),
+        )
+        .await
+        .answer();
+    assert_eq!(page.handles(), ["alicorn"]);
+    // A negative offset is refused before it reaches the database.
+    assert_eq!(
+        chains
+            .pool
+            .get_on::<SearchResults>(CHAIN, "/v1/search?q=ali&offset=-1")
+            .await
+            .refusal(),
+        (StatusCode::BAD_REQUEST, ErrorCode::InvalidArgument)
+    );
+    // A cursor this search never hands out is refused: not one at all, a
+    // holder's list cursor on a text search, or a handle holding a NUL.
+    let held = SearchCursor {
+        group: SearchGroup::Held,
+        handle: "ali".to_owned(),
+        chain_id: CHAIN,
+        handle_node: x.handle_node("ali").unwrap(),
+    };
+    let nul = SearchCursor {
+        group: SearchGroup::Exact,
+        handle: "ali\0".to_owned(),
+        ..held.clone()
+    };
+    for after in ["nonsense".to_owned(), held.to_string(), nul.to_string()] {
+        assert_eq!(
+            chains
+                .pool
+                .get_on::<SearchResults>(
+                    CHAIN,
+                    &format!("/v1/search?q=ali&after={after}")
+                )
+                .await
+                .refusal(),
+            (StatusCode::BAD_REQUEST, ErrorCode::InvalidCursor),
+            "{after}"
+        );
+    }
 
     // The platform filter narrows to that keyspace.
     let results: SearchResults = chains
@@ -884,6 +1053,11 @@ async fn search_ranks_exact_prefix_substring() {
     let handles = results.handles();
     assert!(!handles.contains(&"alice_1"), "{handles:?}");
     assert!(!handles.is_empty(), "fuzzy neighbors should still match");
+    // The fuzzy group pages by cursor too, most similar first.
+    assert_eq!(
+        chains.pool.walk("/v1/search?q=alice_1&limit=1").await,
+        handles
+    );
 
     // LIKE metacharacters match themselves, not everything: the owner's
     // `ali` is no match for `%%%`.

@@ -1,29 +1,5 @@
 //! A chain's configuration: what it names and how it is read.
 
-use alloy::{
-    contract,
-    primitives::{
-        Address,
-        B256,
-    },
-    rpc::types::Log,
-};
-use libid_contracts::bindings::{
-    escrow::HandleEscrow,
-    identity::IdentityRegistry,
-    referral::ReferralSplitter,
-};
-use usernames_core::events::NamesEvent;
-
-use alloy::{
-    primitives::{
-        self,
-        LogData,
-        U256,
-    },
-    sol_types::SolEvent,
-};
-
 use std::{
     num::NonZeroUsize,
     sync::{
@@ -33,6 +9,14 @@ use std::{
 };
 
 use alloy::{
+    contract,
+    primitives::{
+        self,
+        Address,
+        LogData,
+        B256,
+        U256,
+    },
     providers::RootProvider,
     rpc::{
         client::RpcClient,
@@ -43,16 +27,26 @@ use alloy::{
             ResponsePacket,
             ResponsePayload,
         },
-        types::Filter,
+        types::{
+            Filter,
+            Log,
+        },
     },
+    sol_types::SolEvent,
     transports::{
         TransportFut,
         TransportResult,
     },
 };
+use libid_contracts::bindings::{
+    escrow::HandleEscrow,
+    identity::IdentityRegistry,
+    referral::ReferralSplitter,
+};
 use serde_json::value::to_raw_value;
 use usernames_core::{
     chain::*,
+    events::NamesEvent,
     nodes::KnownPlatform,
     protocol::{
         PlatformState,

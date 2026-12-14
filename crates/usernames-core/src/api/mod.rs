@@ -7,6 +7,7 @@
 //! referrals and tx modules only translate HTTP to store calls and rows to
 //! those shapes.
 
+pub mod balances;
 pub mod campaign;
 pub mod error;
 mod escrow;
@@ -34,6 +35,20 @@ use axum::{
 };
 use serde::Deserialize;
 
+pub use self::{
+    balances::Balances,
+    prices::{
+        PriceSource,
+        PriceSourceError,
+        Prices,
+        KEPT_PER_CHAIN,
+    },
+    stats::{
+        REQUEST_TIMEOUT,
+        STATS_DEADLINE,
+        STATS_TTL,
+    },
+};
 use self::{
     error::{
         ApiError,
@@ -61,28 +76,19 @@ use self::{
         HandleKey,
         PageParams,
         Param,
+        SEARCH_PAGE,
     },
     stats::StatsCache,
-};
-pub use self::{
-    prices::{
-        PriceSource,
-        PriceSourceError,
-        Prices,
-        KEPT_PER_CHAIN,
-    },
-    stats::{
-        STATS_DEADLINE,
-        STATS_TTL,
-    },
 };
 use crate::{
     db::{
         self,
         ChainStatusRow,
         HandleNodeRow,
+        InvalidCursor,
         ListedAddress,
         Search,
+        SearchCursor,
         Store,
     },
     lag::{
@@ -94,29 +100,39 @@ use crate::{
 
 /// What every handler needs: the store. Which chains it holds, and which
 /// contract each was indexed from, is read from what the indexers wrote.
-/// Beside it, the source `/v1/stats` prices tokens from, the fee receivers
-/// it names and its latest answer, shared by every clone.
+/// Beside it, the source `/v1/stats` prices tokens from, the tokens the
+/// deployment lists, the fee receivers it names and its latest answer, and
+/// the balances route's client, budget and cache, shared by every clone.
 #[derive(Clone)]
 pub struct AppState {
     store: Store,
     prices: Option<Arc<Prices>>,
+    listed_tokens: Arc<[ListedAddress]>,
     fee_receivers: Arc<[ListedAddress]>,
     stats: StatsCache,
     max_lag_blocks: u64,
+    balances: Arc<Balances>,
 }
 
 impl AppState {
     /// State over one database, however many chains it holds. `/v1/stats`
     /// prices nothing and names each chain's own coin, and no other token
-    /// and no fee receiver.
+    /// and no fee receiver; `/v1/balances` covers no chain.
     pub fn new(store: Store) -> Self {
         Self {
             store,
             prices: None,
+            listed_tokens: Arc::new([]),
             fee_receivers: Arc::new([]),
             stats: StatsCache::default(),
             max_lag_blocks: DEFAULT_MAX_LAG_BLOCKS,
+            balances: Arc::default(),
         }
+    }
+
+    /// The same state, with `/v1/balances` read through `balances`.
+    pub fn balances(self, balances: Arc<Balances>) -> Self {
+        Self { balances, ..self }
     }
 
     /// The same state, with `/v1/stats` valuing tokens at `prices` and
@@ -124,6 +140,16 @@ impl AppState {
     pub fn pricing(self, prices: Arc<Prices>) -> Self {
         Self {
             prices: Some(prices),
+            ..self
+        }
+    }
+
+    /// The same state, with `tokens` asked a price for whether the escrow
+    /// moved them or not, each kept beside the [`KEPT_PER_CHAIN`] most moved,
+    /// so `/v1/prices` serves each one the source prices with confidence.
+    pub fn listed_tokens(self, tokens: Vec<ListedAddress>) -> Self {
+        Self {
+            listed_tokens: tokens.into(),
             ..self
         }
     }
@@ -213,8 +239,10 @@ impl AppState {
             .route("/v1/escrow/node/{node}", get(escrow::node))
             .route("/v1/escrow/unclaimed", get(escrow::unclaimed))
             .route("/v1/escrow/totals/{address}", get(totals::totals))
+            .route("/v1/balances/{address}", get(balances::balances))
             .route("/v1/tx/{chain}/{hash}", get(tx::escrow))
             .route("/v1/stats", get(stats::stats))
+            .route("/v1/prices", get(stats::prices))
             .route("/v1/stats/days", get(stats::days))
             .route("/v1/referral/code/{code}", get(referral::code))
             .route("/v1/referral/node/{node}/code", get(referral::node_code))
@@ -472,44 +500,65 @@ struct SearchParams {
     chain: Option<String>,
     limit: Option<String>,
     offset: Option<String>,
+    after: Option<String>,
 }
 
-/// The page size a search may ask for: at most this many hits per request.
-const SEARCH_MAX_LIMIT: i64 = 50;
 /// The fewest letters and digits a search by text alone takes: a trigram
 /// index is built from those alone and cannot narrow fewer, so the match
 /// would read every disclosed handle. A search by owner reads that wallet's
 /// handles first.
 const SEARCH_MIN_QUERY: usize = 3;
-/// A search page holds this many hits when the request names no `limit`.
-const SEARCH_DEFAULT_LIMIT: i64 = 10;
-/// How far into a ranked list a search may page. Deeper pages are a scan the
-/// database repeats per request; a client that far in wants a narrower
-/// query.
-const SEARCH_MAX_OFFSET: i64 = 10_000;
+/// The most characters a folded `q` holds: the longest handle a platform
+/// gives, Google's, is 62. The trigram match's work grows with the query, so
+/// a longer one is refused before the store is read.
+pub const SEARCH_MAX_QUERY: usize = 64;
+/// The most bytes a raw `q` holds before folding, so folding reads a bounded
+/// text whatever spaces or `@` a client sends.
+pub const SEARCH_MAX_QUERY_BYTES: usize = 256;
 
-/// `GET /v1/search?q=gre&platform=x&owner=0x…&chain=8453&limit=10&offset=0`
+/// `GET /v1/search?q=gre&platform=x&owner=0x…&chain=8453&limit=10&offset=0&after=<next>`
 /// — live, disclosed handles matching a partial query (exact first, then prefix,
 /// substring and fuzzy), linked to a wallet, or both, across every chain
-/// the store holds or the one named. One of `q` and `owner` is required;
-/// `limit` and `offset` page through the ranked list.
+/// the store holds or the one named. One of `q` and `owner` is required.
+/// A page resumes after the cursor `after`, which the previous page handed
+/// out as `next`, and skips `offset` hits past it. Each skipped hit costs an
+/// index entry read; a cursor costs nothing per page already served.
 async fn search(
     State(state): State<AppState>,
     ApiQuery(params): ApiQuery<SearchParams>,
 ) -> Result<Json<SearchResults>, ApiError> {
-    let chain = ChainFilter {
-        chain: params.chain,
+    let SearchParams {
+        q,
+        platform,
+        owner,
+        chain,
+        limit,
+        offset,
+        after,
+    } = params;
+    let page = PageParams {
+        chain,
+        before: after,
+        limit,
     }
-    .chain_id()?;
-    let owner = params
-        .owner
-        .as_deref()
-        .map(str::parse_address)
-        .transpose()?;
-    let query = match params.q.as_deref() {
+    .page_within::<SearchCursor>(SEARCH_PAGE)?;
+    let owner = owner.as_deref().map(str::parse_address).transpose()?;
+    let query = match q.as_deref() {
         Some(raw) => {
             raw.refuse_nul("q")?;
+            if raw.len() > SEARCH_MAX_QUERY_BYTES {
+                return Err(ApiError::bad_request(
+                    ErrorCode::InvalidArgument,
+                    format!("q must be at most {SEARCH_MAX_QUERY_BYTES} bytes"),
+                ));
+            }
             let folded = nodes::fold_search_query(raw);
+            if folded.chars().count() > SEARCH_MAX_QUERY {
+                return Err(ApiError::bad_request(
+                    ErrorCode::InvalidArgument,
+                    format!("q must be at most {SEARCH_MAX_QUERY} characters"),
+                ));
+            }
             let indexed = folded.chars().filter(char::is_ascii_alphanumeric).count();
             if owner.is_none() && indexed < SEARCH_MIN_QUERY {
                 return Err(ApiError::bad_request(
@@ -529,52 +578,52 @@ async fn search(
             "q or owner is required",
         ));
     }
-    let limit = params
-        .limit
-        .as_deref()
-        .map(|limit| limit.parse_count("limit"))
-        .transpose()?
-        .unwrap_or(SEARCH_DEFAULT_LIMIT)
-        .clamp(1, SEARCH_MAX_LIMIT);
-    let offset = params
-        .offset
+    if let Some(cursor) = &page.before {
+        if !cursor.fits(query.is_some()) {
+            return Err(InvalidCursor.into());
+        }
+    }
+    let offset = offset
         .as_deref()
         .map(|offset| offset.parse_count("offset"))
         .transpose()?
-        .unwrap_or(0)
-        .clamp(0, SEARCH_MAX_OFFSET);
-    let platform_id = params
-        .platform
+        .unwrap_or(0);
+    if offset < 0 {
+        return Err(ApiError::bad_request(
+            ErrorCode::InvalidArgument,
+            "offset must not be negative",
+        ));
+    }
+    let platform_id = platform
         .as_deref()
         .map(str::parse_platform)
         .transpose()?
         .map(|p| p.id());
-    state.synced(chain).await?;
+    state.synced(page.chain).await?;
 
-    let rows = state
+    let limit = page.limit;
+    let (hits, next) = state
         .store
         .search_handles(&Search {
-            chain,
+            page,
             platform_id,
             owner,
             folded_query: query.as_deref(),
-            limit,
             offset,
         })
-        .await?;
-    let hits = rows
-        .iter()
-        .map(|row| SearchHit {
-            chain_id: row.chain_id,
-            platform: nodes::Platform::known_of(row.platform_id),
-            platform_id: row.platform_id,
-            handle: row.handle.clone(),
-            handle_node: row.handle_node,
-            owner: row.owner,
-            id_node: row.id_node,
-            published: row.published,
-        })
-        .collect();
+        .await?
+        .served(|row| {
+            Ok(SearchHit {
+                chain_id: row.chain_id,
+                platform: nodes::Platform::known_of(row.platform_id),
+                platform_id: row.platform_id,
+                handle: row.handle,
+                handle_node: row.handle_node,
+                owner: row.owner,
+                id_node: row.id_node,
+                published: row.published,
+            })
+        })?;
 
     Ok(Json(SearchResults {
         query,
@@ -582,5 +631,6 @@ async fn search(
         limit,
         offset,
         hits,
+        next,
     }))
 }

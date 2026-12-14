@@ -34,7 +34,10 @@ use super::model::{
 };
 use crate::{
     db::{
-        campaign::ActivityError,
+        campaign::{
+            ActivityError,
+            QUERY_CANCELED,
+        },
         InvalidCursor,
     },
     lag::Staleness,
@@ -136,6 +139,15 @@ impl ApiError {
             StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::Busy,
             "the batch took longer than the route allows; retry it, or send fewer identifiers",
+        )
+    }
+
+    /// A request still unanswered when the API's request timeout ran out.
+    pub fn timed_out() -> Self {
+        Self::refusal(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::Busy,
+            "the request took longer than the API allows; retry it",
         )
     }
 
@@ -276,10 +288,27 @@ impl From<sqlx::Error> for ApiError {
     // A pure conversion: the logging happens where the error is handled
     // (IntoResponse), not as a side effect of the type change.
     fn from(e: sqlx::Error) -> Self {
+        let canceled = e
+            .as_database_error()
+            .and_then(|error| error.code())
+            .is_some_and(|code| code == QUERY_CANCELED);
+        let (status, code, message) = if canceled {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::Busy,
+                "a read took longer than the API allows; retry it",
+            )
+        } else {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ErrorCode::Internal,
+                "internal error",
+            )
+        };
         Self {
-            status: StatusCode::INTERNAL_SERVER_ERROR,
-            code: ErrorCode::Internal,
-            message: "internal error".into(),
+            status,
+            code,
+            message: message.into(),
             source: Some(e),
         }
     }
@@ -287,8 +316,13 @@ impl From<sqlx::Error> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        if let Some(error) = &self.source {
-            tracing::error!(%error, "query failed");
+        // A statement stopped at its deadline is load, not a fault.
+        match (&self.source, self.code) {
+            (Some(error), ErrorCode::Busy) => {
+                tracing::warn!(%error, "query stopped at its deadline")
+            }
+            (Some(error), _) => tracing::error!(%error, "query failed"),
+            (None, _) => {}
         }
         let body = ErrorBody {
             error: ErrorDetail {

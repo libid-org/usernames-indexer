@@ -134,6 +134,7 @@ async fn a_published_handle_goes_by_an_8_byte_code_that_shows_its_text() {
         platform_id: X.id(),
         handle_node: node,
         primary_handle: Some("referrer_alice".into()),
+        handle: Some("referrer_alice".into()),
         chains: vec![CHAIN],
     };
     assert_eq!(shared, expected);
@@ -145,7 +146,7 @@ async fn a_published_handle_goes_by_an_8_byte_code_that_shows_its_text() {
 }
 
 #[tokio::test]
-async fn a_handle_nobody_published_as_a_name_keeps_its_text_hidden() {
+async fn a_handle_nobody_published_as_a_name_shows_its_text_once_a_chain_disclosed_it() {
     let referrals = Referrals::open().await;
     let private = X.handle_node("referrer_private").unwrap();
     let revealed = X.handle_node("referrer_revealed").unwrap();
@@ -161,11 +162,38 @@ async fn a_handle_nobody_published_as_a_name_keeps_its_text_hidden() {
     disclosed.push(NamesEvent::revealed(X, "referrer_revealed"));
     referrals.suite.apply_tx(2, disclosed).await;
 
-    for node in [private, revealed] {
+    for (node, handle) in [(private, None), (revealed, Some("referrer_revealed"))] {
         let referrer = referrals.code_of(node).await.answer();
         assert_eq!(referrer.primary_handle, None, "{node}");
+        assert_eq!(referrer.handle.as_deref(), handle, "{node}");
         assert_eq!(referrer.handle_node, node);
     }
+    referrals.done();
+}
+
+#[tokio::test]
+async fn a_hidden_handle_paid_by_text_on_another_chain_shows_that_text() {
+    let referrals = Referrals::open().await;
+    let node = X.handle_node("referrer_paid").unwrap();
+    referrals
+        .on(CHAIN)
+        .apply_tx(
+            1,
+            NamesEvent::bind(HOLDER, X, "74", "referrer_paid", 1, false),
+        )
+        .await;
+    // The escrow's `depositToHandle` discloses the text it was paid by.
+    referrals
+        .on(OTHER_CHAIN)
+        .apply(1, NamesEvent::revealed(X, "referrer_paid"))
+        .await;
+
+    let referrer = referrals.code_of(node).await.answer();
+    assert_eq!(referrer.primary_handle, None);
+    assert_eq!(referrer.handle.as_deref(), Some("referrer_paid"));
+    assert_eq!(referrer.chains, vec![CHAIN]);
+    let landed = referrals.named(&referrer.code.to_string()).await.answer();
+    assert_eq!(landed, referrer);
     referrals.done();
 }
 

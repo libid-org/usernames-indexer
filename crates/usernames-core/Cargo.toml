@@ -1,6 +1,6 @@
 [package]
 name = "usernames-core"
-version = "0.13.1"
+version = "0.17.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -24,6 +24,7 @@ futures-util.workspace = true
 hmac.workspace = true
 libid-contracts.workspace = true
 libid-identity.workspace = true
+prometheus-client.workspace = true
 reqwest = { workspace = true, features = ["rustls"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
