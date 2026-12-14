@@ -74,6 +74,7 @@ use usernames_fixtures::{
     Seed,
     Sessions,
     Writes,
+    SPLITTER,
 };
 
 /// One chain id for every test; arbitrary, only consistency matters.
@@ -2033,7 +2034,7 @@ async fn a_replay_waits_for_the_window_in_flight_and_clears_it() {
                 &Contracts {
                     registry: OTHER_CONTRACT,
                     escrow: None,
-                    referral_splitters: Splitters::default(),
+                    referral_splitters: Splitters::from(Splitter::from(SPLITTER)),
                 },
             )
             .await

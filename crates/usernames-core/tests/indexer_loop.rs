@@ -69,7 +69,6 @@ use usernames_fixtures::{
     },
     ChainWatch,
     Reads,
-    Seed,
     Sessions,
     PATIENCE,
 };
@@ -496,7 +495,12 @@ async fn an_indexer_whose_chain_was_taken_stops() {
         .execute(&chain.pool)
         .await
         .expect("the lease's session ends");
-    store.writer().await;
+    let mut lease = store.acquire_writer().await.expect("the next lease");
+    store
+        .prepare(&mut lease, &chain.libid.contracts())
+        .await
+        .expect("the next holder prepares");
+    lease.release().await.expect("the lease goes back");
     chain.mine(2).await;
 
     let stopped = tokio::time::timeout(PATIENCE, running.task)
