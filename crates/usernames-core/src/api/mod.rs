@@ -40,6 +40,10 @@ pub use self::{
     prices::{
         PriceSource,
         PriceSourceError,
+        PriceTwin,
+        PriceTwinError,
+        PriceTwins,
+        PriceTwinsError,
         Prices,
         KEPT_PER_CHAIN,
     },
