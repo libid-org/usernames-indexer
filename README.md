@@ -66,6 +66,7 @@ indexer's settings.
 | `CHAIN_ID` | indexer | unset | Refuse to start unless the RPC reports this chain id. The API takes none: it serves every chain the store holds, and a request narrows with `?chain=` |
 | `CHAIN_NAMES` | indexer | — | Required. The names this chain goes by in an ENS name, comma-separated: the `base` in `alice.x.base.handles.link`. Labels only, never a platform key. Written to the store at every start for the gateway to read; a name belongs to one chain across the store, and declaring one another chain holds refuses to start |
 | `CONFIRMATIONS` | indexer | `5` | Blocks behind the head to stay (shallow-reorg protection) |
+| `FINALITY` | indexer | `count` | `count`: commit `CONFIRMATIONS` behind the head. `safe` or `finalized`: also commit nothing above the block the chain's node tags so, read beside the head every poll. An endpoint that answers no such block refuses to start |
 | `POLL_INTERVAL` | indexer | `5s` | The poll cycle, and the retry delay after a failure; above zero. See [Polling](#polling) |
 | `STALE_AFTER` | indexer | four poll intervals + 1m | How long readers may trust this indexer's last report; the ENS gateway refuses this chain once it expires. Must exceed `POLL_INTERVAL` and the chain's longest gap between blocks, from a second to a year. Half of it also bounds every RPC call, and a head block older than it ends the poll unreported |
 | `MAX_BLOCK_RANGE` | indexer | `10000` | Largest `eth_getLogs` window |
@@ -92,9 +93,10 @@ indexer's settings.
 
 Every `POLL_INTERVAL` the indexer reads the head block with
 `eth_getBlockByNumber` and commits the blocks past the cursor that are
-`CONFIRMATIONS` deep, in `eth_getLogs` windows of up to `MAX_BLOCK_RANGE`
-blocks. A poll whose head has not passed the cursor's confirmation depth asks
-for no logs. Each poll costs one head read, plus one `eth_getLogs` call per
+`CONFIRMATIONS` deep, and under a `FINALITY` tag at or below the tagged block,
+in `eth_getLogs` windows of up to `MAX_BLOCK_RANGE` blocks. That block is the
+target; a poll whose target has not passed the cursor asks for no logs. Each
+poll costs one head read, two under a tag, plus one `eth_getLogs` call per
 `MAX_BLOCK_RANGE` newly confirmed blocks and per `MAX_LOG_ADDRESSES` watched
 contracts, so a longer interval batches more
 blocks into each call at the price of a later index. An RPC error, a call
@@ -296,7 +298,9 @@ identity first linked after `to` is not found for that period, and so is one
 that, after `to`, re-linked away from a username another account had taken. At a report, a chain's index stops at most `CONFIRMATIONS` +
 `lagBlocks` blocks short of the head its cycle read: on the slowest served
 chain, Ethereum at 12 seconds a block, (5 + 32) × 12 s = 444 s, under the
-600 s; every other served chain's tail is shorter.
+600 s; every other served chain's tail is shorter. That holds while every
+served chain runs `FINALITY=count`: under a tag the index trails the head by
+the tag's distance instead, which on Ethereum is longer than the 600 s.
 
 Two records of the fixture in `bin/usernames-api/tests/campaign.rs`, asked by
 its partner `campaign-suite`: one by an email and an X id, one by a wallet
@@ -519,7 +523,7 @@ platform before that platform's binds go live.
 
 **Where answers come from.** The indexed model, and nothing else: the gateway
 opens no RPC and takes no per-chain configuration. Answers are as of the
-indexer's last committed window, kept `CONFIRMATIONS` blocks deep, which is
+indexer's last committed window, kept at its target, which is
 what `ENS_MAX_LAG_BLOCKS` and the indexer's own report guard.
 
 
@@ -666,8 +670,9 @@ compose Postgres — set `RPC_URL` and `IDENTITY_REGISTRY_ADDRESS` in
   `libid-identity` carries. A platform this build does not know is reachable
   by node only.
 - **Reorgs**: the loop commits nothing above `CONFIRMATIONS` blocks behind
-  the head; there is no rollback. On a chain with deeper reorgs, raise the
-  setting.
+  the head, nor above the node's `safe` or `finalized` block when `FINALITY`
+  names one; there is no rollback. On a chain with deeper reorgs, set
+  `FINALITY` to a tag the chain's node answers, or raise `CONFIRMATIONS`.
 - **Unknown platforms** index fine (events are self-describing), but their
   disclosed text cannot be checked, so it is not stored, and they cannot be
   asked by text, until `KnownPlatform` (`crates/usernames-core/src/nodes.rs`)

@@ -7,6 +7,7 @@
 //! the replay converges.
 
 pub mod deadline;
+pub mod finality;
 pub mod head;
 pub mod retry;
 pub mod rpc;
@@ -27,10 +28,13 @@ use anyhow::Context;
 use tokio_util::sync::CancellationToken;
 
 use self::head::Head;
-pub use self::rpc::{
-    RpcUrl,
-    RpcUrlError,
-    RpcUrlSetting,
+pub use self::{
+    finality::Finality,
+    rpc::{
+        RpcUrl,
+        RpcUrlError,
+        RpcUrlSetting,
+    },
 };
 use crate::{
     chain::Contracts,
@@ -54,6 +58,9 @@ pub struct IndexerConfig {
     /// `latest - confirmations`, so a reorg shallower than this cannot leave
     /// the read model holding events the canonical chain never emitted.
     pub confirmations: u64,
+    /// Whether the loop also stays at or below the block the chain's node
+    /// tags `safe` or `finalized`.
+    pub finality: Finality,
     /// The poll cycle, and the retry delay after a failure.
     pub poll_interval: Duration,
     /// Largest `eth_getLogs` window, sized to the RPC provider's limits.
@@ -75,6 +82,14 @@ pub struct IndexerConfig {
 }
 
 impl IndexerConfig {
+    /// The newest block to commit: `confirmations` behind `head`, and at or
+    /// below `tagged`, the block the finality rule's tag names, when it
+    /// names one.
+    fn target(&self, head: u64, tagged: Option<u64>) -> u64 {
+        let counted = head.saturating_sub(self.confirmations);
+        tagged.map_or(counted, |tagged| counted.min(tagged))
+    }
+
     /// A client for `rpc` as this loop uses it, each call failing once
     /// unanswered for half of [`Self::stale_after`].
     pub fn provider(&self, rpc: &RpcUrl) -> RootProvider {
@@ -191,6 +206,7 @@ impl Indexer {
             escrow = ?self.config.contracts.escrow,
             chain_id = self.writer.store().chain_id(),
             confirmations = self.config.confirmations,
+            finality = %self.config.finality,
             "usernames indexer starting"
         );
 
@@ -297,18 +313,21 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Read the head and commit every confirmed block past the cursor in
-    /// `eth_getLogs` windows. A head that has not passed the cursor's
-    /// confirmation depth costs no `eth_getLogs` call.
+    /// Read the head, and the finality rule's tagged block, and commit every
+    /// final block past the cursor in `eth_getLogs` windows. A target that has
+    /// not passed the cursor costs no `eth_getLogs` call.
     async fn catch_up(&mut self, cancel: &CancellationToken) -> anyhow::Result<()> {
         let indexer = self.indexer;
         let config = &indexer.config;
-        let (head, mut from) =
-            tokio::try_join!(Head::latest(&self.provider), self.next_block())?;
+        let (head, tagged, mut from) = tokio::try_join!(
+            Head::latest(&self.provider),
+            config.finality.tagged(&self.provider),
+            self.next_block()
+        )?;
         // Before the report below is renewed: a node that answers with a
         // head it stopped moving would keep the report fresh forever.
         let head = head.recent(config.stale_after)?.number;
-        let target = head.saturating_sub(config.confirmations);
+        let target = config.target(head, tagged);
         // Both, because they answer different questions: `head` is how far
         // the chain has grown, `target` is how far this loop intends to get.
         // A reader measuring staleness must use the second — the cursor is

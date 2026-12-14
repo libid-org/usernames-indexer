@@ -18,6 +18,7 @@ use tracing::Level;
 use usernames_core::{
     chain::Contracts,
     indexer::{
+        Finality,
         IndexerConfig,
         RpcUrl,
     },
@@ -40,6 +41,7 @@ async fn the_retry_log_names_no_endpoint() {
             referral_splitter: None,
         },
         confirmations: 0,
+        finality: Finality::Count,
         poll_interval: Duration::from_secs(1),
         max_block_range: 1,
         max_log_addresses: NonZeroUsize::MIN,

@@ -32,6 +32,7 @@ use usernames_core::{
     },
     ens::ChainName,
     indexer::{
+        Finality,
         Indexer,
         IndexerConfig,
         RpcUrlSetting,
@@ -90,6 +91,12 @@ pub struct Config {
     #[arg(long, env = "CONFIRMATIONS", default_value_t = 5)]
     pub confirmations: u64,
 
+    /// `count` commits `CONFIRMATIONS` behind the head. `safe` and
+    /// `finalized` also keep the loop at or below the block the node tags so;
+    /// an endpoint that answers no such block refuses the start.
+    #[arg(long, env = "FINALITY", default_value_t = Finality::Count)]
+    pub finality: Finality,
+
     /// The poll cycle, and the retry delay after a failure: `5s`, `1500ms`.
     #[arg(long, env = "POLL_INTERVAL", default_value = "5s", value_parser = humantime::parse_duration)]
     pub poll_interval: Duration,
@@ -141,6 +148,7 @@ impl Config {
         let config = IndexerConfig {
             contracts,
             confirmations: self.confirmations,
+            finality: self.finality,
             poll_interval: self.poll_interval()?,
             max_block_range: self.max_block_range,
             max_log_addresses: self.max_log_addresses,
@@ -200,6 +208,8 @@ impl Config {
         let chain_id = i64::try_from(reported).map_err(|_| {
             anyhow::anyhow!("chain id {reported} does not fit in a BIGINT")
         })?;
+        // Every poll asks the tag; a node without one would stall the loop.
+        self.finality.tagged(provider).await.context("FINALITY")?;
         // An older registry's events would be misread.
         contracts
             .check_registry(provider)
