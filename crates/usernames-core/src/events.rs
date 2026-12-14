@@ -41,10 +41,6 @@ use crate::nodes::{
     DisclosedHandle,
     Platform,
 };
-use serde::{
-    Deserialize,
-    Serialize,
-};
 use serde_with::{
     DeserializeFromStr,
     SerializeDisplay,
@@ -148,9 +144,9 @@ pub enum NamesEvent {
     /// The referral splitter set what a bind through it pays: exactly `fee`,
     /// with a referral or without.
     BindFeeSet { fee: U256 },
-    /// The escrow set what a deposit whose source is on `platform` pays on
-    /// top of its amount.
-    SourceFeeSet { platform: B256, fee: U256 },
+    /// The escrow set what a deposit whose source is on `platform_id` pays
+    /// on top of its amount.
+    SourceFeeSet { platform_id: B256, fee: U256 },
     /// The escrow set who receives every source fee.
     SourceFeeRecipientSet { recipient: Address },
 }
@@ -276,12 +272,12 @@ pub struct ShareMove {
 }
 
 /// The post a deposit says it pays for, as its sender logged it: the
-/// platform's key and the post's id, unchecked by the escrow. The spec's
+/// platform's id and the post's id, unchecked by the escrow. The spec's
 /// per-platform template turns the pair into a link.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Source {
-    /// The platform key.
-    pub platform: B256,
+    /// The platform id: the keccak of the platform's key.
+    pub platform_id: B256,
     /// The post's id: a big-endian integer, or text left-aligned and
     /// zero-padded, as the platform's template says.
     pub id: B256,
@@ -289,8 +285,8 @@ pub struct Source {
 
 impl Source {
     /// The source a `Deposited` or `Forwarded` logs; `(0, 0)` is none.
-    pub fn of(platform: B256, id: B256) -> Option<Self> {
-        (!platform.is_zero() || !id.is_zero()).then_some(Self { platform, id })
+    pub fn of(platform_id: B256, id: B256) -> Option<Self> {
+        (!platform_id.is_zero() || !id.is_zero()).then_some(Self { platform_id, id })
     }
 }
 
@@ -893,7 +889,7 @@ impl NamesEvent {
         if topic0 == HandleEscrow::SourceFeeSet::SIGNATURE_HASH {
             let d: HandleEscrow::SourceFeeSet = log.payload("SourceFeeSet")?;
             let event = NamesEvent::SourceFeeSet {
-                platform: d.platform,
+                platform_id: d.platform,
                 fee: d.fee,
             };
             return Ok(Some((event, position)));

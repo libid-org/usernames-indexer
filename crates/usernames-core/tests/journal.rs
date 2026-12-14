@@ -97,7 +97,10 @@ fn every_event_reads_back_from_its_columns() {
                 round: U256::from(2u64),
                 amount: U256::MAX,
                 refundable_at: i64::MAX as u64,
-                source: Some(Source { platform: p, id: n }),
+                source: Some(Source {
+                    platform_id: p,
+                    id: n,
+                }),
                 source_fee: U256::MAX,
             }),
             Some(n),
@@ -113,7 +116,7 @@ fn every_event_reads_back_from_its_columns() {
                 // The escrow refuses a platform without an id; the
                 // indexer does not re-check that pairing and keeps it.
                 source: Some(Source {
-                    platform: x.id(),
+                    platform_id: x.id(),
                     id: B256::ZERO,
                 }),
             }),
@@ -160,7 +163,7 @@ fn every_event_reads_back_from_its_columns() {
         (NamesEvent::BindFeeSet { fee: U256::MAX }, None),
         (
             NamesEvent::SourceFeeSet {
-                platform: x.id(),
+                platform_id: x.id(),
                 fee: big,
             },
             None,

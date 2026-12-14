@@ -194,8 +194,8 @@ impl EventColumns {
                 amount: text(fee),
                 ..base
             },
-            NamesEvent::SourceFeeSet { platform, fee } => Self {
-                platform_id: Some(*platform),
+            NamesEvent::SourceFeeSet { platform_id, fee } => Self {
+                platform_id: Some(*platform_id),
                 amount: text(fee),
                 ..base
             },
@@ -327,7 +327,7 @@ impl EventColumns {
     /// `base` with `source`'s columns.
     fn sourced(source: Option<Source>, base: Self) -> Self {
         Self {
-            source_platform: source.map(|s| s.platform),
+            source_platform: source.map(|s| s.platform_id),
             source_id: source.map(|s| s.id),
             ..base
         }
@@ -337,8 +337,8 @@ impl EventColumns {
     fn source(&self) -> Result<Option<Source>, JournalError> {
         match (self.source_platform, self.source_id) {
             (None, None) => Ok(None),
-            (platform, id) => Ok(Some(Source {
-                platform: self.need(platform, "source_platform")?,
+            (platform_id, id) => Ok(Some(Source {
+                platform_id: self.need(platform_id, "source_platform")?,
                 id: self.need(id, "source_id")?,
             })),
         }
@@ -485,7 +485,7 @@ impl TryFrom<&EventColumns> for NamesEvent {
                 fee: row.number(&row.amount, "amount")?,
             },
             EventKind::SourceFeeSet => Self::SourceFeeSet {
-                platform: platform_id()?,
+                platform_id: platform_id()?,
                 fee: row.number(&row.amount, "amount")?,
             },
             EventKind::SourceFeeRecipientSet => Self::SourceFeeRecipientSet {

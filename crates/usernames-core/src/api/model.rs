@@ -33,12 +33,12 @@ pub use crate::events::{
     Delivery,
     Outcome,
     Role,
-    Source,
 };
 use crate::{
     events::{
         EscrowEvent,
         NamesEvent,
+        Source,
     },
     nodes::KnownPlatform,
     protocol::PlatformState,
@@ -442,6 +442,29 @@ pub struct Referrer {
     pub chains: Vec<i64>,
 }
 
+/// The post a deposit says it pays for, as its sender logged it, unchecked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostSource {
+    /// The platform's short key, when this build knows the id.
+    pub platform: Option<KnownPlatform>,
+    /// The platform id the deposit logged.
+    pub platform_id: B256,
+    /// The post's id: a big-endian integer, or text left-aligned and
+    /// zero-padded, as the platform's template says.
+    pub id: B256,
+}
+
+impl From<Source> for PostSource {
+    fn from(source: Source) -> Self {
+        Self {
+            platform: crate::nodes::Platform::known_of(source.platform_id),
+            platform_id: source.platform_id,
+            id: source.id,
+        }
+    }
+}
+
 /// One event, typed by its `kind`: the journal kinds, with each event's
 /// fields named the way the contract names them. A `uint256` is a decimal
 /// string, as in the journal: token amounts do not fit a JSON number.
@@ -504,7 +527,7 @@ pub enum HistoryEvent {
         amount: U256,
         refundable_at: u64,
         /// The post the deposit says it pays for; `null` for none.
-        source: Option<Source>,
+        source: Option<PostSource>,
         /// What the sender paid for the source, in the chain's own coin;
         /// `"0"` without one.
         #[serde_as(as = "DisplayFromStr")]
@@ -520,7 +543,7 @@ pub enum HistoryEvent {
         #[serde_as(as = "DisplayFromStr")]
         received: U256,
         /// As a `deposited`'s.
-        source: Option<Source>,
+        source: Option<PostSource>,
     },
     Claimed {
         handle_node: B256,
@@ -564,7 +587,7 @@ pub enum HistoryEvent {
         fee: U256,
     },
     SourceFeeSet {
-        platform: B256,
+        platform_id: B256,
         #[serde_as(as = "DisplayFromStr")]
         fee: U256,
     },
@@ -663,7 +686,7 @@ impl From<NamesEvent> for HistoryEvent {
                 round,
                 amount,
                 refundable_at,
-                source,
+                source: source.map(PostSource::from),
                 source_fee,
             },
             NamesEvent::Escrow(EscrowEvent::Forwarded {
@@ -681,7 +704,7 @@ impl From<NamesEvent> for HistoryEvent {
                 holder,
                 amount,
                 received,
-                source,
+                source: source.map(PostSource::from),
             },
             NamesEvent::Escrow(EscrowEvent::Claimed {
                 handle_node,
@@ -739,8 +762,8 @@ impl From<NamesEvent> for HistoryEvent {
                 outcome,
             },
             NamesEvent::BindFeeSet { fee } => Self::BindFeeSet { fee },
-            NamesEvent::SourceFeeSet { platform, fee } => {
-                Self::SourceFeeSet { platform, fee }
+            NamesEvent::SourceFeeSet { platform_id, fee } => {
+                Self::SourceFeeSet { platform_id, fee }
             }
             NamesEvent::SourceFeeRecipientSet { recipient } => {
                 Self::SourceFeeRecipientSet { recipient }

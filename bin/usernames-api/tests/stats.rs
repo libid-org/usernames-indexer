@@ -965,7 +965,7 @@ async fn the_referral_splitter_is_no_user() {
     };
     suite.apply(IN_B + 1, price).await;
     let source_fee = NamesEvent::SourceFeeSet {
-        platform: X.id(),
+        platform_id: X.id(),
         fee: U256::from(FEE),
     };
     suite.apply(IN_B + 2, source_fee).await;

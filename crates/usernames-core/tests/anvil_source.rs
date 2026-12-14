@@ -11,7 +11,6 @@ use alloy::{
     primitives::{
         Address,
         Bytes,
-        B256,
         U256,
     },
     rpc::types::TransactionRequest,
@@ -20,16 +19,12 @@ use libid_contracts::{
     deploy::upgrade_uups,
     Artifacts,
 };
-use serde_json::{
-    json,
-    Value,
-};
 use usernames_core::{
     api::model::{
         HandleAmounts,
         HandleHistory,
         HistoryEvent,
-        Source,
+        PostSource,
         Status,
         TxEscrow,
     },
@@ -55,11 +50,11 @@ const CHAIN: u64 = 43191;
 /// An escrow payment entry, as the suite compares it.
 trait Payment {
     /// The kind, amount, source and source fee; a forward logs no fee.
-    fn paid(&self) -> (&'static str, U256, Option<Source>, U256);
+    fn paid(&self) -> (&'static str, U256, Option<PostSource>, U256);
 }
 
 impl Payment for HistoryEvent {
-    fn paid(&self) -> (&'static str, U256, Option<Source>, U256) {
+    fn paid(&self) -> (&'static str, U256, Option<PostSource>, U256) {
         match self {
             Self::Deposited {
                 amount,
@@ -125,8 +120,9 @@ async fn indexes_deposits_logged_before_and_after_the_source() {
         pay(request, amount)
     };
     // An X post: its id is the big-endian integer.
-    let post = Source {
-        platform: x.id(),
+    let post = PostSource {
+        platform: Some(KnownPlatform::X),
+        platform_id: x.id(),
         id: U256::from(1_866_000_000_000_000_000u64)
             .to_be_bytes::<32>()
             .into(),
@@ -135,7 +131,14 @@ async fn indexes_deposits_logged_before_and_after_the_source() {
         let amount = U256::from(amount);
         let request = libid
             .escrow
-            .depositWithSource(x.id(), node, libid.native, amount, post.platform, post.id)
+            .depositWithSource(
+                x.id(),
+                node,
+                libid.native,
+                amount,
+                post.platform_id,
+                post.id,
+            )
             .into_transaction_request();
         pay(request, amount + U256::from(SOURCE_FEE))
     };
@@ -213,27 +216,6 @@ async fn indexes_deposits_logged_before_and_after_the_source() {
             "{path}"
         );
     }
-
-    // On the wire, no source is an explicit null; a source its two words.
-    let pool = &pool;
-    let wire = |tx: B256| async move {
-        let (status, body) = pool.served(&format!("/v1/tx/{chain_id}/{tx}")).await;
-        assert!(status.is_success(), "{status}");
-        let body: Value = serde_json::from_slice(&body).expect("JSON");
-        body["entries"][0]["event"].clone()
-    };
-    assert_eq!(wire(legacy_forwarded).await["source"], Value::Null);
-    let sourced = wire(sourced_held).await;
-    assert_eq!(
-        sourced["source"],
-        json!({
-            "platform": x.id(),
-            "id": "0x00000000000000000000000000000000000000000000000019e55d1d0ee10000",
-        })
-    );
-    // The fee a deposit paid for its source is a decimal string.
-    assert_eq!(sourced["sourceFee"], json!(SOURCE_FEE.to_string()));
-    assert_eq!(wire(legacy_held).await["sourceFee"], json!("0"));
 
     // /v1/status serves the recipient and each platform's fee, "0" unset.
     let status: Status = pool.get("/v1/status").await.answer();

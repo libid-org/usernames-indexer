@@ -230,14 +230,20 @@ fn a_deposit_decodes_in_both_shapes() {
     );
     assert_eq!(
         decoded(sourced(platform, id, fee)),
-        (Some(Source { platform, id }), fee)
+        (
+            Some(Source {
+                platform_id: platform,
+                id
+            }),
+            fee
+        )
     );
     // The escrow refuses a platform without an id; the indexer does not
     // re-check that pairing.
     assert_eq!(
         decoded(sourced(platform, B256::ZERO, fee)).0,
         Some(Source {
-            platform,
+            platform_id: platform,
             id: B256::ZERO
         })
     );
@@ -403,7 +409,7 @@ fn the_escrow_s_source_fee_settings_decode_as_their_own_events() {
             }
             .encode_log_data(),
             NamesEvent::SourceFeeSet {
-                platform,
+                platform_id: platform,
                 fee: U256::from(7u64),
             },
             EventKind::SourceFeeSet,
