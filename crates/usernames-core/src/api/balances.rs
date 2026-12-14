@@ -222,7 +222,7 @@ enum Failure {
     Shape,
     /// A page's request URL was not built.
     Url,
-    /// A chain a page first reported it could not read.
+    /// A configured network a page reported it could not read.
     Partial,
     /// A balance that did not parse.
     Balance,
