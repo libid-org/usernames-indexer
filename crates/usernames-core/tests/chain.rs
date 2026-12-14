@@ -189,6 +189,10 @@ fn a_splitter_list_parses_and_refuses_repeats() {
         parsed.to_string().parse::<Splitter>().expect("round trip"),
         parsed
     );
+    assert_eq!(
+        format!(" {text} ").parse::<Splitter>().expect("spaced"),
+        NEXT_SPLITTER
+    );
     let bare: Splitter = SPLITTER.to_string().parse().expect("bare");
     assert_eq!(bare, Splitter::from(SPLITTER));
     assert!("0x5d@eight".parse::<Splitter>().is_err());

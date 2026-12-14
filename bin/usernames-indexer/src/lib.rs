@@ -86,7 +86,8 @@ pub struct Config {
     /// Every ReferralSplitter the chain has had, comma-separated, each
     /// `0x…@block` with the first block its logs count from; the newest one
     /// started by a block names the bind fee there. Each is checked as
-    /// `REFERRAL_SPLITTER_ADDRESS` is. Changing the list replays the chain.
+    /// `REFERRAL_SPLITTER_ADDRESS` is. Adding one replays the chain; leaving
+    /// out or moving one the chain indexed refuses the start.
     #[arg(long, env = "REFERRAL_SPLITTERS", value_delimiter = ',')]
     pub referral_splitters: Vec<Splitter>,
 
@@ -254,7 +255,7 @@ impl Config {
         contracts
             .check_referrals(provider)
             .await
-            .context("REFERRAL_SPLITTERS")?;
+            .context("REFERRAL_SPLITTERS or REFERRAL_SPLITTER_ADDRESS")?;
         Ok(chain_id)
     }
 

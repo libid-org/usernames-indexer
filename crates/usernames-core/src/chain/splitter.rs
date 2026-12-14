@@ -56,6 +56,7 @@ impl FromStr for Splitter {
     type Err = SplitterUnparsed;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let text = text.trim();
         let (address, from_block) = match text.split_once('@') {
             Some((address, block)) => (address, block.parse()?),
             None => (text, 0),
@@ -123,6 +124,14 @@ impl Splitters {
     /// Whether the chain lists no splitter.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// The block `address` is read from, when it is listed.
+    pub fn start_of(&self, address: Address) -> Option<u64> {
+        self.0
+            .iter()
+            .find(|splitter| splitter.address == address)
+            .map(|splitter| splitter.from_block)
     }
 
     /// Whether `address` is a listed splitter, at any block.

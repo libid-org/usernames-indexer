@@ -44,6 +44,7 @@ use usernames_core::{
     },
     chain::{
         Contracts,
+        Splitter,
         Splitters,
     },
     db::{
@@ -52,6 +53,7 @@ use usernames_core::{
         ChainStore,
         ChainWriter,
         LeaseLost,
+        PrepareError,
         SearchCursor,
         SearchGroup,
         Superseded,
@@ -1753,6 +1755,85 @@ async fn the_deployment_block_survives_a_replay_of_the_same_registry() {
     assert_eq!(
         chains.store.deploy_block(OTHER_CONTRACT).await.unwrap(),
         None
+    );
+    lease.release().await.expect("the lease releases");
+    chains.done();
+}
+
+/// A splitter list that leaves out one the chain indexed, or moves its block,
+/// refuses the start and keeps the chain's rows: a replay would drop its
+/// referrals while its logs stay on chain. Adding one replays.
+#[tokio::test]
+async fn a_list_dropping_or_moving_an_indexed_splitter_refuses_the_start() {
+    let chains = Chains::open(2).await;
+    let mut lease = chains.store.acquire_writer().await.expect("lease");
+    let old = Splitter::from(Address::repeat_byte(0x5A));
+    let new = Splitter {
+        address: Address::repeat_byte(0x5B),
+        from_block: 10,
+    };
+    let listing = |splitters: Vec<Splitter>| Contracts {
+        registry: a_contract(),
+        escrow: None,
+        referral_splitters: Splitters::try_from(splitters).expect("a list"),
+    };
+    let writer = chains
+        .store
+        .prepare(&mut lease, &listing(vec![old, new]))
+        .await
+        .expect("both listed");
+    writer.seed().await;
+
+    let Err(refused) = chains.store.prepare(&mut lease, &listing(vec![new])).await else {
+        panic!("a list without the old splitter started");
+    };
+    assert!(
+        matches!(
+            refused,
+            PrepareError::DroppedSplitter { address, from_block: 0 } if address == old.address
+        ),
+        "{refused}"
+    );
+    assert!(
+        chains.store.cursor().await.unwrap().is_some(),
+        "the chain's rows stay"
+    );
+
+    let moved = Splitter {
+        from_block: 3,
+        ..old
+    };
+    let Err(refused) = chains
+        .store
+        .prepare(&mut lease, &listing(vec![moved, new]))
+        .await
+    else {
+        panic!("a list moving the old splitter's block started");
+    };
+    assert!(
+        matches!(
+            refused,
+            PrepareError::MovedSplitter { address, from_block: 0, to: 3 } if address == old.address
+        ),
+        "{refused}"
+    );
+    assert!(
+        chains.store.cursor().await.unwrap().is_some(),
+        "the chain's rows stay"
+    );
+
+    let third = Splitter {
+        address: Address::repeat_byte(0x5C),
+        from_block: 20,
+    };
+    chains
+        .store
+        .prepare(&mut lease, &listing(vec![old, new, third]))
+        .await
+        .expect("a splitter added");
+    assert!(
+        chains.store.cursor().await.unwrap().is_none(),
+        "an added splitter replays the chain"
     );
     lease.release().await.expect("the lease releases");
     chains.done();

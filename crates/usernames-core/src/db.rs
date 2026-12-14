@@ -378,6 +378,35 @@ pub enum ConnectError {
     Migrate(#[from] MigrateError),
 }
 
+/// Why a chain could not be prepared for its writer.
+#[derive(Debug, thiserror::Error)]
+pub enum PrepareError {
+    /// The database refused or the connection failed.
+    #[error(transparent)]
+    Db(#[from] sqlx::Error),
+    /// The configured splitters leave out one the store already indexed. A
+    /// replay without it would drop its referrals while its logs stay on
+    /// chain: list it again, with the block it was read from.
+    #[error("REFERRAL_SPLITTERS drops {address}, which this chain indexed from block {from_block}")]
+    DroppedSplitter {
+        /// The splitter the store holds and the list leaves out.
+        address: Address,
+        /// The block it was read from.
+        from_block: i64,
+    },
+    /// The configured splitters move the start of one the store already
+    /// indexed: a later start hides its earlier logs, as a drop does.
+    #[error("REFERRAL_SPLITTERS moves {address} to block {to}; this chain indexed it from block {from_block}")]
+    MovedSplitter {
+        /// The splitter the store holds.
+        address: Address,
+        /// The block it was read from.
+        from_block: i64,
+        /// The block the list names now.
+        to: u64,
+    },
+}
+
 /// The most connections an indexer's pool opens. Its loop queries the pool
 /// two at once, where `catch_up` writes the head and the target together,
 /// and never waits for a second connection while it holds one, so the loop
@@ -657,7 +686,7 @@ impl ChainStore {
         &self,
         lease: &mut WriterLease,
         contracts: &Contracts,
-    ) -> Result<ChainWriter, sqlx::Error> {
+    ) -> Result<ChainWriter, PrepareError> {
         assert_eq!(
             lease.chain_id, self.chain_id,
             "writer lease locks chain {}, but this store prepares chain {}",
@@ -683,6 +712,24 @@ impl ChainStore {
             .iter()
             .map(|s| (s.address, i64::try_from(s.from_block).unwrap_or(i64::MAX)))
             .collect();
+        for &(address, from_block) in &known_splitters {
+            match contracts.referral_splitters.start_of(address) {
+                None => {
+                    return Err(PrepareError::DroppedSplitter {
+                        address,
+                        from_block,
+                    })
+                }
+                Some(to) if i64::try_from(to) != Ok(from_block) => {
+                    return Err(PrepareError::MovedSplitter {
+                        address,
+                        from_block,
+                        to,
+                    })
+                }
+                Some(_) => {}
+            }
+        }
         if known.indexer_version.as_deref() == Some(INDEXER_VERSION.as_str())
             && known.contract == Some(contracts.registry)
             && known.escrow == contracts.escrow
