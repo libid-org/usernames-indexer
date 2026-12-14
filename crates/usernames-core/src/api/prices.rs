@@ -8,6 +8,7 @@ use std::{
         BTreeMap,
         BTreeSet,
         HashMap,
+        HashSet,
     },
     fmt,
     future::Future,
@@ -451,6 +452,15 @@ pub struct Quote {
 }
 
 impl Quote {
+    /// This quote with its symbol only when `named`: a listed token or a
+    /// chain's own coin, whose symbol names that one coin.
+    fn named(self, named: bool) -> Self {
+        Self {
+            symbol: self.symbol.filter(|_| named),
+            ..self
+        }
+    }
+
     /// `amount` token units after the decimals, as a decimal string:
     /// `1500000` at 6 decimals is `1.5`.
     pub(crate) fn value(&self, amount: U512) -> String {
@@ -774,9 +784,10 @@ impl Prices {
     }
 
     /// Prices for `candidates` and the deployment's `listed` coins, asked
-    /// now on the chains the source lists. A coin the source prices with
-    /// confidence takes the new quote, and one it answers otherwise is not
-    /// valued until it is again; a request that fails keeps the quotes of
+    /// now on the chains the source lists. A quote keeps the source's
+    /// symbol only for a `listed` coin or a chain's own coin. A coin the
+    /// source prices with confidence takes the new quote, and one it answers
+    /// otherwise is not valued until it is again; a request that fails keeps the quotes of
     /// its coins. A quote older than a day, or dated more than
     /// [`MAX_AHEAD`] past now, values nothing. Each listed chain
     /// keeps its priced `listed` coins and the [`KEPT_PER_CHAIN`] other
@@ -816,10 +827,12 @@ impl Prices {
                 }
             }
         }
+        let listed_coins: HashSet<&ListedAddress> = listed.iter().collect();
         let mut book = self.book();
         for (id, quote) in fresh {
             if let Some(coin) = ids.get(&id) {
-                book.learn(*coin, quote);
+                let named = coin.address == NATIVE_COIN || listed_coins.contains(coin);
+                book.learn(*coin, quote.map(|quote| quote.named(named)));
             }
         }
         let listed: Vec<ListedAddress> = listed

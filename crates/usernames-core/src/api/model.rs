@@ -968,7 +968,8 @@ pub struct TokenTotals {
     /// The token; EIP-7528 `0xEeee…EEeE` is the chain's own coin.
     pub token: Address,
     /// The token's symbol, as its creator wrote it: text to show, never
-    /// markup. Absent when unpriced or not plain.
+    /// markup. Listed tokens and chains' own coins only; absent for any
+    /// other token, when unpriced or when not plain.
     pub symbol: Option<String>,
     /// The token's decimals; absent when unpriced.
     pub decimals: Option<u8>,
@@ -1436,7 +1437,8 @@ pub struct TokenFlow {
 #[serde(rename_all = "camelCase")]
 pub struct TokenValue {
     /// The token's symbol, as its creator wrote it: text to show, never
-    /// markup. Absent when not plain.
+    /// markup. Listed tokens and chains' own coins only; absent for any
+    /// other token or when not plain.
     pub symbol: Option<String>,
     /// The token's decimals.
     pub decimals: Option<u8>,
@@ -1466,7 +1468,8 @@ pub struct TokenPrice {
     /// The token; EIP-7528 `0xEeee…EEeE` is the chain's own coin.
     pub token: Address,
     /// The token's symbol, as its creator wrote it: text to show, never
-    /// markup. Absent when not plain.
+    /// markup. Listed tokens and chains' own coins only; absent for any
+    /// other token or when not plain.
     pub symbol: Option<String>,
     /// The token's decimals.
     pub decimals: u8,
