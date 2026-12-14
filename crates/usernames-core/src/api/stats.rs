@@ -200,6 +200,7 @@ impl AppState {
             fee_receivers,
             stats,
             max_lag_blocks: _,
+            balances: _,
         } = self;
         let deadline = stats.deadline;
         stats
