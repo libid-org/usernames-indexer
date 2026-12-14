@@ -21,6 +21,7 @@ serde.workspace = true
 clap.workspace = true
 dotenvy.workspace = true
 humantime.workspace = true
+prometheus-client.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
