@@ -66,7 +66,7 @@ indexer's settings.
 | `CHAIN_ID` | indexer | unset | Refuse to start unless the RPC reports this chain id. The API takes none: it serves every chain the store holds, and a request narrows with `?chain=` |
 | `CHAIN_NAMES` | indexer | — | Required. The names this chain goes by in an ENS name, comma-separated: the `base` in `alice.x.base.handles.link`. Labels only, never a platform key. Written to the store at every start for the gateway to read; a name belongs to one chain across the store, and declaring one another chain holds refuses to start |
 | `CONFIRMATIONS` | indexer | `5` | Blocks behind the head to stay (shallow-reorg protection) |
-| `FINALITY` | indexer | `count` | `count`: commit `CONFIRMATIONS` behind the head. `safe` or `finalized`: also commit nothing above the block the chain's node tags so, read beside the head every poll. An endpoint that answers no such block refuses to start. A tag moves in steps, so `ENS_MAX_LAG_BLOCKS` must exceed the tag's step on every chain the gateway serves |
+| `FINALITY` | indexer | `count` | The rule for the chain's final block, which `/v1/status` serves as `finalBlock`; the loop commits `CONFIRMATIONS` deep under every rule. `count`: `CONFIRMATIONS` behind the head. `safe` or `finalized`: also no further than the block the chain's node tags so, read beside the head every poll. An endpoint that answers no such block refuses to start |
 | `FINALITY_MAX_AGE` | indexer | `1h` | Under a `FINALITY` tag, how old the tagged block may be. A poll that finds it older renews no report, as with a stale head. Must exceed the tag's distance behind the head on a healthy chain plus the chain's longest gap between blocks. On healthy chains `finalized` ran 13 to 19 minutes old on Ethereum and Arbitrum, and up to 26 minutes on Base and 28 on Optimism Sepolia, whose `finalized` waits for L1 finality and the batcher |
 | `POLL_INTERVAL` | indexer | `5s` | The poll cycle, and the retry delay after a failure; above zero. See [Polling](#polling) |
 | `STALE_AFTER` | indexer | four poll intervals + 1m | How long readers may trust this indexer's last report; the ENS gateway refuses this chain once it expires. Must exceed `POLL_INTERVAL` and the chain's longest gap between blocks, from a second to a year. Half of it also bounds every RPC call, and a head block older than it ends the poll unreported |
@@ -84,10 +84,11 @@ indexer's settings.
 
 Every `POLL_INTERVAL` the indexer reads the head block with
 `eth_getBlockByNumber` and commits the blocks past the cursor that are
-`CONFIRMATIONS` deep, and under a `FINALITY` tag at or below the tagged block,
-in `eth_getLogs` windows of up to `MAX_BLOCK_RANGE` blocks. That block is the
-target; a poll whose target has not passed the cursor asks for no logs. Each
-poll costs one head read, two under a tag, plus one `eth_getLogs` call per
+`CONFIRMATIONS` deep, in `eth_getLogs` windows of up to `MAX_BLOCK_RANGE`
+blocks. That block is the target; a poll whose target has not passed the
+cursor asks for no logs. It also records the chain's final block under
+`FINALITY`. Each poll costs one head read, two under a tag, plus one
+`eth_getLogs` call per
 `MAX_BLOCK_RANGE` newly confirmed blocks and per `MAX_LOG_ADDRESSES` watched
 contracts, so a longer interval batches more
 blocks into each call at the price of a later index. An RPC error, a call
@@ -98,8 +99,8 @@ but stopped following its chain, or a chain that makes blocks only on demand:
 set `STALE_AFTER` past the chain's longest gap between blocks. Under a
 `FINALITY` tag, a tagged block older than `FINALITY_MAX_AGE` ends the session
 the same way: a chain that stopped finalizing, or an endpoint serving an old
-tag, would otherwise keep the report fresh with nothing past that block
-indexed.
+tag, would otherwise keep the report fresh with a final block that no longer
+moves.
 
 ## API
 
@@ -291,9 +292,7 @@ identity first linked after `to` is not found for that period, and so is one
 that, after `to`, re-linked away from a username another account had taken. At a report, a chain's index stops at most `CONFIRMATIONS` +
 `lagBlocks` blocks short of the head its cycle read: on the slowest served
 chain, Ethereum at 12 seconds a block, (5 + 32) × 12 s = 444 s, under the
-600 s; every other served chain's tail is shorter. That holds while every
-served chain runs `FINALITY=count`: under a tag the index trails the head by
-the tag's distance instead, which on Ethereum is longer than the 600 s.
+600 s; every other served chain's tail is shorter.
 
 Two records of the fixture in `bin/usernames-api/tests/campaign.rs`, asked by
 its partner `campaign-suite`: one by an email and an X id, one by a wallet
@@ -337,6 +336,7 @@ nobody used:
       "referralSplitter": "0x5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b",
       "lastIndexedBlock": 200000,
       "chainHeadBlock": null,
+      "finalBlock": null,
       "lagBlocks": 0,
       "indexerReportedAt": 1796257382,
       "reportValidFor": 120,
@@ -423,7 +423,7 @@ verifies the signature and returns the record. Both on-chain halves are `view`.
 | `ENS_CHAIN_ID` | `1` | The chain whose ENS registry the resolver is set in: `1` for Ethereum, `11155111` for Sepolia. A bare `addr(node)`, which is all a wallet on either network sends, is answered for this chain |
 | `ENS_DOMAIN` | `handles.link` | The domain the gateway's names sit under. A deployment that answers under a subname sets it (`testnet.handles.link`), and its names are then `alice.x.testnet.handles.link`; a name outside the domain is refused with a 400 |
 | `ENS_TTL` | `5m` | How long an answer stays good; the resolver enforces it. At most `55m`: the resolver's `MAX_LIFETIME` less five minutes for the chain to trail |
-| `ENS_MAX_LAG_BLOCKS` | `32` | How far behind the chain the index may be and still assert anything, in the gateway and in a read route asked for one chain. The target is set at the top of a cycle and the cursor catches up chunk by chunk, so this must exceed the blocks any served chain produces in one of its indexer's poll intervals. Under a `FINALITY` tag the target moves by the tag's whole step at once, so this must exceed that step too: an epoch, 32 blocks, on Ethereum, and the L2 blocks of a whole L1 batch on an OP Stack chain. A step past this bound makes the gateway and that chain's read routes answer 503 until its windows commit |
+| `ENS_MAX_LAG_BLOCKS` | `32` | How far behind the chain the index may be and still assert anything, in the gateway and in a read route asked for one chain. The target is set at the top of a cycle and the cursor catches up chunk by chunk, so this must exceed the blocks any served chain produces in one of its indexer's poll intervals |
 
 **Null is an answer; stale is not.** A name nobody holds gets a *signed* null —
 a wallet has to trust "nobody holds this" as much as it trusts an address, or
@@ -516,7 +516,7 @@ platform before that platform's binds go live.
 
 **Where answers come from.** The indexed model, and nothing else: the gateway
 opens no RPC and takes no per-chain configuration. Answers are as of the
-indexer's last committed window, kept at its target, which is
+indexer's last committed window, kept `CONFIRMATIONS` blocks deep, which is
 what `ENS_MAX_LAG_BLOCKS` and the indexer's own report guard.
 
 
@@ -663,9 +663,8 @@ compose Postgres — set `RPC_URL` and `IDENTITY_REGISTRY_ADDRESS` in
   `libid-identity` carries. A platform this build does not know is reachable
   by node only.
 - **Reorgs**: the loop commits nothing above `CONFIRMATIONS` blocks behind
-  the head, nor above the node's `safe` or `finalized` block when `FINALITY`
-  names one; there is no rollback. On a chain with deeper reorgs, set
-  `FINALITY` to a tag the chain's node answers, or raise `CONFIRMATIONS`.
+  the head; there is no rollback. On a chain with deeper reorgs, raise the
+  setting.
 - **Unknown platforms** index fine (events are self-describing), but their
   disclosed text cannot be checked, so it is not stored, and they cannot be
   asked by text, until `KnownPlatform` (`crates/usernames-core/src/nodes.rs`)

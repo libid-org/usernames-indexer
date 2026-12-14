@@ -25,10 +25,7 @@ use alloy::{
         ext::AnvilApi,
         Provider,
     },
-    rpc::types::{
-        anvil::ReorgOptions,
-        Filter,
-    },
+    rpc::types::Filter,
 };
 use axum::http::StatusCode;
 use chrono::TimeDelta;
@@ -685,28 +682,31 @@ async fn logs_without_block_times_take_their_blocks_time() {
 /// this many blocks, its `finalized` block by twice as many.
 const EPOCH: u64 = 4;
 
-/// The count rule alone commits a bind once it is `CONFIRMATIONS` deep,
-/// while the node's finalized block still trails it.
+/// The count rule commits a bind once it is `CONFIRMATIONS` deep, while the
+/// node's finalized block still trails it, and calls that same block final.
 #[tokio::test]
-async fn the_count_rule_commits_at_the_confirmation_depth() {
+async fn the_count_rule_commits_and_calls_final_at_the_confirmation_depth() {
     let mut chain = Chain::start_on(43191, Node::spawn_with_epoch(43191, EPOCH)).await;
     let running = chain.run(chain.config(1));
     let holder = chain.accounts()[0];
 
     let bound = chain.bind("countedbind", holder).await;
     chain.mine(1).await;
-    chain.wait_for_index(bound).await;
+    let head = chain.head().await;
+    let state = chain.wait_for_catch_up(head, head - 1).await;
 
     assert!(chain.tagged(BlockNumberOrTag::Finalized).await < bound);
+    assert_eq!(state.position().target, Some(bound));
+    assert_eq!(state.final_block(), Some(bound));
     assert_eq!(chain.resolve("countedbind").await, Ok(holder));
     chain.stop(running).await;
 }
 
-/// Under `finalized`, a block the count would commit waits until the node
-/// finalizes it; when the chain replaces it first, its bind never reaches
-/// the index.
+/// Under `finalized`, the loop still commits a bind once it is
+/// `CONFIRMATIONS` deep, and the chain's final block stays at the node's
+/// finalized block until the node finalizes the bind's.
 #[tokio::test]
-async fn the_finalized_rule_commits_no_block_above_the_finalized_one() {
+async fn the_finalized_rule_sets_the_final_block_and_commits_at_the_confirmation_depth() {
     let mut chain = Chain::start_on(43192, Node::spawn_with_epoch(43192, EPOCH)).await;
     let running = chain.run(IndexerConfig {
         finality: Finality::Finalized,
@@ -715,54 +715,24 @@ async fn the_finalized_rule_commits_no_block_above_the_finalized_one() {
     let holder = chain.accounts()[0];
 
     let bound = chain.bind("finalizedbind", holder).await;
-    let bind_tx = chain
-        .node
-        .provider
-        .get_block_by_number(bound.into())
-        .await
-        .expect("the block")
-        .expect("a mined block")
-        .transactions
-        .hashes()
-        .next()
-        .expect("the bind");
     chain.mine(2).await;
     let (head, finalized) = (
         chain.head().await,
         chain.tagged(BlockNumberOrTag::Finalized).await,
     );
     assert!(finalized < bound, "the bind is not final yet");
-    let state = chain.wait_for_catch_up(head, finalized).await;
-    assert_eq!(state.position().target, Some(finalized));
+    let state = chain.wait_for_catch_up(head, head - 1).await;
+    assert_eq!(state.position().target, Some(head - 1));
+    assert_eq!(state.final_block(), Some(finalized));
+    assert_eq!(chain.resolve("finalizedbind").await, Ok(holder));
 
-    // The bind's block and the two above it are replaced by empty ones.
-    chain
-        .node
-        .provider
-        .anvil_reorg(ReorgOptions {
-            depth: head - bound + 1,
-            tx_block_pairs: Vec::new(),
-        })
-        .await
-        .expect("reorg");
     chain.mine(2 * EPOCH + 1).await;
-    let final_head = chain.tagged(BlockNumberOrTag::Finalized).await;
-    assert!(final_head > head, "the replaced blocks are final");
-    chain
-        .wait_for_catch_up(chain.head().await, final_head)
-        .await;
-
-    let receipt = chain
-        .node
-        .provider
-        .get_transaction_receipt(bind_tx)
+    let finalized = chain.tagged(BlockNumberOrTag::Finalized).await;
+    assert!(finalized >= bound, "the bind is final");
+    ChainWatch::new(&chain.pool, chain.writer.store())
         .await
-        .expect("eth_getTransactionReceipt");
-    assert!(receipt.is_none(), "the chain holds no bind");
-    assert_eq!(
-        chain.resolve("finalizedbind").await,
-        Err(StatusCode::NOT_FOUND)
-    );
+        .until(|state| state.final_block() == Some(finalized))
+        .await;
     chain.stop(running).await;
 }
 

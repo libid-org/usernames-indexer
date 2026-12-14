@@ -58,8 +58,9 @@ pub struct IndexerConfig {
     /// `latest - confirmations`, so a reorg shallower than this cannot leave
     /// the read model holding events the canonical chain never emitted.
     pub confirmations: u64,
-    /// Whether the loop also stays at or below the block the chain's node
-    /// tags `safe` or `finalized`.
+    /// The rule that sets the chain's final block: `CONFIRMATIONS` behind
+    /// the head, and no further than the node's `safe` or `finalized`
+    /// block under a tag.
     pub finality: Finality,
     /// How old the tagged block may be before a poll refuses it, as it
     /// refuses a head older than `stale_after`.
@@ -85,11 +86,15 @@ pub struct IndexerConfig {
 }
 
 impl IndexerConfig {
-    /// The newest block to commit: `confirmations` behind `head`, and at or
-    /// below `tagged`, the block the finality rule's tag names, when it
-    /// names one.
-    fn target(&self, head: u64, tagged: Option<u64>) -> u64 {
-        let counted = head.saturating_sub(self.confirmations);
+    /// The newest block to commit: `confirmations` behind `head`.
+    fn target(&self, head: u64) -> u64 {
+        head.saturating_sub(self.confirmations)
+    }
+
+    /// The newest final block: the target, and at or below `tagged`, the
+    /// block the finality rule's tag names, when it names one.
+    fn final_block(&self, head: u64, tagged: Option<u64>) -> u64 {
+        let counted = self.target(head);
         tagged.map_or(counted, |tagged| counted.min(tagged))
     }
 
@@ -316,9 +321,10 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Read the head, and the finality rule's tagged block, and commit every
-    /// final block past the cursor in `eth_getLogs` windows. A target that has
-    /// not passed the cursor costs no `eth_getLogs` call.
+    /// Read the head, and the finality rule's tagged block, record the
+    /// chain's final block, and commit every block `CONFIRMATIONS` deep past
+    /// the cursor in `eth_getLogs` windows. A target that has not passed the
+    /// cursor costs no `eth_getLogs` call.
     async fn catch_up(&mut self, cancel: &CancellationToken) -> anyhow::Result<()> {
         let indexer = self.indexer;
         let config = &indexer.config;
@@ -337,7 +343,11 @@ impl<'a> Session<'a> {
         let tagged = tagged
             .map(|tagged| config.finality.fresh(tagged, config.finality_max_age))
             .transpose()?;
-        let target = config.target(head, tagged);
+        indexer
+            .writer
+            .set_chain_final(config.final_block(head, tagged))
+            .await;
+        let target = config.target(head);
         // `head` is how far the chain has grown, `target` how far this loop
         // intends to get. A reader measuring staleness must use the second:
         // the cursor is never advanced past it.

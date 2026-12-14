@@ -1,4 +1,4 @@
-//! When a block is final enough to commit.
+//! Which block a chain calls final.
 
 use std::{
     fmt,
@@ -13,9 +13,9 @@ use alloy::{
 
 use super::head::Head;
 
-/// The rule that decides the newest block the loop commits. Every rule keeps
-/// `CONFIRMATIONS` blocks behind the head; a tag also keeps the loop at or
-/// below the block the chain's node marks with it.
+/// The rule that decides a chain's final block. Every rule keeps
+/// `CONFIRMATIONS` blocks behind the head; a tag also stays at or below the
+/// block the chain's node marks with it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Finality {
     /// `CONFIRMATIONS` blocks behind the head, and nothing more.
@@ -76,10 +76,10 @@ impl Finality {
 }
 
 /// A tagged block older than `FINALITY_MAX_AGE` while the head is recent:
-/// the chain stopped finalizing, or the endpoint serves an old tag. A target
-/// held there would keep the report fresh with nothing past it indexed. The
-/// message names the block alone, so it stays the same on every poll that
-/// sees that block and is stored once.
+/// the chain stopped finalizing, or the endpoint serves an old tag. A final
+/// block held there would keep the report fresh while nothing new turns
+/// final. The message names the block alone, so it stays the same on every
+/// poll that sees that block and is stored once.
 #[derive(Debug, thiserror::Error)]
 #[error(
     "the {finality} block, block {number} stamped at unix time {time}, is older than FINALITY_MAX_AGE: the chain is not finalizing, or the endpoint serves an old tag"
