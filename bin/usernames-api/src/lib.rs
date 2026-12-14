@@ -120,8 +120,8 @@ use usernames_core::{
 ///
 /// No `RPC_URL`: this process never talks to a chain. No `CONFIRMATIONS`,
 /// `FINALITY`, `FINALITY_MAX_AGE`, `POLL_INTERVAL`, `MAX_BLOCK_RANGE`,
-/// `MAX_LOG_ADDRESSES` or `START_BLOCK` either — those are the indexer's, and accepting them here would suggest
-/// they did something.
+/// `MAX_LOG_ADDRESSES` or `START_BLOCK` either — those are the indexer's,
+/// and accepting them here would suggest they did something.
 #[derive(Debug, Parser)]
 #[command(name = "usernames-api", about)]
 pub struct Config {

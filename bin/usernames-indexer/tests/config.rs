@@ -153,6 +153,33 @@ fn a_zero_log_address_limit_is_refused() {
     );
 }
 
+/// A tag limit under a second would find every tagged block stale.
+#[test]
+fn a_sub_second_finality_max_age_is_refused() {
+    let config = |age| {
+        Config::try_parse_from([
+            "usernames-indexer",
+            "--database-url",
+            "postgres://localhost/usernames",
+            "--rpc-url",
+            "http://127.0.0.1:8545",
+            "--identity-registry-address",
+            "0x0000000000000000000000000000000000000001",
+            "--chain-names",
+            "eden",
+            "--finality-max-age",
+            age,
+        ])
+        .expect("parses")
+    };
+    assert!(config("0s").finality_max_age().is_err());
+    assert!(config("500ms").finality_max_age().is_err());
+    assert_eq!(
+        config("1s").finality_max_age().ok(),
+        Some(Duration::from_secs(1))
+    );
+}
+
 /// A zero interval would poll and retry back to back.
 #[test]
 fn a_zero_poll_interval_is_refused() {

@@ -730,7 +730,12 @@ async fn the_finalized_rule_sets_the_final_block_and_commits_at_the_confirmation
     assert!(finalized < bound, "the bind is not final yet");
     let state = chain.wait_for_catch_up(head, head - 1).await;
     assert_eq!(state.position().target, Some(head - 1));
-    assert_eq!(state.final_block(), Some(finalized));
+    // The head and the tag are two reads: a poll can see the last block's
+    // head with the tag before it, so wait for a poll that saw both.
+    ChainWatch::new(&chain.pool, chain.writer.store())
+        .await
+        .until(|state| state.final_block() == Some(finalized))
+        .await;
     assert_eq!(chain.resolve("finalizedbind").await, Ok(holder));
 
     chain.mine(2 * EPOCH + 1).await;
