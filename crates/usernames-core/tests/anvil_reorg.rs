@@ -1,0 +1,311 @@
+//! A reorg against a real chain: anvil runs the contracts a deployment runs,
+//! the indexer's own loop indexes them, `anvil_rollback` removes the blocks
+//! that held an event and anvil mines a longer chain in their place. The
+//! next cycle rolls the index back to the newest block both chains share and
+//! indexes the replacing blocks, so every read answers what the replacing
+//! chain holds.
+//!
+//! Runs against the Postgres at `DATABASE_URL` and `anvil` on PATH, and
+//! fails without either.
+
+use alloy::{
+    primitives::U256,
+    providers::{
+        ext::AnvilApi,
+        Provider,
+    },
+};
+use axum::http::StatusCode;
+use serde::de::DeserializeOwned;
+use sqlx::PgPool;
+use usernames_core::{
+    api::model::{
+        AddressHistory,
+        AddressReferrals,
+        HandleAmounts,
+        HandleResolution,
+        HistoryEvent,
+    },
+    db,
+    indexer::Finality,
+    nodes::KnownPlatform,
+};
+use usernames_fixtures::{
+    database_url,
+    libid::{
+        Disclose,
+        Handle,
+        Proof,
+        BIND_FEE,
+    },
+    Entries,
+    IndexedChain,
+    Reads,
+    Reply,
+};
+
+/// The chains of this suite, one per test.
+const BIND_CHAIN: u64 = 43175;
+const ESCROW_CHAIN: u64 = 43176;
+const REFERRAL_CHAIN: u64 = 43177;
+const DEEP_CHAIN: u64 = 43178;
+
+/// Anvil's `finalized` tag trails its head by 64 blocks, so under it every
+/// block of a short test can still be replaced.
+const REVERSIBLE: Finality = Finality::Finalized;
+
+/// A proof of `handle` for the account behind platform id `id`.
+fn proof(handle: Handle, id: &'static str) -> Proof {
+    Proof {
+        handle,
+        id,
+        observed_at: 1000,
+    }
+}
+
+/// An indexed chain and the database its reads answer from.
+struct Reorged {
+    pool: PgPool,
+    chain: IndexedChain,
+}
+
+impl Reorged {
+    async fn start(id: u64) -> Self {
+        let pool = db::connect_and_migrate(&database_url())
+            .await
+            .expect("database");
+        let chain = IndexedChain::start(&pool, id).await;
+        Self { pool, chain }
+    }
+
+    /// Every block from `block` on replaced by a longer chain of empty
+    /// blocks, as a reorg leaves it.
+    async fn replace_from(&self, block: u64) {
+        let provider = &self.chain.node.provider;
+        let head = provider.get_block_number().await.expect("head");
+        provider
+            .anvil_rollback(Some(head - block + 1))
+            .await
+            .expect("the blocks go");
+        provider
+            .anvil_mine(Some(head - block + 3), None)
+            .await
+            .expect("a longer chain");
+    }
+
+    /// The loop run until it indexed every block mined so far.
+    async fn index(&self) {
+        self.chain.index_under(&self.pool, REVERSIBLE).await;
+    }
+
+    /// `path`, as this chain answers it.
+    async fn get<T: DeserializeOwned>(&self, path: &str) -> Reply<T> {
+        self.pool.get_on(self.chain.store.chain_id(), path).await
+    }
+}
+
+/// A bind the reorg removed leaves the handle unbound and its holder's
+/// history empty.
+#[tokio::test]
+async fn a_removed_bind_unbinds_the_handle() {
+    let mut reorged = Reorged::start(BIND_CHAIN).await;
+    let alice = reorged.chain.node.accounts()[1];
+    let handle = Handle(KnownPlatform::X, "reorg_bind");
+    let bound = reorged
+        .chain
+        .libid
+        .bind(alice, proof(handle, "811"), Disclose::Name, U256::ZERO)
+        .await;
+    reorged.index().await;
+    let resolved: HandleResolution = reorged
+        .get("/v1/resolve/handle/x/reorg_bind")
+        .await
+        .answer();
+    assert_eq!(resolved.bindings.len(), 1, "{resolved:?}");
+
+    reorged.replace_from(bound).await;
+    reorged.index().await;
+
+    let (status, _) = reorged
+        .get::<HandleResolution>("/v1/resolve/handle/x/reorg_bind")
+        .await
+        .refusal();
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let history: AddressHistory = reorged
+        .get(&format!("/v1/history/address/{alice}"))
+        .await
+        .answer();
+    assert!(history.entries.is_empty(), "{history:?}");
+}
+
+/// A claim the reorg removed puts the deposit back in escrow; a deposit the
+/// reorg removed leaves nothing held and no history.
+#[tokio::test]
+async fn a_removed_claim_and_deposit_restore_the_books() {
+    let mut reorged = Reorged::start(ESCROW_CHAIN).await;
+    let &[_, bob, payer, ..] = reorged.chain.node.accounts() else {
+        panic!("anvil has fewer than three accounts");
+    };
+    let handle = Handle(KnownPlatform::X, "reorg_escrow");
+    let libid = &mut reorged.chain.libid;
+    let deposited = libid.deposit(payer, handle, 40).await;
+    libid
+        .bind(bob, proof(handle, "822"), Disclose::Name, U256::ZERO)
+        .await;
+    libid.claim(bob, handle).await;
+    let claimed = reorged
+        .chain
+        .node
+        .provider
+        .get_block_number()
+        .await
+        .expect("head");
+    reorged.index().await;
+    let held: HandleAmounts = reorged
+        .get("/v1/escrow/handle/x/reorg_escrow")
+        .await
+        .answer();
+    assert!(held.amounts.is_empty(), "{held:?}");
+
+    reorged.replace_from(claimed).await;
+    reorged.index().await;
+    let held: HandleAmounts = reorged
+        .get("/v1/escrow/handle/x/reorg_escrow")
+        .await
+        .answer();
+    assert_eq!(held.amounts.len(), 1, "{held:?}");
+    assert_eq!(held.amounts[0].amount, U256::from(40u64));
+    assert_eq!(
+        held.amounts[0].amount,
+        reorged.chain.libid.escrowed(handle).await
+    );
+    let history: AddressHistory = reorged
+        .get(&format!("/v1/history/address/{payer}"))
+        .await
+        .answer();
+    assert!(
+        matches!(
+            history.entries.events()[..],
+            [HistoryEvent::Deposited { .. }]
+        ),
+        "{history:?}"
+    );
+
+    reorged.replace_from(deposited).await;
+    reorged.index().await;
+    let held: HandleAmounts = reorged
+        .get("/v1/escrow/handle/x/reorg_escrow")
+        .await
+        .answer();
+    assert!(held.amounts.is_empty(), "{held:?}");
+    let history: AddressHistory = reorged
+        .get(&format!("/v1/history/address/{payer}"))
+        .await
+        .answer();
+    assert!(history.entries.is_empty(), "{history:?}");
+}
+
+/// A referred bind the reorg removed takes its referral and the share paid
+/// to the referrer out of the referrer's pages.
+#[tokio::test]
+async fn a_removed_referral_leaves_the_referrer_nothing() {
+    let mut reorged = Reorged::start(REFERRAL_CHAIN).await;
+    let &[_, alice, bob, ..] = reorged.chain.node.accounts() else {
+        panic!("anvil has fewer than three accounts");
+    };
+    let (referrer, referred) = (
+        Handle(KnownPlatform::X, "reorg_referrer"),
+        Handle(KnownPlatform::X, "reorg_referred"),
+    );
+    let libid = &mut reorged.chain.libid;
+    libid
+        .bind(alice, proof(referrer, "833"), Disclose::Name, U256::ZERO)
+        .await;
+    let paid = libid
+        .bind_referred(bob, proof(referred, "844"), referrer, U256::from(BIND_FEE))
+        .await;
+    reorged.index().await;
+    let referrals: AddressReferrals = reorged
+        .get(&format!("/v1/referrals/address/{alice}"))
+        .await
+        .answer();
+    assert_eq!(referrals.referrals.len(), 1, "{referrals:?}");
+    let shared = |history: &AddressHistory| {
+        history.entries.iter().any(|entry| {
+            matches!(
+                entry.event,
+                HistoryEvent::Forwarded { .. } | HistoryEvent::Referred { .. }
+            )
+        })
+    };
+    let history: AddressHistory = reorged
+        .get(&format!("/v1/history/address/{alice}"))
+        .await
+        .answer();
+    assert!(shared(&history), "{history:?}");
+
+    reorged.replace_from(paid).await;
+    reorged.index().await;
+    let referrals: AddressReferrals = reorged
+        .get(&format!("/v1/referrals/address/{alice}"))
+        .await
+        .answer();
+    assert!(referrals.referrals.is_empty(), "{referrals:?}");
+    let history: AddressHistory = reorged
+        .get(&format!("/v1/history/address/{alice}"))
+        .await
+        .answer();
+    assert!(!shared(&history), "{history:?}");
+    assert!(
+        !history.entries.is_empty(),
+        "alice's own bind stays: {history:?}"
+    );
+}
+
+/// A reorg that replaced the final block too stops the chain with an error
+/// that names the depth, and indexes nothing of the replacing chain.
+#[tokio::test]
+async fn a_fork_below_the_kept_blocks_stops_the_chain() {
+    let mut reorged = Reorged::start(DEEP_CHAIN).await;
+    let alice = reorged.chain.node.accounts()[1];
+    let bound = reorged
+        .chain
+        .libid
+        .bind(
+            alice,
+            proof(Handle(KnownPlatform::X, "reorg_deep"), "855"),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    // Every indexed block is final under `count`: the store keeps only the
+    // last one's hash.
+    reorged
+        .chain
+        .index_under(&reorged.pool, Finality::Count)
+        .await;
+    let indexed = reorged
+        .chain
+        .node
+        .provider
+        .get_block_number()
+        .await
+        .expect("head")
+        - 1;
+
+    reorged.replace_from(bound).await;
+    let mut following = reorged.chain.follow(&reorged.pool, Finality::Count).await;
+    let state = following
+        .watch
+        .until(|state| state.window_error.is_some())
+        .await;
+    following.stop().await;
+    let error = state.window_error.expect("the chain stopped");
+    assert!(error.contains("needs a replay"), "{error}");
+    assert_eq!(state.cursor, Some(indexed as i64));
+    let resolved: HandleResolution = reorged
+        .get("/v1/resolve/handle/x/reorg_deep")
+        .await
+        .answer();
+    assert_eq!(resolved.bindings.len(), 1, "{resolved:?}");
+}

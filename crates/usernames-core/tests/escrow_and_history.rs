@@ -8,6 +8,10 @@
 use std::{
     collections::BTreeMap,
     fmt::Debug,
+    time::{
+        Duration,
+        Instant,
+    },
 };
 
 use alloy::primitives::{
@@ -1608,5 +1612,46 @@ async fn a_transaction_on_a_chain_with_no_window_is_not_synced() {
         refusal,
         (StatusCode::SERVICE_UNAVAILABLE, ErrorCode::NotSynced)
     );
+    suite.done();
+}
+
+/// What a rollback costs on a journal the size of Sepolia's: 1,500 deposits
+/// over 300 blocks, then a rollback of the last block, which rebuilds every
+/// projection and refolds the rollups from the whole journal. Run with
+/// `--ignored --nocapture` to read the time.
+#[tokio::test]
+#[ignore = "bench: run with --ignored --nocapture"]
+async fn a_rollback_rebuilds_a_production_sized_journal_in_time() {
+    const BLOCKS: u64 = 300;
+    const PER_BLOCK: u64 = 5;
+    const BUDGET: Duration = Duration::from_secs(15);
+    tracing_subscriber::fmt().with_test_writer().try_init().ok();
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let handles = ["bench_a", "bench_b", "bench_c", "bench_d", "bench_e"];
+    for block in 1..=BLOCKS {
+        let deposits = (0..PER_BLOCK)
+            .map(|i| {
+                let sender =
+                    Address::with_last_byte(u8::try_from(i).expect("few senders"));
+                let handle = handles[usize::try_from(i).expect("few handles")];
+                NamesEvent::deposited(handle, NATIVE, sender, block)
+            })
+            .collect();
+        suite.apply_tx(block, deposits).await;
+    }
+
+    let started = Instant::now();
+    suite
+        .writer
+        .begin_window()
+        .await
+        .expect("a window")
+        .roll_back(BLOCKS - 1)
+        .await
+        .expect("the rollback");
+    let took = started.elapsed();
+    let rows = (BLOCKS - 1) * PER_BLOCK;
+    tracing::info!(rows, ?took, "rollback rebuilt the journal");
+    assert!(took < BUDGET, "{took:?} for {rows} rows");
     suite.done();
 }
