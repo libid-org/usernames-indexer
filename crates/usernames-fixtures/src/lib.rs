@@ -45,6 +45,7 @@
 mod indexed;
 pub mod libid;
 pub mod protocol;
+pub mod relay;
 mod stats;
 mod suite;
 
