@@ -1022,7 +1022,7 @@ pub struct AddressBalances {
     pub priced_at: Option<i64>,
     /// False when pages were left unread: a token that is absent then is
     /// unread, not zero. When true, an absent coin or listed token on an `ok`
-    /// chain is zero, priced or not; a chain that is not `ok` was not read.
+    /// chain is zero, priced or not; on any other chain it is unknown.
     pub complete: bool,
     /// Every chain the API indexes, by chain id.
     pub chains: Vec<ChainBalances>,
