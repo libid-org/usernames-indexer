@@ -62,6 +62,8 @@ pub struct HandleRow {
     /// The block of the last bind or retirement at this node, a re-proof by
     /// the same holder included.
     pub block: i64,
+    /// Whether `block` is at or below the chain's `final_block`.
+    pub is_final: bool,
 }
 
 /// Which bindings a handle read answers from: each chain's newest, or only
@@ -75,6 +77,21 @@ pub enum View {
     /// `final_block`; a chain whose newest binding is above it, or with no
     /// final block yet, answers nothing.
     Final,
+}
+
+impl View {
+    /// The rows this view answers from, and the chains it leaves out because
+    /// their newest write at the node is not final yet, both in chain order.
+    pub fn split(self, rows: Vec<HandleRow>) -> (Vec<HandleRow>, Vec<i64>) {
+        match self {
+            Self::Latest => (rows, Vec::new()),
+            Self::Final => {
+                let (answered, withheld): (Vec<_>, Vec<_>) =
+                    rows.into_iter().partition(|row| row.is_final);
+                (answered, withheld.iter().map(|row| row.chain_id).collect())
+            }
+        }
+    }
 }
 
 /// A `view` that is neither `latest` nor `final`.
@@ -197,10 +214,9 @@ impl Store {
         &self,
         chain: Option<i64>,
         handle_node: B256,
-        view: View,
     ) -> Result<Vec<HandleRow>, sqlx::Error> {
         Scope(chain)
-            .handle_lookup("", handle_node, view)
+            .handle_lookup("", handle_node)
             .build_query_as()
             .fetch_all(&self.pool)
             .await
@@ -314,16 +330,13 @@ pub struct Scope(pub Option<i64>);
 
 impl Scope {
     /// `resolveHandle`'s rows, behind `prefix`.
-    pub fn handle_lookup(self, prefix: &str, handle_node: B256, view: View) -> Statement {
+    pub fn handle_lookup(self, prefix: &str, handle_node: B256) -> Statement {
         let mut statement = QueryBuilder::new(format!(
             "{prefix}{} WHERE h.handle_node = ",
             sql::HANDLE_PROJECTION
         ));
         statement.push_bind(handle_node);
         statement.scoped("h.chain_id", self.0);
-        if view == View::Final {
-            statement.push(sql::HANDLE_FINAL);
-        }
         statement.push(" ORDER BY h.chain_id");
         statement
     }

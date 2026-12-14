@@ -253,20 +253,8 @@ impl AppState {
         handle_node: B256,
         view: View,
     ) -> Result<Json<HandleResolution>, ApiError> {
-        let rows = self.store.resolve_handle(chain, handle_node, view).await?;
-        let withheld = match view {
-            View::Latest => Vec::new(),
-            View::Final => {
-                let answered: Vec<i64> = rows.iter().map(|row| row.chain_id).collect();
-                self.store
-                    .resolve_handle(chain, handle_node, View::Latest)
-                    .await?
-                    .into_iter()
-                    .map(|row| row.chain_id)
-                    .filter(|chain_id| !answered.contains(chain_id))
-                    .collect()
-            }
-        };
+        let (rows, withheld) =
+            view.split(self.store.resolve_handle(chain, handle_node).await?);
         let Some(first) = rows.first() else {
             return Err(match withheld.is_empty() {
                 false => ApiError::handle_not_final(),
