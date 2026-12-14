@@ -23,6 +23,8 @@ use crate::{
         InvalidCursor,
         Page,
         Rows,
+        UnknownView,
+        View,
         SECONDS_PER_DAY,
     },
     events::{
@@ -229,6 +231,28 @@ impl ChainFilter {
                 })
             })
             .transpose()
+    }
+}
+
+/// `?view=final` answers a handle only from bindings no reorg undoes; absent
+/// or `latest`, from each chain's newest.
+#[derive(Deserialize)]
+pub struct ViewFilter {
+    pub(crate) view: Option<String>,
+}
+
+impl ViewFilter {
+    /// The view `?view=` names, `latest` when it names none.
+    pub(crate) fn view(&self) -> Result<View, ApiError> {
+        self.view
+            .as_deref()
+            .map(|raw| {
+                raw.parse().map_err(|unknown: UnknownView| {
+                    ApiError::bad_request(ErrorCode::InvalidArgument, unknown.to_string())
+                })
+            })
+            .transpose()
+            .map(Option::unwrap_or_default)
     }
 }
 
