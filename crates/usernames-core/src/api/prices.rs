@@ -520,14 +520,16 @@ impl Priced {
     /// them a control character, a default ignorable code point, [`BLANK`]
     /// or one in [`HIDDEN`] other than the plain space, which a symbol
     /// could use to pass for another. A plain space stands only between
-    /// two other characters, never at an edge or beside another.
+    /// two other characters, never at an edge or beside another, and an
+    /// empty symbol is none.
     pub fn symbol(&self) -> Option<String> {
         let ignorable = CodePointSetData::new::<DefaultIgnorableCodePoint>();
         let category = CodePointMapData::<GeneralCategory>::new();
         self.symbol
             .as_deref()
             .filter(|symbol| {
-                symbol.chars().count() <= MAX_SYMBOL
+                !symbol.is_empty()
+                    && symbol.chars().count() <= MAX_SYMBOL
                     && !symbol.starts_with(' ')
                     && !symbol.ends_with(' ')
                     && !symbol.contains("  ")

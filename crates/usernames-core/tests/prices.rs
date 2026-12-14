@@ -191,7 +191,7 @@ fn a_symbol_is_served_only_short_and_without_control_characters() {
             u32::from(hidden)
         );
     }
-    for edge in ["USDC ", " USDC", "USD  C", " "] {
+    for edge in ["", "USDC ", " USDC", "USD  C", " "] {
         assert_eq!(symbol(edge), None, "{edge:?}");
     }
     for shown in [
