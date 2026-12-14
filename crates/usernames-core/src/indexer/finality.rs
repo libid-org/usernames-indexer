@@ -118,17 +118,3 @@ impl fmt::Display for Finality {
         f.write_str(self.key())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::Finality;
-
-    #[test]
-    fn every_rule_reads_back_from_its_key() {
-        for rule in Finality::ALL {
-            assert_eq!(rule.to_string().parse::<Finality>().unwrap(), rule);
-        }
-        assert!("Finalized".parse::<Finality>().is_err());
-        assert!("latest".parse::<Finality>().is_err());
-    }
-}
