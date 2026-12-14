@@ -1,7 +1,8 @@
 //! The stats rollups' writes: the journal rows a window adds, folded into
 //! the rollups as the window commits; a journal written before them, folded
-//! page by page; and the users across every chain, folded again from the
-//! other chains' journals when a chain's rollups are cleared. All of them
+//! page by page; and the users across every chain, or every chain's rollups,
+//! folded again from the other chains' journals when a chain's rollups are
+//! cleared. All of them
 //! run one statement, after the head that picks their rows.
 
 use sqlx::PgConnection;
@@ -66,8 +67,28 @@ impl Fold<'_> {
     }
 }
 
-/// A chain whose journal counts the users across every chain again, as far
-/// as its rollups hold it.
+/// What a replay of one chain clears of the rollups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Cleared {
+    /// The chain's own rollups and the users across every chain.
+    Chain,
+    /// Every chain's: a splitter added to the chain's list stops counting as
+    /// a user on every chain, so every journal counts its users anew.
+    Every,
+}
+
+impl Cleared {
+    /// What the other chains' journals fold into again.
+    fn measures(self) -> &'static [Measure] {
+        match self {
+            Cleared::Chain => &[Measure::AllChainsUsers],
+            Cleared::Every => &Measure::ALL,
+        }
+    }
+}
+
+/// A chain whose journal counts into the rollups again, as far as they
+/// hold it.
 #[derive(sqlx::FromRow)]
 struct Refold {
     chain_id: i64,
@@ -109,10 +130,14 @@ pub(crate) trait Rollups {
     ) -> Result<Option<JournalPosition>, sqlx::Error>;
 
     /// Delete chain `chain_id`'s rollups and the users across every chain,
-    /// then fold every other chain's journal into those users again, as far
-    /// as its rollups hold it. Takes the clear lock, so no fold runs
-    /// meanwhile.
-    async fn clear_rollups(&mut self, chain_id: i64) -> Result<(), sqlx::Error>;
+    /// or every chain's rollups, as `cleared` says, then fold every other
+    /// chain's journal into what was deleted again, as far as its rollups
+    /// held it. Takes the clear lock, so no fold runs meanwhile.
+    async fn clear_rollups(
+        &mut self,
+        chain_id: i64,
+        cleared: Cleared,
+    ) -> Result<(), sqlx::Error>;
 }
 
 impl Rollups for PgConnection {
@@ -156,14 +181,19 @@ impl Rollups for PgConnection {
             .await
     }
 
-    async fn clear_rollups(&mut self, chain_id: i64) -> Result<(), sqlx::Error> {
+    async fn clear_rollups(
+        &mut self,
+        chain_id: i64,
+        cleared: Cleared,
+    ) -> Result<(), sqlx::Error> {
         sqlx::query(sql::STATS_CLEAR_LOCK)
             .execute(&mut *self)
             .await?;
-        sqlx::query(sql::STATS_CLEAR)
-            .bind(chain_id)
-            .execute(&mut *self)
-            .await?;
+        let clear = match cleared {
+            Cleared::Chain => sqlx::query(sql::STATS_CLEAR).bind(chain_id),
+            Cleared::Every => sqlx::query(sql::STATS_CLEAR_EVERY),
+        };
+        clear.execute(&mut *self).await?;
         let refolds: Vec<Refold> = sqlx::query_as(sql::STATS_REFOLDS)
             .bind(chain_id)
             .fetch_all(&mut *self)
@@ -180,8 +210,7 @@ impl Rollups for PgConnection {
                     after,
                     through: end,
                 };
-                self.fold(chain_id, page, &[Measure::AllChainsUsers])
-                    .await?;
+                self.fold(chain_id, page, cleared.measures()).await?;
                 after = end;
             }
         }

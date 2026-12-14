@@ -76,6 +76,7 @@ pub mod stats;
 pub mod totals;
 
 use self::fold::{
+    Cleared,
     Fold,
     JournalPosition,
     Rollups,
@@ -773,7 +774,6 @@ impl ChainStore {
             .bind(self.chain_id)
             .execute(&mut *tx)
             .await?;
-        tx.clear_rollups(self.chain_id).await?;
         // The row starts over, so nothing it holds survives the replay unless
         // it is carried here: the deployment block, while the registry stays.
         sqlx::query(sql::FORGET_CHAIN)
@@ -800,6 +800,17 @@ impl ChainStore {
             .bind(starts)
             .execute(&mut *tx)
             .await?;
+        // A splitter new to this chain stops counting as a user on every
+        // chain (stats_fold_facts.sql's `splitters`), so every chain's
+        // rollups count again, read with the list just stored.
+        let cleared = match splitters
+            .iter()
+            .all(|entry| known_splitters.contains(entry))
+        {
+            true => Cleared::Chain,
+            false => Cleared::Every,
+        };
+        tx.clear_rollups(self.chain_id, cleared).await?;
         tx.commit().await?;
         tracing::info!(
             chain_id = self.chain_id,
@@ -930,7 +941,7 @@ impl ChainStore {
                 .await
                 .expect("the chain is forgotten");
         }
-        tx.clear_rollups(self.chain_id)
+        tx.clear_rollups(self.chain_id, Cleared::Chain)
             .await
             .expect("the chain's rollups are cleared");
         tx.commit().await.expect("the chain is forgotten");
@@ -942,7 +953,7 @@ impl ChainStore {
     #[cfg(feature = "test-helpers")]
     pub async fn unfold(&self) {
         let mut tx = self.pool.begin().await.expect("a transaction");
-        tx.clear_rollups(self.chain_id)
+        tx.clear_rollups(self.chain_id, Cleared::Chain)
             .await
             .expect("the chain's rollups are cleared");
         sqlx::query(sql::STATS_FOLDED)

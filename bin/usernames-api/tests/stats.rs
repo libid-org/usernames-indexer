@@ -55,6 +55,10 @@ use usernames_core::{
         },
         AppState,
     },
+    chain::{
+        Splitter,
+        Splitters,
+    },
     db::{
         ChainStore,
         ListedAddress,
@@ -978,6 +982,48 @@ async fn the_referral_splitter_is_no_user() {
         panic!("one day listed, not {days:?}");
     };
     assert_eq!((day.day, day.activity.users, day.new_users), (DAY_A, 1, 1));
+    suite.store().forget().await;
+    suite.done();
+}
+
+/// A splitter added to one chain's list is no user on any chain from then
+/// on: every chain's rollups count again, as a fresh fold of their journals
+/// counts them.
+#[tokio::test]
+async fn a_splitter_added_on_one_chain_recounts_every_chain() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let other = ChainStore::new(suite.pool.clone(), OTHER_CHAIN);
+    other.forget().await;
+    other.writer().await;
+    suite
+        .apply(IN_A, NamesEvent::deposited("dave", NATIVE, SAFE, 7))
+        .await;
+    assert_eq!(suite.api().stats().await.chain(CHAIN).total.users, 1);
+
+    let safe = Splitter {
+        address: SAFE,
+        from_block: 1,
+    };
+    let added =
+        Splitters::try_from(vec![Splitter::from(SPLITTER), safe]).expect("two splitters");
+    other.listing(added).await;
+    let api = suite.api();
+    let refolded = api.stats().await.chain(CHAIN);
+    let refolded_days: Vec<DayActivity> = api.days(Some(CHAIN)).await;
+    suite.store().unfold().await;
+    suite.store().writer().await;
+    let api = suite.api();
+    let fresh = api.stats().await.chain(CHAIN);
+    let fresh_days: Vec<DayActivity> = api.days(Some(CHAIN)).await;
+
+    assert_eq!(
+        (refolded.total.users, &refolded.total.escrow.deposits),
+        (0, &vec![flow(NATIVE, 1, 7, 0)].named()),
+        "the deposit counts, its sender is a splitter"
+    );
+    assert_eq!(refolded, fresh);
+    assert_eq!(refolded_days, fresh_days);
+    other.forget().await;
     suite.store().forget().await;
     suite.done();
 }
