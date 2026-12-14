@@ -144,6 +144,29 @@ fn a_symbol_is_served_only_short_and_without_control_characters() {
     assert_eq!(symbol("US\u{202E}DC"), None);
     assert_eq!(symbol("US\u{200B}DC"), None);
     assert_eq!(symbol("US\u{2066}DC"), None);
+    for hidden in [
+        '\u{00AD}',
+        '\u{180E}',
+        '\u{2028}',
+        '\u{2029}',
+        '\u{2060}',
+        '\u{2064}',
+        '\u{FE00}',
+        '\u{FE0F}',
+        '\u{FEFF}',
+        '\u{E0001}',
+        '\u{E007F}',
+        '\u{E0100}',
+        '\u{E01EF}',
+    ] {
+        assert_eq!(
+            symbol(&format!("US{hidden}DC")),
+            None,
+            "{:04X}",
+            u32::from(hidden)
+        );
+    }
+    assert_eq!(symbol("US\u{00AE}DC").as_deref(), Some("US\u{00AE}DC"));
 }
 
 /// A known coin of chain 1 with 18 decimals, priced at `dollars` at
