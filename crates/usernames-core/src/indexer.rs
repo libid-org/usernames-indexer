@@ -424,13 +424,8 @@ impl<'a> Session<'a> {
         // A log of block `to` from another block than the one whose hash is
         // kept: the chain moved while the window was read, and the next
         // cycle reads it again.
-        if let Some(hash) = hash {
-            anyhow::ensure!(
-                logs.iter()
-                    .filter(|log| log.block_number == Some(to))
-                    .all(|log| log.block_hash == Some(hash)),
-                "block {to} changed while its logs were read"
-            );
+        if let (Some(hash), Some(head)) = (hash, keep_hash) {
+            self.check_forks(&logs, head, to, hash).await?;
         }
         if logs.iter().any(Protocol::changed_by) {
             self.stale = true;
@@ -516,6 +511,37 @@ impl<'a> Session<'a> {
     fn number(kept: &KeptBlock) -> anyhow::Result<u64> {
         u64::try_from(kept.block_number)
             .with_context(|| format!("kept block {} is negative", kept.block_number))
+    }
+
+    /// Every log of a window whose hash is kept, checked against the hash of
+    /// its block on the chain: a reorg while the window was read, or an
+    /// endpoint whose backends sit on different forks, answers logs of
+    /// another fork, and the next cycle reads the window again. One block
+    /// read per block that holds a log, `to` aside, whose hash is `to_hash`.
+    async fn check_forks(
+        &self,
+        logs: &[Log],
+        head: &Head,
+        to: u64,
+        to_hash: B256,
+    ) -> anyhow::Result<()> {
+        let mut blocks: Vec<u64> =
+            logs.iter().filter_map(|log| log.block_number).collect();
+        blocks.dedup();
+        for block in blocks {
+            let hash = if block == to {
+                to_hash
+            } else {
+                self.held_hash(head, block).await?
+            };
+            anyhow::ensure!(
+                logs.iter()
+                    .filter(|log| log.block_number == Some(block))
+                    .all(|log| log.block_hash == Some(hash)),
+                "block {block} changed while its logs were read"
+            );
+        }
+        Ok(())
     }
 
     /// The hash of block `number`, at or below `head`, which the node must

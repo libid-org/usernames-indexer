@@ -2,6 +2,7 @@
 //! methods the indexer calls and when, and on demand stops answering,
 //! refuses every call, answers `eth_getLogs` without the logs' block times,
 //! answers `latest` with an older block, answers one block as absent,
+//! answers one block's logs with another fork's block hash,
 //! or holds the calls that follow the `eth_getLogs` answers of the window
 //! holding a given block, so the chain can move between that window's logs
 //! and the read after them.
@@ -14,7 +15,10 @@ use std::{
 
 use alloy::{
     eips::BlockNumberOrTag,
-    primitives::U64,
+    primitives::{
+        B256,
+        U64,
+    },
     rpc::types::Log,
     transports::http::reqwest,
 };
@@ -69,6 +73,9 @@ struct Shared {
     latest: watch::Sender<Option<u64>>,
     /// The block answered as absent, as a node that lost it answers.
     forgotten: watch::Sender<Option<u64>>,
+    /// The block whose logs carry another fork's hash, as a backend on that
+    /// fork answers them.
+    forked: watch::Sender<Option<u64>>,
 }
 
 /// The hold after a window's `eth_getLogs` answers. A window asks once per
@@ -173,6 +180,7 @@ impl Relay {
             hold: watch::Sender::new(Hold::Off),
             latest: watch::Sender::new(None),
             forgotten: watch::Sender::new(None),
+            forked: watch::Sender::new(None),
         });
         let app = Router::new()
             .route("/", post(Shared::relay))
@@ -238,6 +246,12 @@ impl Relay {
     /// Answer `block` as absent from now on, or as the chain holds it again.
     pub fn forget(&self, block: Option<u64>) {
         self.shared.forgotten.send_replace(block);
+    }
+
+    /// Answer the logs of `block` with another fork's block hash from now
+    /// on, or with the chain's again.
+    pub fn fork_logs(&self, block: Option<u64>) {
+        self.shared.forked.send_replace(block);
     }
 
     /// How many times the indexer has called `method` through the relay.
@@ -346,6 +360,11 @@ impl Shared {
                 Hold::Off | Hold::Armed(_) | Hold::LogsRead | Hold::Holding => false,
             });
         }
+        let forked = *shared.forked.borrow();
+        let answer = match (answer, forked) {
+            (Ok(answer), Some(block)) => Ok(Self::forked(answer, block)),
+            (answer, _) => answer,
+        };
         match answer {
             Ok(answer) if *shared.timeless.borrow() => {
                 ([(CONTENT_TYPE, "application/json")], Self::timeless(answer))
@@ -377,6 +396,19 @@ impl Shared {
             }
         }
         Repointed::Relay(serde_json::to_vec(&call).expect("a call serializes").into())
+    }
+
+    /// `answer` with the logs of `block` filed under another block hash.
+    fn forked(answer: Bytes, block: u64) -> Bytes {
+        let Ok(mut logs) = serde_json::from_slice::<LogsAnswer>(&answer) else {
+            return answer;
+        };
+        for log in &mut logs.result {
+            if log.block_number == Some(block) {
+                log.block_hash = Some(B256::repeat_byte(0xf0));
+            }
+        }
+        serde_json::to_vec(&logs).expect("logs serialize").into()
     }
 
     /// `answer` without the block times of the logs it carries.

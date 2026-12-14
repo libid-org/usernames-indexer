@@ -54,6 +54,7 @@ const RACE_CHAIN: u64 = 43179;
 const LAG_CHAIN: u64 = 43180;
 const LOST_CHAIN: u64 = 43181;
 const TEXT_CHAIN: u64 = 43182;
+const SPLIT_CHAIN: u64 = 43183;
 
 /// Anvil's `finalized` tag trails its head by 64 blocks, so under it every
 /// block of a short test can still be replaced.
@@ -448,7 +449,7 @@ async fn an_unanswered_kept_block_fails_the_cycle_and_rolls_nothing_back() {
         .expect("a cursor");
 
     let relay = Relay::start(reorged.chain.node.rpc()).await;
-    relay.forget(Some(indexed as u64));
+    relay.forget(Some(indexed));
     let mut following = reorged
         .chain
         .follow_over(&reorged.pool, REVERSIBLE, relay.url())
@@ -462,7 +463,7 @@ async fn an_unanswered_kept_block_fails_the_cycle_and_rolls_nothing_back() {
     assert_eq!(state.position().cursor, Some(indexed));
 
     relay.forget(None);
-    following.watch.cursor_at(indexed as u64 + 1).await;
+    following.watch.cursor_at(indexed + 1).await;
     following.stop().await;
 }
 
@@ -515,4 +516,50 @@ async fn a_handle_disclosed_below_the_fork_keeps_its_text() {
         .await
         .refusal();
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// Logs of a block answered with another fork's hash, as an endpoint whose
+/// backends sit on different forks answers them, fail the window: nothing
+/// of it commits until the logs agree with the chain.
+#[tokio::test]
+async fn logs_of_another_fork_fail_the_window() {
+    let mut reorged = Reorged::start(SPLIT_CHAIN).await;
+    reorged.index().await;
+    let alice = reorged.chain.node.accounts()[1];
+    let bound = reorged
+        .chain
+        .libid
+        .bind(
+            alice,
+            proof(Handle(KnownPlatform::X, "reorg_split"), "899"),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    let provider = &reorged.chain.node.provider;
+    provider.anvil_mine(Some(6), None).await.expect("mine");
+    let relay = Relay::start(reorged.chain.node.rpc()).await;
+    relay.fork_logs(Some(bound));
+    let mut following = reorged
+        .chain
+        .follow_over(&reorged.pool, REVERSIBLE, relay.url())
+        .await;
+
+    let state = following
+        .watch
+        .until(|state| state.window_error.is_some())
+        .await;
+    let error = state.window_error.as_deref().expect("the window failed");
+    assert!(error.contains(&format!("block {bound} changed")), "{error}");
+    assert!(state.position().cursor < Some(bound), "{state:?}");
+
+    relay.fork_logs(None);
+    let head = provider.get_block_number().await.expect("head");
+    following.watch.cursor_at(head - 1).await;
+    following.stop().await;
+    let resolved: HandleResolution = reorged
+        .get("/v1/resolve/handle/x/reorg_split")
+        .await
+        .answer();
+    assert_eq!(resolved.bindings.len(), 1, "{resolved:?}");
 }
