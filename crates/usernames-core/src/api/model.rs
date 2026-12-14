@@ -1426,7 +1426,8 @@ pub struct TokenFlow {
     /// Distinct wallets that made them, as the list that holds this one
     /// names them.
     pub wallets: i64,
-    /// The token's name and `amount`'s worth; absent when unpriced.
+    /// `amount`'s worth, and for a listed token or the chain's coin its
+    /// symbol; absent when unpriced.
     #[serde(flatten)]
     pub priced: TokenValue,
 }
