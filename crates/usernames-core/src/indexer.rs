@@ -305,6 +305,9 @@ struct Session<'a> {
     /// session's start, so a value that changed while no session ran is
     /// read again.
     stale: bool,
+    /// Whether this session has made sure the chain keeps a block hash to
+    /// roll back to: see [`Session::anchor`].
+    anchored: bool,
 }
 
 impl<'a> Session<'a> {
@@ -317,6 +320,7 @@ impl<'a> Session<'a> {
             protocol: None,
             outdated: false,
             stale: true,
+            anchored: false,
         }
     }
 
@@ -367,6 +371,10 @@ impl<'a> Session<'a> {
             .transpose()?;
         let final_block = config.final_block(head.number, tagged);
         indexer.writer.set_chain_final(final_block).await;
+        if !self.anchored {
+            self.anchor(&head, final_block).await?;
+            self.anchored = true;
+        }
         let target = config.target(head.number);
         // Compared before the first window commits anything on top of the
         // newest kept block; a first window that keeps a hash compares right
@@ -481,6 +489,32 @@ impl<'a> Session<'a> {
             self.outdated = false;
         }
         Ok(Fetched::Committed(applied))
+    }
+
+    /// Keep a hash to roll back to on a chain with a cursor and no kept hash,
+    /// as one an earlier release indexed is left by the migration that added
+    /// `names.blocks`: its cursor's, or its final block's when that is lower,
+    /// which no reorg below the finality rule replaces. A reorg of the blocks
+    /// after it then rolls back to it, as on a chain indexed with hashes from
+    /// the start. Read once a session; a chain that keeps a hash reads no block.
+    async fn anchor(&self, head: &Head, final_block: u64) -> anyhow::Result<()> {
+        let writer = &self.indexer.writer;
+        let (cursor, kept) =
+            tokio::try_join!(writer.store().cursor(), writer.kept_blocks())
+                .context("reading the cursor and the kept block hashes")?;
+        let Some(cursor) = cursor.filter(|_| kept.is_empty()) else {
+            return Ok(());
+        };
+        let block = cursor.min(final_block);
+        let hash = self.held_hash(head, block).await?;
+        let mut window = writer.begin_window().await?;
+        window.record_block(block, hash).await?;
+        window.commit(cursor).await?;
+        tracing::info!(
+            block,
+            "kept the hash of a chain indexed without block hashes"
+        );
+        Ok(())
     }
 
     /// Compare the newest kept hash with the chain, and on a difference walk

@@ -96,8 +96,10 @@ impl Empty {
     }
 }
 
-/// Another release's migrations: `versions`, with a `001` that differs from
-/// this build's.
+/// A release's migrations applied as that release did: stand-ins of
+/// `versions` whose `001` differs from this build's ([`Release::of`]), or this
+/// build's own `001` alone, as every release from v0.17.0 to v0.18.1 applied
+/// it ([`Release::first_of_this_build`]).
 struct Release(Migrator);
 
 impl Release {
