@@ -273,7 +273,7 @@ impl Lagging for Suite {
     async fn lagging(&self) -> bool {
         let chain = self.store().chain_id();
         Scope(Some(chain))
-            .lagging("")
+            .lagging()
             .build_query_scalar::<i64>()
             .fetch_all(&self.pool)
             .await

@@ -237,14 +237,14 @@ impl Store {
                 // One snapshot for both: a fold committed between two reads
                 // could add a bind and move the cursor past it, and the chain
                 // would be in neither list.
-                let mut snapshot = self.pool.begin_with(sql::BEGIN_SNAPSHOT).await?;
+                let mut snapshot = self.pool.begin_with(sql::STATS_SNAPSHOT).await?;
                 let rows = Scope(chain)
                     .handle_lookup("", handle_node)
                     .build_query_as()
                     .fetch_all(&mut *snapshot)
                     .await?;
                 let lagging = Scope(chain)
-                    .lagging("")
+                    .lagging()
                     .build_query_scalar()
                     .fetch_all(&mut *snapshot)
                     .await?;
@@ -388,10 +388,9 @@ impl Scope {
         statement
     }
 
-    /// The chains whose index has not reached their final block, behind
-    /// `prefix`.
-    pub fn lagging(self, prefix: &str) -> Statement {
-        let mut statement = QueryBuilder::new(format!("{prefix}{}", sql::LAGGING_CHAINS));
+    /// The chains whose index has not reached their final block.
+    pub fn lagging(self) -> Statement {
+        let mut statement = QueryBuilder::new(sql::LAGGING_CHAINS);
         statement.scoped("c.chain_id", self.0);
         statement.push(" ORDER BY c.chain_id");
         statement
