@@ -6,6 +6,7 @@ use std::time::{
     UNIX_EPOCH,
 };
 
+use alloy::primitives::B256;
 use usernames_core::indexer::head::*;
 
 fn made(ago: Duration) -> Head {
@@ -15,6 +16,8 @@ fn made(ago: Duration) -> Head {
     Head {
         number: 7,
         time: now.saturating_sub(ago).as_secs(),
+        hash: B256::ZERO,
+        parent_hash: B256::ZERO,
     }
 }
 

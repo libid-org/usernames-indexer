@@ -47,6 +47,7 @@ mod indexed;
 pub mod libid;
 mod log;
 pub mod protocol;
+pub mod relay;
 mod stats;
 mod suite;
 
@@ -157,7 +158,10 @@ pub fn resolve_call(name: &[u8], inner: &[u8]) -> Vec<u8> {
     .abi_encode()
 }
 
-pub use indexed::IndexedChain;
+pub use indexed::{
+    Following,
+    IndexedChain,
+};
 pub use log::Log;
 pub use stats::{
     ChainEntry,

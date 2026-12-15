@@ -72,6 +72,16 @@ CREATE TRIGGER chains_announced
     AFTER INSERT OR UPDATE ON names.chains
     FOR EACH ROW EXECUTE FUNCTION names.announce_chain();
 
+-- The hash of the last block of each committed window, down to the newest at
+-- or below the chain's final block: what a cycle compares with the chain to
+-- see a reorg, and walks back to find where it forked.
+CREATE TABLE names.blocks (
+    chain_id     BIGINT NOT NULL,
+    block_number BIGINT NOT NULL CHECK (block_number >= 0),
+    block_hash   BYTEA  NOT NULL,
+    PRIMARY KEY (chain_id, block_number)
+);
+
 -- Append-only journal of every decoded contract event, in chain order. The
 -- projections below are derived state; this is the audit trail that says why
 -- they hold what they hold, and its primary key is the idempotency gate for

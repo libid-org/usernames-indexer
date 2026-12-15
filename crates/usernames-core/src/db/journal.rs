@@ -93,6 +93,30 @@ pub struct EventColumns {
     pub outcome: Option<String>,
 }
 
+/// One journal row with where its log sat, as a rollback reads the journal
+/// back to rebuild the projections.
+#[derive(Debug, sqlx::FromRow)]
+pub(crate) struct JournalRow {
+    pub(crate) block_number: i64,
+    pub(crate) log_index: i64,
+    pub(crate) tx_hash: B256,
+    pub(crate) block_time: i64,
+    #[sqlx(flatten)]
+    pub(crate) event: EventColumns,
+}
+
+impl JournalRow {
+    /// Where the row's log sat.
+    pub(crate) fn position(&self) -> Position {
+        Position {
+            block: self.block_number,
+            log_index: self.log_index,
+            tx_hash: self.tx_hash,
+            block_time: self.block_time,
+        }
+    }
+}
+
 impl EventColumns {
     /// The columns `event` sets, filed under the handle node it concerns,
     /// as the window's involvement decided it.
