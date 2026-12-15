@@ -548,7 +548,7 @@ impl Store {
     /// A page of days, newest first: on one chain with everything the chain
     /// recorded on them, or across every chain with their users. Token
     /// flows name the chain's coin and its listed tokens, fees its listed
-    /// receivers and its referral splitter. A page reads its days and then
+    /// receivers and each of its referral splitters from its start. A page reads its days and then
     /// each day's rows by key: never the journal, and never a token or
     /// receiver nobody named.
     pub async fn stats_days(

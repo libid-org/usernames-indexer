@@ -1,10 +1,10 @@
 -- The referral behind each history entry that has one, by the entry's key.
--- A `referred` entry is its own referral ($1–$3). A deposit or forward the
--- chain's referral splitter sent ($4–$8: key, paid node, sender) pays the
--- first referral after it in its block for that node, as the fold pairs
--- them. Each link names the binder and the binder's published handle on the
--- referral's chain as it stands. The caller appends the referrer handle's
--- text as `rv`.
+-- A `referred` entry is its own referral ($1–$3). A deposit or forward one of
+-- the chain's referral splitters sent at or after its start ($4–$8: key, paid
+-- node, sender) pays the first referral after it in its block for that
+-- node, as the fold pairs them. Each link names the binder and the binder's
+-- published handle on the referral's chain as it stands. The caller appends
+-- the referrer handle's text as `rv`.
 SELECT l.chain_id, l.block_number, l.log_index, l.referral_log_index,
        l.referrer_node, rv.handle AS referrer_handle, l.binder,
        v.handle AS binder_handle

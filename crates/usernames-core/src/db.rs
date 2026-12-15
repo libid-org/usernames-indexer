@@ -189,7 +189,9 @@ pub struct ChainState {
     pub contract: Option<Address>,
     /// The escrow its escrow rows come from, when it watches one.
     pub escrow: Option<Address>,
-    /// The referral splitter its referrals come from, when it watches one.
+    /// The newest referral splitter started by the block the protocol
+    /// values were last read at; None while they are withdrawn. Referrals
+    /// come from every splitter in `names.splitters`, each from its start.
     pub referral_splitter: Option<Address>,
     /// The registry's deployment block, once detected.
     pub deploy_block: Option<i64>,

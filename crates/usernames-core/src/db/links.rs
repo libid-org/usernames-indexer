@@ -79,7 +79,8 @@ impl EntryKeys {
 
 /// The entries of a history page that may link to a referral: `referred`
 /// entries, and deposits and forwards with the node they paid and who sent
-/// them. The statement keeps the payments the chain's splitter sent.
+/// them. The statement keeps the payments the chain's splitters sent, each
+/// from its start.
 #[derive(Default)]
 pub struct LinkKeys {
     /// The `referred` entries.
@@ -148,7 +149,7 @@ impl ReferralLinks {
 
 impl Store {
     /// The referrals behind `rows`' `referred` entries and the payments the
-    /// referral splitter sent. A page with neither reads nothing.
+    /// chain's referral splitters sent, each from its start. A page with neither reads nothing.
     pub async fn referral_links(
         &self,
         rows: &[HistoryRow],
