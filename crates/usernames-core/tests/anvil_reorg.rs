@@ -772,11 +772,11 @@ async fn a_shorter_fork_is_rolled_back() {
 }
 
 /// A chain an earlier release indexed, as migration 002 leaves it with no
-/// kept hash and no final block: the first window after the upgrade keeps
-/// its hash, and a later reorg of every block above that window rolls back
-/// to it, with no replay.
+/// kept hash and no final block: before its first window the indexer keeps
+/// the hash of a block it indexed earlier, so a reorg that replaces that
+/// first window too rolls back, with no replay.
 #[tokio::test]
-async fn an_upgraded_chain_rolls_back_to_its_first_windows_hash() {
+async fn an_upgraded_chain_rolls_back_past_its_first_window() {
     let mut reorged = Reorged::start(UPGRADED_CHAIN).await;
     let accounts = reorged.chain.node.accounts();
     reorged
@@ -812,9 +812,8 @@ async fn an_upgraded_chain_rolls_back_to_its_first_windows_hash() {
     reorged.index().await;
     let indexed = reorged.cursor().await;
 
-    // Every block after the first window's goes: its hash is the newest
-    // kept one the chain still has.
-    reorged.replace_from(first + 1).await;
+    // The first window's block goes too: only the hash kept before it holds.
+    reorged.replace_from(first).await;
     let mut following = reorged.chain.follow(&reorged.pool, REVERSIBLE).await;
     let state = following
         .watch

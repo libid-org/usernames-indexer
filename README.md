@@ -669,10 +669,9 @@ while a plain update (a retirement) lands and leaves those columns stale,
 which the new release then serves as current. The release's API starts
 after its indexer migrated the database: it reads the new columns. `001`'s
 opening comment predates this rule; its bytes stay as released databases
-applied them. To reuse a refused
-database instead, stop every process on it and run
-`DROP SCHEMA names CASCADE; DROP TABLE _sqlx_migrations;` first; that keeps
-`pg_trgm`, which a least-privilege role cannot create.
+applied them. To reuse a refused database instead, stop every process on it
+and run `DROP SCHEMA names CASCADE; DROP TABLE _sqlx_migrations;` first; that
+keeps `pg_trgm`, which a least-privilege role cannot create.
 
 Probes belong to the API: `GET /health` for liveness; for readiness gate on
 the status code of `GET /v1/status`, which is 200 whenever the database
@@ -696,7 +695,10 @@ compose Postgres — set `RPC_URL` and `IDENTITY_REGISTRY_ADDRESS` in
 - **Reorgs**: the loop commits nothing above `CONFIRMATIONS` blocks behind
   the head. It keeps the hash of each committed window's last block, down to
   the newest at or below the final block, and each poll compares the newest
-  with the chain. On a difference it walks back to the newest kept block the
+  with the chain. A chain with a cursor and no kept hash, as an upgrade from
+  a release before `names.blocks` leaves it, first keeps the hash of its
+  cursor, or of its final block when that is lower. On a difference it walks
+  back to the newest kept block the
   chain still holds and, in one transaction, deletes the journal above it,
   rebuilds every projection and the stats rollups from the journal that
   remains, and withdraws the protocol values until the next read. A reorg
