@@ -508,6 +508,22 @@ async fn a_replaced_splitter_keeps_its_referrals_and_the_new_one_names_the_fee()
     // refused, and the rows stay.
     let head = chain.node.provider.get_block_number().await.expect("head");
     chain.libid.list_splitter_from(head + 100);
+    let Err(refused) = chain
+        .libid
+        .contracts()
+        .check_referrals(&chain.node.provider)
+        .await
+    else {
+        panic!("a start past the head passed the startup check");
+    };
+    assert!(
+        matches!(
+            refused,
+            chain::ReferralsRefused::NotStarted { splitter, from_block, head: at }
+                if splitter == new && from_block == head + 100 && at == head
+        ),
+        "{refused}"
+    );
     let mut lease = chain.store.acquire_writer().await.expect("writer lease");
     let Err(refused) = chain
         .store

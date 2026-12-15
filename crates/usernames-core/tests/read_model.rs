@@ -1840,6 +1840,40 @@ async fn a_list_dropping_or_moving_an_indexed_splitter_refuses_the_start() {
     chains.done();
 }
 
+/// A replay names the splitter started by the block it starts from, never
+/// one whose start lies ahead: that one names the bind fee only once a
+/// window's protocol read passes its start.
+#[tokio::test]
+async fn a_replay_names_only_a_splitter_already_started() {
+    let chains = Chains::open(2).await;
+    let mut lease = chains.store.acquire_writer().await.expect("lease");
+    let old = Splitter::from(Address::repeat_byte(0x5A));
+    let ahead = Splitter {
+        address: Address::repeat_byte(0x5B),
+        from_block: 100,
+    };
+    let contracts = Contracts {
+        registry: a_contract(),
+        escrow: None,
+        referral_splitters: Splitters::try_from(vec![old, ahead]).expect("a list"),
+    };
+    chains
+        .store
+        .prepare(&mut lease, &contracts)
+        .await
+        .expect("both listed");
+
+    let status: Status = chains.pool.get_on(CHAIN, "/v1/status").await.answer();
+    let row = status
+        .chains
+        .iter()
+        .find(|c| c.chain_id == CHAIN)
+        .expect("this chain is listed");
+    assert_eq!(row.referral_splitter, Some(old.address));
+    lease.release().await.expect("the lease releases");
+    chains.done();
+}
+
 /// An earlier start for an indexed splitter reads more of its logs and drops
 /// none, so it replays the chain.
 #[tokio::test]

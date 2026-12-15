@@ -790,7 +790,14 @@ impl ChainStore {
             .bind(contracts.registry)
             .bind(contracts.escrow)
             .bind(deploy_block)
-            .bind(contracts.referral_splitters.newest())
+            // The replay starts at the deployment block: the splitter started
+            // by then, and a later one once a window's protocol read passes
+            // its start.
+            .bind(
+                contracts
+                    .referral_splitters
+                    .at(deploy_block.and_then(|block| u64::try_from(block).ok()).unwrap_or(0)),
+            )
             .fetch_one(&mut *tx)
             .await?;
         let (addresses, starts): (Vec<Vec<u8>>, Vec<i64>) = splitters

@@ -383,11 +383,26 @@ impl Contracts {
     /// A paid referral is read from the escrow's event before it, so a
     /// splitter that pays through another escrow, or with none watched,
     /// would leave every paid referral unpaired. Both addresses are
-    /// immutable in the splitter, so an indexer checks once, at startup.
+    /// immutable in the splitter, so an indexer checks once, at startup. A
+    /// start above the chain's head is refused too: nothing could confirm
+    /// it, and the newest listed splitter would be named before it started.
     pub async fn check_referrals(
         &self,
         provider: &impl Provider,
     ) -> Result<(), ReferralsRefused> {
+        if let Some(splitter) = self.referral_splitters.all().last() {
+            let head = provider
+                .get_block_number()
+                .await
+                .map_err(|source| ReferralsRefused::HeadUnread { source })?;
+            if splitter.from_block > head {
+                return Err(ReferralsRefused::NotStarted {
+                    splitter: splitter.address,
+                    from_block: splitter.from_block,
+                    head,
+                });
+            }
+        }
         future::try_join_all(
             self.referral_splitters
                 .all()
@@ -426,6 +441,25 @@ impl Contracts {
 /// Why a referral splitter is refused beside the contracts an indexer follows.
 #[derive(Debug, thiserror::Error)]
 pub enum ReferralsRefused {
+    /// The chain's head could not be read to check the starts against.
+    #[error("the chain's head could not be read to check the splitters' starts")]
+    HeadUnread {
+        /// The call's failure.
+        #[source]
+        source: TransportError,
+    },
+    /// A splitter listed from a block the chain has not reached.
+    #[error(
+        "splitter {splitter} starts at block {from_block}, past the chain's head {head}"
+    )]
+    NotStarted {
+        /// The splitter listed.
+        splitter: Address,
+        /// Its start.
+        from_block: u64,
+        /// The chain's head at startup.
+        head: u64,
+    },
     /// A splitter configured with no escrow to read its deposits from.
     #[error(
         "splitter {splitter} needs HANDLE_ESCROW_ADDRESS: it pays through the escrow"
