@@ -27,6 +27,11 @@ use sqlx::{
     PgPool,
 };
 use usernames_core::{
+    chain::{
+        Contracts,
+        Splitter,
+        Splitters,
+    },
     db::{
         ChainStore,
         MIGRATOR,
@@ -43,6 +48,12 @@ use usernames_fixtures::{
 
 /// One chain as v0.17.1's indexer left it on the schema of migration 001.
 const V0_17_1_INDEX: &str = include_str!("fixtures/v0_17_1_index.sql");
+/// Fees v0.17.1 folded on the fixture's chain, its splitter's among them.
+const V0_17_1_SPLITTER_FEES: &str = include_str!("fixtures/v0_17_1_splitter_fees.sql");
+/// The fixture chain's registry, escrow and referral splitter.
+const FIXTURE_REGISTRY: Address = Address::repeat_byte(0x1D);
+const FIXTURE_ESCROW: Address = Address::repeat_byte(0xE5);
+const FIXTURE_SPLITTER: Address = Address::repeat_byte(0x5B);
 /// The fixture's chain.
 const UPGRADED_CHAIN: i64 = 31390;
 /// sqlx's checksum (SHA-384) of the migration 001 every release from v0.17.1
@@ -159,7 +170,18 @@ trait Schema {
     /// Each table's name, then its rows, in an order that does not depend
     /// on the order its columns were added in.
     async fn contents(&self) -> Vec<String>;
+    /// Each listed splitter: its chain, address and first block.
+    async fn listed_splitters(&self) -> Vec<(i64, Vec<u8>, i64)>;
+    /// The fixture chain's daily rows of `measure`.
+    async fn measure_counts(&self, measure: &str) -> Vec<CountRow>;
+    /// The fixture chain's all-time rows of `measure`.
+    async fn measure_totals(&self, measure: &str) -> Vec<TotalRow>;
 }
+
+/// A daily rollup row: key, day, count, amount, wallets and new wallets.
+type CountRow = (Vec<u8>, i64, i64, String, i64, i64);
+/// An all-time rollup row: key, count, amount and wallets.
+type TotalRow = (Vec<u8>, i64, String, i64);
 
 impl Schema for PgPool {
     async fn applied(&self) -> Vec<i64> {
@@ -193,6 +215,31 @@ impl Schema for PgPool {
             contents.extend(rows);
         }
         contents
+    }
+
+    async fn listed_splitters(&self) -> Vec<(i64, Vec<u8>, i64)> {
+        sqlx::query_as(include_str!("sql/listed_splitters.sql"))
+            .fetch_all(self)
+            .await
+            .expect("the listed splitters")
+    }
+
+    async fn measure_counts(&self, measure: &str) -> Vec<CountRow> {
+        sqlx::query_as(include_str!("sql/measure_counts.sql"))
+            .bind(UPGRADED_CHAIN)
+            .bind(measure)
+            .fetch_all(self)
+            .await
+            .expect("the measure's daily rows")
+    }
+
+    async fn measure_totals(&self, measure: &str) -> Vec<TotalRow> {
+        sqlx::query_as(include_str!("sql/measure_totals.sql"))
+            .bind(UPGRADED_CHAIN)
+            .bind(measure)
+            .fetch_all(self)
+            .await
+            .expect("the measure's all-time rows")
     }
 }
 
@@ -243,7 +290,7 @@ async fn two_first_starts_on_an_empty_database_build_it_once() {
     built_b.expect("the second start");
     MIGRATOR.run(&a).await.expect("a restart");
 
-    assert_eq!(a.applied().await, [1, 2, 4]);
+    assert_eq!(a.applied().await, [1, 2, 3, 4]);
     assert!(a.built().await);
     db.close().await;
 }
@@ -252,13 +299,13 @@ async fn two_first_starts_on_an_empty_database_build_it_once() {
 async fn a_database_with_migrations_this_build_lacks_is_refused() {
     let db = Empty::open("usernames_migrations_earlier").await;
     let pool = db.pool().await;
-    Release::of(&[1, 3, 4, 5, 6, 7]).migrate(&pool).await;
+    Release::of(&[1, 4, 5, 6, 7]).migrate(&pool).await;
 
     assert!(matches!(
         MIGRATOR.run(&pool).await,
-        Err(MigrateError::VersionMissing(3))
+        Err(MigrateError::VersionMissing(4))
     ));
-    assert_eq!(pool.applied().await, [1, 3, 4, 5, 6, 7]);
+    assert_eq!(pool.applied().await, [1, 4, 5, 6, 7]);
     assert!(!pool.built().await);
     db.close().await;
 }
@@ -296,12 +343,68 @@ async fn a_database_v0_17_1_indexed_upgrades_to_a_fresh_index() {
     MIGRATOR.run(&fresh_pool).await.expect("a fresh database");
     fresh_pool.index_the_fixture_chain().await;
 
-    assert_eq!(upgraded_pool.applied().await, [1, 2, 4]);
+    assert_eq!(upgraded_pool.applied().await, [1, 2, 3, 4]);
     assert_eq!(upgraded_pool.contents().await, fresh_pool.contents().await);
     upgraded_pool.close().await;
     fresh_pool.close().await;
     upgraded.close().await;
     fresh.close().await;
+}
+
+/// A database a release with one configured splitter indexed lists that
+/// splitter from block 0 and keeps the fees already folded for it, so the
+/// indexer configured as before keeps the chain and `collected` stays.
+#[tokio::test]
+async fn a_database_with_one_splitter_keeps_its_chain_and_its_fees() {
+    let db = Empty::open("usernames_migrations_one_splitter").await;
+    let pool = db.pool().await;
+    Release::first_of_this_build().migrate(&pool).await;
+    sqlx::raw_sql(V0_17_1_INDEX)
+        .execute(&pool)
+        .await
+        .expect("v0.17.1's index");
+    sqlx::raw_sql(V0_17_1_SPLITTER_FEES)
+        .execute(&pool)
+        .await
+        .expect("v0.17.1's folded fees");
+    MIGRATOR.run(&pool).await.expect("the upgrade");
+
+    assert_eq!(
+        pool.listed_splitters().await,
+        [(UPGRADED_CHAIN, FIXTURE_SPLITTER.to_vec(), 0)]
+    );
+    let splitter_days: Vec<CountRow> = pool
+        .measure_counts("fees")
+        .await
+        .into_iter()
+        .filter(|row| row.0 == FIXTURE_SPLITTER.to_vec())
+        .collect();
+    assert_eq!(splitter_days.len(), 1);
+    assert_eq!(pool.measure_counts("splitter_fees").await, splitter_days);
+    assert_eq!(
+        pool.measure_totals("splitter_fees").await,
+        [(FIXTURE_SPLITTER.to_vec(), 2, "3000".to_owned(), 0)]
+    );
+
+    let store = ChainStore::new(pool.clone(), UPGRADED_CHAIN);
+    let mut lease = store.acquire_writer().await.expect("lease");
+    let contracts = Contracts {
+        registry: FIXTURE_REGISTRY,
+        escrow: Some(FIXTURE_ESCROW),
+        referral_splitters: Splitters::from(Splitter::from(FIXTURE_SPLITTER)),
+    };
+    store
+        .prepare(&mut lease, &contracts)
+        .await
+        .expect("configured as before");
+    assert_eq!(
+        store.cursor().await.expect("the cursor"),
+        Some(8),
+        "the chain is kept"
+    );
+    lease.release().await.expect("the lease releases");
+    pool.close().await;
+    db.close().await;
 }
 
 #[test]

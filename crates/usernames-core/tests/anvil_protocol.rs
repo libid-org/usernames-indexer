@@ -112,7 +112,10 @@ impl Followed {
         let libid = Libid::deploy(&node.provider, node.accounts()[0]).await;
         let contracts = libid.contracts();
         let mut lease = store.acquire_writer().await.expect("writer lease");
-        let writer = store.prepare(&mut lease, contracts).await.expect("prepare");
+        let writer = store
+            .prepare(&mut lease, &contracts)
+            .await
+            .expect("prepare");
         let watch = ChainWatch::new(&pool, &store).await;
         let cancel = CancellationToken::new();
         let config = indexer::IndexerConfig {

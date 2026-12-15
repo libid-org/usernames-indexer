@@ -14,9 +14,8 @@ WITH e AS MATERIALIZED (
     SELECT DISTINCT entry, wallet
     FROM unnest($1::int[], $2::bytea[]) AS e (entry, wallet)
 ), splitters AS MATERIALIZED (
-    SELECT referral_splitter AS wallet
-    FROM names.chains
-    WHERE referral_splitter IS NOT NULL
+    SELECT address AS wallet
+    FROM names.splitters
 ), paid AS MATERIALIZED (
     -- Materialized: the wallet's own payments drive the claims' seeks below.
     SELECT e.entry, x.chain_id, x.block_time, x.kind, x.handle_node, x.token,

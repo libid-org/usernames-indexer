@@ -16,7 +16,10 @@ use alloy::{
 };
 use tracing::Level;
 use usernames_core::{
-    chain::Contracts,
+    chain::{
+        Contracts,
+        Splitters,
+    },
     indexer::{
         Finality,
         IndexerConfig,
@@ -38,7 +41,7 @@ async fn the_retry_log_names_no_endpoint() {
         contracts: Contracts {
             registry: Address::ZERO,
             escrow: None,
-            referral_splitter: None,
+            referral_splitters: Splitters::default(),
         },
         confirmations: 0,
         finality: Finality::Count,

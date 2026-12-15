@@ -90,7 +90,7 @@ impl Harness {
         let libid = Libid::deploy(&node.provider, node.accounts()[0]).await;
         let mut lease = store.acquire_writer().await.expect("writer lease");
         let writer = store
-            .prepare(&mut lease, libid.contracts())
+            .prepare(&mut lease, &libid.contracts())
             .await
             .expect("prepare");
         let cancel = CancellationToken::new();

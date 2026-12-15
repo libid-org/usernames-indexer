@@ -430,6 +430,9 @@ impl Report {
                     chain.span(day).links.push(PlatformLinks::of(row)?)
                 }
                 (Measure::Fees, day) => chain.span(day).fee(row, receivers)?,
+                (Measure::SplitterFees, day) => {
+                    chain.span(day).splitter_fee(row, receivers)?
+                }
                 (Measure::Flow(flow), day) => {
                     chain.span(day).flows(flow).add(row, quotes)?
                 }
@@ -550,9 +553,8 @@ impl Activity {
         }
     }
 
-    /// Count a fee row: under its receiver when listed, among the fees
-    /// collected when its receiver is listed or the chain's referral
-    /// splitter, and as every receiver's fees when it names none.
+    /// Count a fee row: under its receiver, and among the fees collected,
+    /// when listed, and as every receiver's fees when it names none.
     fn fee(&mut self, row: &CountRow, receivers: &FeeReceivers) -> Result<(), ApiError> {
         if row.key.is_empty() {
             return self.registration_fees.every(row);
@@ -563,8 +565,26 @@ impl Activity {
         };
         if receivers.lists(&receiver) {
             self.registration_fees.receivers.push(FeesPaid::of(row)?);
+            self.fee_income.collected.add(row.count, row.amount_of()?);
         }
-        if receivers.collects(&receiver) {
+        Ok(())
+    }
+
+    /// Count a splitter's fees from its start among the fees collected,
+    /// unless the deployment lists it, whose every fee `fee` counted.
+    fn splitter_fee(
+        &mut self,
+        row: &CountRow,
+        receivers: &FeeReceivers,
+    ) -> Result<(), ApiError> {
+        if row.key.is_empty() {
+            return Ok(());
+        }
+        let splitter = ListedAddress {
+            chain_id: row.chain_id,
+            address: row.key_as()?,
+        };
+        if receivers.splits_unlisted(&splitter) {
             self.fee_income.collected.add(row.count, row.amount_of()?);
         }
         Ok(())

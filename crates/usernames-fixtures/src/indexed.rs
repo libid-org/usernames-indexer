@@ -103,7 +103,7 @@ impl IndexedChain {
         let mut lease = self.store.acquire_writer().await.expect("writer lease");
         let writer = self
             .store
-            .prepare(&mut lease, contracts)
+            .prepare(&mut lease, &contracts)
             .await
             .expect("prepare");
         let watch = ChainWatch::new(pool, &self.store).await;

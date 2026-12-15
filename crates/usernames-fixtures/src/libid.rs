@@ -69,7 +69,11 @@ use libid_contracts::{
 };
 use url::Url;
 use usernames_core::{
-    chain::Contracts,
+    chain::{
+        Contracts,
+        Splitter,
+        Splitters,
+    },
     nodes::KnownPlatform,
 };
 
@@ -193,8 +197,11 @@ pub struct Libid {
     pub registry: IdentityRegistryInstance<DynProvider>,
     /// The `HandleEscrow`, behind its proxy.
     pub escrow: HandleEscrowInstance<DynProvider>,
-    /// The `ReferralSplitter`, paying through the escrow.
+    /// The `ReferralSplitter` binds pay now, paying through the escrow.
     pub splitter: ReferralSplitterInstance<DynProvider>,
+    /// The splitters listed before it, and the first block it is read from.
+    earlier_splitters: Vec<Splitter>,
+    splitter_from: u64,
     /// The `CeremonyProofVerifier` the registry checks proofs with.
     pub proof_verifier: Address,
     /// The escrow's address for the chain's own coin.
@@ -213,7 +220,17 @@ impl Libid {
         Contracts {
             registry: *self.registry.address(),
             escrow: Some(*self.escrow.address()),
-            referral_splitter: Some(*self.splitter.address()),
+            referral_splitters: Splitters::try_from(
+                self.earlier_splitters
+                    .iter()
+                    .copied()
+                    .chain([Splitter {
+                        address: *self.splitter.address(),
+                        from_block: self.splitter_from,
+                    }])
+                    .collect::<Vec<_>>(),
+            )
+            .expect("each splitter starts after the one before"),
         }
     }
 
@@ -276,6 +293,8 @@ impl Libid {
             registry,
             escrow,
             splitter,
+            earlier_splitters: Vec::new(),
+            splitter_from: 0,
             proof_verifier: *proof_verifier.address(),
             native,
             deployed_at,
@@ -411,6 +430,34 @@ impl Libid {
             .into_transaction_request()
             .from(holder)
             .value(fee)
+    }
+
+    /// A new splitter, wired to the same registry and escrow, takes the
+    /// binds from the next block on; the old one stays listed from its own
+    /// start. The new one's first block.
+    pub async fn replace_splitter(&mut self) -> u64 {
+        let provider = self.registry.provider().clone();
+        let address = provider
+            .deploy_splitter(
+                self.owner().await,
+                *self.registry.address(),
+                *self.escrow.address(),
+            )
+            .await;
+        let from_block = provider.get_block_number().await.expect("the head") + 1;
+        self.earlier_splitters.push(Splitter {
+            address: *self.splitter.address(),
+            from_block: self.splitter_from,
+        });
+        self.splitter = ReferralSplitter::new(address, provider);
+        self.splitter_from = from_block;
+        from_block
+    }
+
+    /// Lists the splitter binds pay now from `block` instead, as a
+    /// deployment that listed it late would.
+    pub fn list_splitter_from(&mut self, block: u64) {
+        self.splitter_from = block;
     }
 
     /// The splitter's owner sets what a bind through it pays; the block the

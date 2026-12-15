@@ -42,7 +42,10 @@ use sqlx::{
 };
 
 use crate::{
-    chain::Contracts,
+    chain::{
+        Contracts,
+        Splitters,
+    },
     ens::ChainName,
     events::{
         LogPosition,
@@ -147,6 +150,7 @@ pub use self::{
 };
 use self::{
     fold::{
+        Cleared,
         Fold,
         JournalPosition,
         Rollups,
@@ -185,7 +189,9 @@ pub struct ChainState {
     pub contract: Option<Address>,
     /// The escrow its escrow rows come from, when it watches one.
     pub escrow: Option<Address>,
-    /// The referral splitter its referrals come from, when it watches one.
+    /// The newest referral splitter started by the block the protocol
+    /// values were last read at; None while they are withdrawn. Referrals
+    /// come from every splitter in `names.splitters`, each from its start.
     pub referral_splitter: Option<Address>,
     /// The registry's deployment block, once detected.
     pub deploy_block: Option<i64>,
@@ -381,6 +387,35 @@ pub enum ConnectError {
     /// migration, or one that fixes forward.
     #[error("migrating the schema")]
     Migrate(#[from] MigrateError),
+}
+
+/// Why a chain could not be prepared for its writer.
+#[derive(Debug, thiserror::Error)]
+pub enum PrepareError {
+    /// The database refused or the connection failed.
+    #[error(transparent)]
+    Db(#[from] sqlx::Error),
+    /// The configured splitters leave out one the store already indexed. A
+    /// replay without it would drop its referrals while its logs stay on
+    /// chain: list it again, with the block it was read from.
+    #[error("the referral splitters drop {address}, which this chain indexed from block {from_block}")]
+    DroppedSplitter {
+        /// The splitter the store holds and the list leaves out.
+        address: Address,
+        /// The block it was read from.
+        from_block: i64,
+    },
+    /// The configured splitters move the start of one the store already
+    /// indexed later: the later start hides its earlier logs, as a drop does.
+    #[error("the referral splitters move {address} to block {to}; this chain indexed it from block {from_block}")]
+    MovedSplitter {
+        /// The splitter the store holds.
+        address: Address,
+        /// The block it was read from.
+        from_block: i64,
+        /// The block the list names now.
+        to: i64,
+    },
 }
 
 /// The most connections an indexer's pool opens. Its loop queries the pool
@@ -666,8 +701,8 @@ impl ChainStore {
     pub async fn prepare(
         &self,
         lease: &mut WriterLease,
-        contracts: Contracts,
-    ) -> Result<ChainWriter, sqlx::Error> {
+        contracts: &Contracts,
+    ) -> Result<ChainWriter, PrepareError> {
         assert_eq!(
             lease.chain_id, self.chain_id,
             "writer lease locks chain {}, but this store prepares chain {}",
@@ -683,10 +718,41 @@ impl ChainStore {
             .fetch_optional(&mut *tx)
             .await?
             .unwrap_or_default();
+        let known_splitters: Vec<(Address, i64)> = sqlx::query_as(sql::CHAIN_SPLITTERS)
+            .bind(self.chain_id)
+            .fetch_all(&mut *tx)
+            .await?;
+        let splitters: Vec<(Address, i64)> = contracts
+            .referral_splitters
+            .all()
+            .iter()
+            .map(|s| (s.address, i64::try_from(s.from_block).unwrap_or(i64::MAX)))
+            .collect();
+        // New contracts replay the chain without the old ones' referrals, so
+        // only a list for the same contracts must keep every indexed entry.
+        let same_contracts = known.contract == Some(contracts.registry)
+            && known.escrow == contracts.escrow;
+        for &(address, from_block) in known_splitters.iter().filter(|_| same_contracts) {
+            match splitters.iter().find(|(listed, _)| *listed == address) {
+                None => {
+                    return Err(PrepareError::DroppedSplitter {
+                        address,
+                        from_block,
+                    })
+                }
+                Some(&(_, to)) if to > from_block => {
+                    return Err(PrepareError::MovedSplitter {
+                        address,
+                        from_block,
+                        to,
+                    })
+                }
+                Some(_) => {}
+            }
+        }
         if known.indexer_version.as_deref() == Some(INDEXER_VERSION.as_str())
-            && known.contract == Some(contracts.registry)
-            && known.escrow == contracts.escrow
-            && known.referral_splitter == contracts.referral_splitter
+            && same_contracts
+            && known_splitters == splitters
         {
             let writer = sqlx::query_scalar(sql::CLAIM_CHAIN)
                 .bind(self.chain_id)
@@ -707,7 +773,7 @@ impl ChainStore {
             return Ok(ChainWriter {
                 store: self.clone(),
                 writer,
-                splitter: contracts.referral_splitter,
+                splitters: contracts.referral_splitters.clone(),
             });
         }
         tracing::warn!(
@@ -718,15 +784,14 @@ impl ChainStore {
             contract_to = %contracts.registry,
             escrow_from = ?known.escrow,
             escrow_to = ?contracts.escrow,
-            referral_splitter_from = ?known.referral_splitter,
-            referral_splitter_to = ?contracts.referral_splitter,
+            referral_splitters_from = ?known_splitters,
+            referral_splitters_to = ?splitters,
             "read-model shape or a watched contract changed; clearing this chain for a full replay"
         );
         sqlx::query(sql::CLEAR_CHAIN)
             .bind(self.chain_id)
             .execute(&mut *tx)
             .await?;
-        tx.clear_rollups(self.chain_id).await?;
         // The row starts over, so nothing it holds survives the replay unless
         // it is carried here: the deployment block, while the registry stays.
         sqlx::query(sql::FORGET_CHAIN)
@@ -740,9 +805,34 @@ impl ChainStore {
             .bind(contracts.registry)
             .bind(contracts.escrow)
             .bind(deploy_block)
-            .bind(contracts.referral_splitter)
+            // The replay starts at the deployment block: the splitter started
+            // by then, and a later one once a window's protocol read passes
+            // its start.
+            .bind(
+                contracts
+                    .referral_splitters
+                    .at(deploy_block.and_then(|block| u64::try_from(block).ok()).unwrap_or(0)),
+            )
             .fetch_one(&mut *tx)
             .await?;
+        let (addresses, starts): (Vec<Vec<u8>>, Vec<i64>) = splitters
+            .iter()
+            .map(|(address, from_block)| (address.to_vec(), *from_block))
+            .unzip();
+        sqlx::query(sql::SET_SPLITTERS)
+            .bind(self.chain_id)
+            .bind(addresses)
+            .bind(starts)
+            .execute(&mut *tx)
+            .await?;
+        // Every chain's user counts leave out every chain's splitters
+        // (stats_fold_facts.sql's `splitters`), so a changed list counts every
+        // chain's rollups again, read with the list just stored.
+        let cleared = match known_splitters == splitters {
+            true => Cleared::Chain,
+            false => Cleared::Every,
+        };
+        tx.clear_rollups(self.chain_id, cleared).await?;
         tx.commit().await?;
         tracing::info!(
             chain_id = self.chain_id,
@@ -752,7 +842,7 @@ impl ChainStore {
         Ok(ChainWriter {
             store: self.clone(),
             writer,
-            splitter: contracts.referral_splitter,
+            splitters: contracts.referral_splitters.clone(),
         })
     }
 
@@ -873,7 +963,7 @@ impl ChainStore {
                 .await
                 .expect("the chain is forgotten");
         }
-        tx.clear_rollups(self.chain_id)
+        tx.clear_rollups(self.chain_id, Cleared::Chain)
             .await
             .expect("the chain's rollups are cleared");
         tx.commit().await.expect("the chain is forgotten");
@@ -885,7 +975,7 @@ impl ChainStore {
     #[cfg(feature = "test-helpers")]
     pub async fn unfold(&self) {
         let mut tx = self.pool.begin().await.expect("a transaction");
-        tx.clear_rollups(self.chain_id)
+        tx.clear_rollups(self.chain_id, Cleared::Chain)
             .await
             .expect("the chain's rollups are cleared");
         sqlx::query(sql::STATS_FOLDED)
@@ -945,9 +1035,9 @@ pub struct ChainWriter {
     store: ChainStore,
     /// The generation `prepare` wrote into the chain's row.
     writer: i64,
-    /// The referral splitter the chain's row names, whose escrow deposits
-    /// pair with its referrals.
-    splitter: Option<Address>,
+    /// The referral splitters the chain's rows list, whose escrow deposits
+    /// pair with their referrals.
+    splitters: Splitters,
 }
 
 impl ChainWriter {
@@ -1100,7 +1190,7 @@ impl ChainWriter {
             tx,
             chain_id,
             bind: None,
-            splitter: self.splitter,
+            splitters: self.splitters.clone(),
             deposit: None,
             fresh_blocks: Vec::new(),
             fresh_logs: Vec::new(),
@@ -1159,8 +1249,9 @@ pub struct Window {
     /// `CeremonyBound` and `BindFeePaid` follow its `IdentityBound` in the
     /// same transaction, and a window holds whole blocks.
     bind: Option<history::Bind>,
-    /// The referral splitter, whose escrow deposits pair with its referrals.
-    splitter: Option<Address>,
+    /// The referral splitters, whose escrow deposits pair with their
+    /// referrals.
+    splitters: Splitters,
     /// The splitter's last deposit this window took up, for the paid
     /// `Referred` after it in the same transaction.
     deposit: Option<referrals::Deposit>,
@@ -1281,7 +1372,7 @@ impl Window {
         }
         // After the replay, which touches no rollup: the clear's lock holds
         // off every other chain's fold until this transaction commits.
-        self.tx.clear_rollups(self.chain_id).await?;
+        self.tx.clear_rollups(self.chain_id, Cleared::Chain).await?;
         let mut after = JournalPosition::START;
         while let Some(through) =
             self.tx.page_end(self.chain_id, after, FOLD_PAGE).await?
