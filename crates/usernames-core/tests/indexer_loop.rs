@@ -270,6 +270,49 @@ impl Chain {
     }
 }
 
+/// A poll records the chain's final block with the window that commits
+/// through it, so a final read while the window is open answers from the
+/// final block and cursor before it: the chain is never named as behind its
+/// final block between a poll's start and its commit (lead-2).
+#[tokio::test]
+async fn a_final_read_during_a_poll_answers_from_the_last_commit() {
+    const CHAIN_ID: u64 = 43182;
+    let mut chain = Chain::start(CHAIN_ID).await;
+    let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
+    let first = chain.bind("alice", alice).await;
+    let running = chain.run(chain.config(0));
+    chain.wait_for_index(first).await;
+
+    // The chain's users total is held, so the next window's fold waits on
+    // it with the window open.
+    const HOLD: &str = "hold of the chain's users total";
+    let holding = chain.pool.named(HOLD).await;
+    let mut hold = holding.begin().await.expect("a transaction");
+    sqlx::query(include_str!("sql/hold_chain_users.sql"))
+        .bind(CHAIN_ID as i64)
+        .fetch_one(&mut *hold)
+        .await
+        .expect("the chain's users total is held");
+    let second = chain.bind("bob", bob).await;
+    chain
+        .pool
+        .waits_on(&Chain::indexer_session(CHAIN_ID), HOLD)
+        .await;
+
+    let reply = chain
+        .pool
+        .get_on::<HandleResolution>(
+            CHAIN_ID as i64,
+            "/v1/resolve/handle/x/alice?view=final",
+        )
+        .await;
+    hold.rollback().await.expect("the hold ends");
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    assert_eq!(reply.answer().bindings[0].owner, alice);
+    chain.wait_for_index(second).await;
+    chain.stop(running).await;
+}
+
 /// Each of `times` comes at least most of `interval` after the one before:
 /// the loop waited between the calls rather than making them back to back.
 fn spaced(times: &[Instant], interval: Duration) {

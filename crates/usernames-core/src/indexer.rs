@@ -167,8 +167,11 @@ impl Indexer {
     }
 
     /// Apply `logs` — every watched log past the cursor through block
-    /// `through`, in chain order — and commit them with the cursor and with
-    /// what `protocol` says of the stored protocol values. An error leaves the
+    /// `through`, in chain order — and commit them with the cursor, the
+    /// chain's `final_block` and what `protocol` says of the stored protocol
+    /// values. The cursor and the final block move together: a final read
+    /// between two of a poll's writes would see a final block the cursor has
+    /// not reached, and withhold the chain. An error leaves the
     /// cursor where it was. Returns how many events were NEW — replayed
     /// journal rows are skipped by the window and not counted, so the
     /// caller's log line stays honest.
@@ -176,6 +179,7 @@ impl Indexer {
         &self,
         logs: &[Log],
         through: u64,
+        final_block: u64,
         hash: Option<B256>,
         protocol: ProtocolWrite<'_>,
     ) -> anyhow::Result<usize> {
@@ -219,6 +223,9 @@ impl Indexer {
             ProtocolWrite::Read(protocol) => window.set_protocol(protocol).await?,
             ProtocolWrite::Outdated => window.clear_protocol().await?,
         }
+        // Before the kept hashes are pruned, which keeps the newest at or
+        // below it.
+        window.set_final(final_block).await?;
         if let Some(hash) = hash {
             window.record_block(through, hash).await?;
         }
@@ -347,10 +354,10 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Read the head, and the finality rule's tagged block, record the
-    /// chain's final block, and commit every block `CONFIRMATIONS` deep past
-    /// the cursor in `eth_getLogs` windows. A target that has not passed the
-    /// cursor costs no `eth_getLogs` call.
+    /// Read the head, and the finality rule's tagged block, and commit every
+    /// block `CONFIRMATIONS` deep past the cursor in `eth_getLogs` windows,
+    /// each with the chain's final block. A target that has not passed the
+    /// cursor costs no `eth_getLogs` call, and records the final block alone.
     async fn catch_up(&mut self, cancel: &CancellationToken) -> anyhow::Result<()> {
         let indexer = self.indexer;
         let config = &indexer.config;
@@ -370,7 +377,6 @@ impl<'a> Session<'a> {
             .map(|tagged| config.finality.fresh(tagged, config.finality_max_age))
             .transpose()?;
         let final_block = config.final_block(head.number, tagged);
-        indexer.writer.set_chain_final(final_block).await;
         let target = config.target(head.number);
         // A node behind the cursor answers a final block below it that says
         // nothing of the blocks above: the anchor waits for one that has
@@ -406,6 +412,11 @@ impl<'a> Session<'a> {
             .await;
 
         let mut total = 0usize;
+        if from > target {
+            // No window this poll: the cursor stands at the target or past
+            // it, and so at the final block or past it.
+            indexer.writer.set_chain_final(final_block).await;
+        }
         while from <= target && !cancel.is_cancelled() {
             let to = config.window_end(from, target);
             // Renewed before the fetch as well as after the commit: the fetch
@@ -417,7 +428,10 @@ impl<'a> Session<'a> {
             let hash = config
                 .keeps_hash(from, to, target, final_block)
                 .then_some(&head);
-            match self.commit_fetched(from, to, target, hash).await? {
+            match self
+                .commit_fetched(from, to, target, final_block, hash)
+                .await?
+            {
                 Fetched::Committed(events) => {
                     total += events;
                     from = to + 1;
@@ -432,8 +446,8 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
-    /// Fetch blocks `from..=to` and commit them with the cursor, and how many
-    /// events were new; or, when the window keeps a hash, the block a reorg
+    /// Fetch blocks `from..=to` and commit them with the cursor and
+    /// `final_block`, and how many events were new; or, when the window keeps a hash, the block a reorg
     /// found after that hash was read rolled the chain back to, with nothing
     /// fetched. An event that can change a protocol value marks the
     /// values stale, and the window that reaches `target` reads them again
@@ -445,6 +459,7 @@ impl<'a> Session<'a> {
         from: u64,
         to: u64,
         target: u64,
+        final_block: u64,
         keep_hash: Option<&Head>,
     ) -> anyhow::Result<Fetched> {
         // Read before the logs: a reorg between the two reads then leaves
@@ -485,7 +500,7 @@ impl<'a> Session<'a> {
         };
         let applied = self
             .indexer
-            .commit(&logs, to, hash, write)
+            .commit(&logs, to, final_block, hash, write)
             .await
             .with_context(|| format!("blocks {from}..{to}"))?;
         if protocol.is_some() {
