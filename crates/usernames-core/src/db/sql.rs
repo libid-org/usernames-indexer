@@ -13,6 +13,7 @@ pub const HOLD_CHAIN: &str = include_str!("../../sql/hold_chain.sql");
 pub const SET_CURSOR: &str = include_str!("../../sql/set_cursor.sql");
 pub const SET_CHAIN_HEAD: &str = include_str!("../../sql/set_chain_head.sql");
 pub const SET_CHAIN_FINAL: &str = include_str!("../../sql/set_chain_final.sql");
+pub const SET_WINDOW_FINAL: &str = include_str!("../../sql/set_window_final.sql");
 pub const SET_DEPLOY_BLOCK: &str = include_str!("../../sql/set_deploy_block.sql");
 pub const SET_PROTOCOL: &str = include_str!("../../sql/set_protocol.sql");
 pub const CLEAR_PROTOCOL: &str = include_str!("../../sql/clear_protocol.sql");
@@ -80,6 +81,9 @@ pub const CLEAR_CHAIN_NAMES: &str = include_str!("../../sql/clear_chain_names.sq
 pub const INSERT_CHAIN_NAME: &str = include_str!("../../sql/insert_chain_name.sql");
 pub const CHAIN_NAMED: &str = include_str!("../../sql/chain_named.sql");
 pub const SYNCED: &str = include_str!("../../sql/synced.sql");
+/// The chains a final read withholds whatever their rows: their index has not
+/// reached their final block. The caller narrows the chain and orders.
+pub const LAGGING_CHAINS: &str = include_str!("../../sql/lagging_chains.sql");
 pub const CHAIN_CURSOR: &str = include_str!("../../sql/chain_cursor.sql");
 /// The projection every `names.ids` read shares: the row itself, the
 /// handle it points at, and whether that pair is displayed. A caller
@@ -135,7 +139,8 @@ pub const CLAIMABLE_HOLDER: &str = include_str!("../../sql/claimable_holder.sql"
 /// One sender's contributions in the same shape, with their refund dates.
 pub const REFUNDABLE_PROJECTION: &str =
     include_str!("../../sql/refundable_projection.sql");
-/// Opens the one read-only snapshot every `/v1/stats` number is read from.
+/// Opens one read-only snapshot for reads that must agree with each other:
+/// every `/v1/stats` number, and a final read's rows with its lagging chains.
 pub const STATS_SNAPSHOT: &str = include_str!("../../sql/stats_snapshot.sql");
 /// Bounds the next statement of that snapshot by the time its computation
 /// has left.

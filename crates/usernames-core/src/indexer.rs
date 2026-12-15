@@ -167,8 +167,12 @@ impl Indexer {
     }
 
     /// Apply `logs` — every watched log past the cursor through block
-    /// `through`, in chain order — and commit them with the cursor and with
-    /// what `protocol` says of the stored protocol values. An error leaves the
+    /// `through`, in chain order — and commit them with the cursor, the
+    /// chain's `final_block` and what `protocol` says of the stored protocol
+    /// values. The final block lands with a cursor: a steady poll's one
+    /// window reaches the target, at or past it, so a final read never sees
+    /// it ahead of the cursor; a catch-up of several windows is withheld
+    /// until its last one commits. An error leaves the
     /// cursor where it was. Returns how many events were NEW — replayed
     /// journal rows are skipped by the window and not counted, so the
     /// caller's log line stays honest.
@@ -176,6 +180,7 @@ impl Indexer {
         &self,
         logs: &[Log],
         through: u64,
+        final_block: u64,
         hash: Option<B256>,
         protocol: ProtocolWrite<'_>,
     ) -> anyhow::Result<usize> {
@@ -219,6 +224,9 @@ impl Indexer {
             ProtocolWrite::Read(protocol) => window.set_protocol(protocol).await?,
             ProtocolWrite::Outdated => window.clear_protocol().await?,
         }
+        // Before the kept hashes are pruned, which keeps the newest at or
+        // below it.
+        window.set_final(final_block).await?;
         if let Some(hash) = hash {
             window.record_block(through, hash).await?;
         }
@@ -308,6 +316,9 @@ struct Session<'a> {
     /// Whether this session has made sure the chain keeps a block hash to
     /// roll back to: see [`Session::anchor`].
     anchored: bool,
+    /// Whether this session has stored the chain's final block, by a window,
+    /// a poll with none, or [`Session::restore_final`].
+    final_stored: bool,
 }
 
 impl<'a> Session<'a> {
@@ -321,6 +332,7 @@ impl<'a> Session<'a> {
             outdated: false,
             stale: true,
             anchored: false,
+            final_stored: false,
         }
     }
 
@@ -347,10 +359,10 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Read the head, and the finality rule's tagged block, record the
-    /// chain's final block, and commit every block `CONFIRMATIONS` deep past
-    /// the cursor in `eth_getLogs` windows. A target that has not passed the
-    /// cursor costs no `eth_getLogs` call.
+    /// Read the head, and the finality rule's tagged block, and commit every
+    /// block `CONFIRMATIONS` deep past the cursor in `eth_getLogs` windows,
+    /// each with the chain's final block. A target that has not passed the
+    /// cursor costs no `eth_getLogs` call, and records the final block alone.
     async fn catch_up(&mut self, cancel: &CancellationToken) -> anyhow::Result<()> {
         let indexer = self.indexer;
         let config = &indexer.config;
@@ -370,7 +382,6 @@ impl<'a> Session<'a> {
             .map(|tagged| config.finality.fresh(tagged, config.finality_max_age))
             .transpose()?;
         let final_block = config.final_block(head.number, tagged);
-        indexer.writer.set_chain_final(final_block).await;
         let target = config.target(head.number);
         // A node behind the cursor answers a final block below it that says
         // nothing of the blocks above: the anchor waits for one that has
@@ -406,6 +417,21 @@ impl<'a> Session<'a> {
             .await;
 
         let mut total = 0usize;
+        if from > target {
+            // No window this poll: the cursor stands at the target or past
+            // it, and so at the final block or past it. A chain with no
+            // cursor yet starts past the target, and reads as final nowhere
+            // until a window commits one.
+            indexer.writer.set_chain_final(final_block).await;
+            self.final_stored = true;
+        } else if !self.final_stored {
+            match self.restore_final(&head, final_block).await {
+                Ok(()) => self.final_stored = true,
+                Err(error) => {
+                    tracing::warn!(%error, "the final block before the first window unchecked; the window stores it")
+                }
+            }
+        }
         while from <= target && !cancel.is_cancelled() {
             let to = config.window_end(from, target);
             // Renewed before the fetch as well as after the commit: the fetch
@@ -417,10 +443,14 @@ impl<'a> Session<'a> {
             let hash = config
                 .keeps_hash(from, to, target, final_block)
                 .then_some(&head);
-            match self.commit_fetched(from, to, target, hash).await? {
+            match self
+                .commit_fetched(from, to, target, final_block, hash)
+                .await?
+            {
                 Fetched::Committed(events) => {
                     total += events;
                     from = to + 1;
+                    self.final_stored = true;
                 }
                 Fetched::RolledBack(fork) => from = fork + 1,
             }
@@ -432,8 +462,8 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
-    /// Fetch blocks `from..=to` and commit them with the cursor, and how many
-    /// events were new; or, when the window keeps a hash, the block a reorg
+    /// Fetch blocks `from..=to` and commit them with the cursor and
+    /// `final_block`, and how many events were new; or, when the window keeps a hash, the block a reorg
     /// found after that hash was read rolled the chain back to, with nothing
     /// fetched. An event that can change a protocol value marks the
     /// values stale, and the window that reaches `target` reads them again
@@ -445,6 +475,7 @@ impl<'a> Session<'a> {
         from: u64,
         to: u64,
         target: u64,
+        final_block: u64,
         keep_hash: Option<&Head>,
     ) -> anyhow::Result<Fetched> {
         // Read before the logs: a reorg between the two reads then leaves
@@ -493,7 +524,7 @@ impl<'a> Session<'a> {
         };
         let applied = self
             .indexer
-            .commit(&logs, to, hash, write)
+            .commit(&logs, to, final_block, hash, write)
             .await
             .with_context(|| format!("blocks {from}..{to}"))?;
         if protocol.is_some() {
@@ -502,6 +533,29 @@ impl<'a> Session<'a> {
             self.outdated = false;
         }
         Ok(Fetched::Committed(applied))
+    }
+
+    /// Store the final block before this session's first window when the
+    /// cursor stands at it or past it and the cursor's kept hash is still
+    /// the chain's: the index then holds every block through it, and a first
+    /// window that keeps failing leaves the chain read as final. A cursor
+    /// below it, without a kept hash, or on a block the chain replaced
+    /// stores nothing, and the chain stays withheld until a window commits.
+    async fn restore_final(&self, head: &Head, final_block: u64) -> anyhow::Result<()> {
+        let writer = &self.indexer.writer;
+        let (cursor, kept) =
+            tokio::try_join!(writer.store().cursor(), writer.kept_blocks())
+                .context("reading the cursor and the kept block hashes")?;
+        let Some(cursor) = cursor.filter(|cursor| final_block <= *cursor) else {
+            return Ok(());
+        };
+        let Some(kept) = kept.iter().find(|kept| kept.number() == Ok(cursor)) else {
+            return Ok(());
+        };
+        if self.hash_of(head, cursor).await? == Some(kept.block_hash) {
+            writer.set_chain_final(final_block).await;
+        }
+        Ok(())
     }
 
     /// Keep a hash to roll back to on a chain with a cursor and no kept hash,

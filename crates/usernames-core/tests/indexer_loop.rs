@@ -19,6 +19,7 @@ use alloy::{
     eips::BlockNumberOrTag,
     primitives::{
         Address,
+        B256,
         U256,
     },
     providers::{
@@ -34,6 +35,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use usernames_core::{
     api::model::{
+        ErrorCode,
         HandleHistory,
         HandleResolution,
         Stats,
@@ -68,6 +70,7 @@ use usernames_fixtures::{
     relay::Relay,
     ChainWatch,
     Reads,
+    Reply,
     Sessions,
     PATIENCE,
 };
@@ -229,6 +232,18 @@ impl Chain {
             .await
     }
 
+    /// The hash of block `number` on the node.
+    async fn block_hash(&self, number: u64) -> B256 {
+        self.node
+            .provider
+            .get_block_by_number(number.into())
+            .await
+            .expect("eth_getBlockByNumber")
+            .expect("the block")
+            .header
+            .hash
+    }
+
     /// The number of the block the node tags `tag`.
     async fn tagged(&self, tag: BlockNumberOrTag) -> u64 {
         self.node
@@ -257,6 +272,79 @@ impl Chain {
         }
     }
 
+    /// `handle` on X under `?view=final`, as this chain answers it.
+    async fn final_read(&self, handle: &str) -> Reply<HandleResolution> {
+        self.pool
+            .get_on(
+                self.writer.store().chain_id(),
+                &format!("/v1/resolve/handle/x/{handle}?view=final"),
+            )
+            .await
+    }
+
+    /// Stop the indexer and claim the chain again, as the next process
+    /// does: a new writer, with no final block until it stores one.
+    async fn restart(&mut self, running: Running) {
+        running.cancel.cancel();
+        running
+            .task
+            .await
+            .expect("the indexer task")
+            .expect("the indexer stops cleanly");
+        self.writer = self
+            .writer
+            .store()
+            .prepare(&mut self.lease, &self.libid.contracts())
+            .await
+            .expect("prepare");
+        assert_eq!(
+            self.writer
+                .store()
+                .state()
+                .await
+                .expect("the chain's row")
+                .final_block(),
+            None
+        );
+    }
+
+    /// The settings of a restart suite: `finalized`, two blocks behind the
+    /// head, so a window's hash is read by a call the relay can refuse.
+    fn finalized_config(&self) -> IndexerConfig {
+        IndexerConfig {
+            finality: Finality::Finalized,
+            ..self.config(2)
+        }
+    }
+
+    /// Index alice's bind, final, and bob's after it, then restart with the
+    /// cursor at bob's block, which the restarted process has not yet
+    /// compared with the chain. bob's block.
+    async fn index_and_restart(&mut self) -> u64 {
+        let (alice, bob) = (self.accounts()[0], self.accounts()[1]);
+        let running = self.run(self.finalized_config());
+        self.bind("alice", alice).await;
+        self.mine(3 * EPOCH).await;
+        let cursor = self.bind("bob", bob).await;
+        self.mine(2).await;
+        self.wait_for_catch_up(cursor + 2, cursor).await;
+        self.restart(running).await;
+        cursor
+    }
+
+    /// Run the restarted indexer two blocks further on, with the head held
+    /// and the block at its target answered as absent: every window fails.
+    async fn run_with_failing_windows(&mut self) -> Running {
+        self.mine(2).await;
+        let head = self.head().await;
+        self.relay.pin_latest(Some(head));
+        self.relay.forget(Some(head - 2));
+        let mut watch = ChainWatch::new(&self.pool, self.writer.store()).await;
+        let running = self.run(self.finalized_config());
+        watch.until(|state| state.window_error.is_some()).await;
+        running
+    }
+
     /// Stop the indexer and give the writer lease back.
     async fn stop(self, running: Running) {
         running.cancel.cancel();
@@ -266,6 +354,168 @@ impl Chain {
             .expect("the indexer task")
             .expect("the indexer stops cleanly");
         self.lease.release().await.expect("the lease releases");
+    }
+}
+
+/// A steady poll records the chain's final block with its one window, so a
+/// final read while that window is open answers from the last commit: the
+/// chain is never named as behind its final block between a poll's start and
+/// its commit.
+#[tokio::test]
+async fn a_final_read_during_a_poll_answers_from_the_last_commit() {
+    const CHAIN_ID: u64 = 43223;
+    let mut chain = Chain::start(CHAIN_ID).await;
+    let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
+    let first = chain.bind("alice", alice).await;
+    let running = chain.run(chain.config(0));
+    chain.wait_for_index(first).await;
+
+    // The chain's users total is held, so a window that folds a bind waits
+    // on it with the window open.
+    let hold = Hold::of_users(&chain, CHAIN_ID).await;
+    let second = chain.bind("bob", bob).await;
+    hold.waited_on(&chain, CHAIN_ID).await;
+
+    let reply = chain.final_read("alice").await;
+    hold.end().await;
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    assert_eq!(reply.answer().bindings[0].owner, alice);
+    chain.wait_for_index(second).await;
+    chain.stop(running).await;
+}
+
+/// A catch-up of several windows records the final block with each, ahead of
+/// the cursor until the last commits: a final read in between withholds the
+/// chain rather than answer from a partial index (arch-1, rev-1).
+#[tokio::test]
+async fn a_final_read_during_a_catch_up_withholds_the_chain() {
+    const CHAIN_ID: u64 = 43225;
+    let mut chain = Chain::start(CHAIN_ID).await;
+    let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
+    let first = chain.bind("alice", alice).await;
+    let running = chain.run(chain.config(0));
+    chain.wait_for_index(first).await;
+
+    // Bob binds past a window of empty blocks: the poll's first window
+    // commits, and its second, with bob's bind, waits on the hold.
+    let hold = Hold::of_users(&chain, CHAIN_ID).await;
+    chain.relay.pin_latest(Some(chain.head().await));
+    chain.mine(6).await;
+    let second = chain.bind("bob", bob).await;
+    chain.relay.pin_latest(None);
+    hold.waited_on(&chain, CHAIN_ID).await;
+
+    let reply = chain.final_read("alice").await;
+    hold.end().await;
+    assert_eq!(reply.refusal().1, ErrorCode::HandleNotFinal);
+    chain.wait_for_index(second).await;
+    chain.stop(running).await;
+}
+
+/// A window that fails leaves the final block where the last commit put
+/// it: a final read keeps answering while the loop retries.
+#[tokio::test]
+async fn a_final_read_after_a_failed_window_answers_from_the_last_commit() {
+    const CHAIN_ID: u64 = 43224;
+    let mut chain = Chain::start(CHAIN_ID).await;
+    let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
+    let first = chain.bind("alice", alice).await;
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    let running = chain.run(chain.config(0));
+    chain.wait_for_index(first).await;
+
+    // The head held while bob binds, then the logs of his block name another
+    // fork, so each window through it fails and is read again.
+    chain.relay.pin_latest(Some(chain.head().await));
+    let second = chain.bind("bob", bob).await;
+    chain.relay.fork_logs(Some(second));
+    chain.relay.pin_latest(None);
+    watch.until(|state| state.window_error.is_some()).await;
+
+    let reply = chain.final_read("alice").await;
+    chain.relay.fork_logs(None);
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    assert_eq!(reply.answer().bindings[0].owner, alice);
+    chain.wait_for_index(second).await;
+    chain.stop(running).await;
+}
+
+/// After a restart whose windows keep failing, a chain whose cursor stands
+/// past its final block, on a block the chain still holds, keeps answering
+/// final reads: its index holds every block through the final block.
+#[tokio::test]
+async fn a_restart_whose_windows_fail_answers_final_reads() {
+    let mut chain = Chain::start_on(43226, Node::spawn_with_epoch(43226, EPOCH)).await;
+    chain.index_and_restart().await;
+    let running = chain.run_with_failing_windows().await;
+
+    let reply = chain.final_read("alice").await;
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    assert_eq!(reply.answer().bindings[0].owner, chain.accounts()[0]);
+    chain.stop(running).await;
+}
+
+/// The same restart with the cursor's block replaced while no indexer ran:
+/// the chain stays withheld, since no window has compared the blocks it
+/// holds with the chain's.
+#[tokio::test]
+async fn a_restart_on_a_replaced_cursor_block_withholds_the_chain() {
+    let mut chain = Chain::start_on(43227, Node::spawn_with_epoch(43227, EPOCH)).await;
+    let cursor = chain.index_and_restart().await;
+    let bobs = chain.block_hash(cursor).await;
+    let provider = &chain.node.provider;
+    provider
+        .anvil_rollback(Some(3))
+        .await
+        .expect("the blocks from the cursor's go");
+    provider
+        .anvil_drop_all_transactions()
+        .await
+        .expect("bob's bind goes with them");
+    provider
+        .anvil_mine(Some(3), None)
+        .await
+        .expect("empty blocks in their place");
+    assert_ne!(chain.block_hash(cursor).await, bobs);
+    let running = chain.run_with_failing_windows().await;
+
+    let reply = chain.final_read("alice").await;
+    assert_eq!(reply.refusal().1, ErrorCode::HandleNotFinal);
+    chain.stop(running).await;
+}
+
+/// A session holding a chain's users total, as a fold writing it does until
+/// it commits: the next window that folds a bind waits on it, open.
+struct Hold {
+    tx: sqlx::Transaction<'static, sqlx::Postgres>,
+}
+
+impl Hold {
+    const SESSION: &str = "hold of the chain's users total";
+
+    /// Chain `chain_id`'s users total, held.
+    async fn of_users(chain: &Chain, chain_id: u64) -> Self {
+        let holding = chain.pool.named(Self::SESSION).await;
+        let mut tx = holding.begin().await.expect("a transaction");
+        sqlx::query(include_str!("sql/hold_chain_users.sql"))
+            .bind(chain_id as i64)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("the chain's users total is held");
+        Self { tx }
+    }
+
+    /// Return once the indexer of chain `chain_id` waits on the hold.
+    async fn waited_on(&self, chain: &Chain, chain_id: u64) {
+        chain
+            .pool
+            .waits_on(&Chain::indexer_session(chain_id), Self::SESSION)
+            .await;
+    }
+
+    /// Let the waiting window go on.
+    async fn end(self) {
+        self.tx.rollback().await.expect("the hold ends");
     }
 }
 

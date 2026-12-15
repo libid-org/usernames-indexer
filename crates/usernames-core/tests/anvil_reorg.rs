@@ -977,12 +977,19 @@ async fn an_upgraded_chain_under_count_keeps_its_cursors_hash() {
         .expect("the chain as 002 leaves it");
     let read = reorged.chain.store.state().await.expect("the chain's row");
 
-    let mut following = reorged.chain.follow(&reorged.pool, Finality::Count).await;
+    // The head held one block past the cursor: the target is the cursor, so
+    // the cycle commits the anchor and no window, and records the final
+    // block after it.
+    let relay = Relay::start(reorged.chain.node.rpc()).await;
+    relay.pin_latest(Some(upgraded + 1));
+    let mut following = reorged
+        .chain
+        .follow_over(&reorged.pool, Finality::Count, relay.url())
+        .await;
     let state = following
         .watch
         .until(|state| state.final_block().is_some())
         .await;
-    // The cycle under way ends before the loop does: its anchor is committed.
     following.stop().await;
     let anchored = reorged.chain.store.state().await.expect("the chain's row");
     let kept: Vec<i64> = sqlx::query_scalar(include_str!("sql/kept_block_numbers.sql"))

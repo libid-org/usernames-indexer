@@ -1,7 +1,7 @@
-//! `?view=final` on a handle resolution: a chain answers only when its
-//! newest binding of the node sits at or below its `final_block`; the
-//! default view answers from the newest binding as before. Each binding
-//! names the block that set it.
+//! `?view=final` on a handle resolution: a chain answers only when its index
+//! reached its `final_block` and its newest binding of the node sits at or
+//! below it; the default view answers from the newest binding as before.
+//! Each binding names the block that set it.
 //!
 //! Runs against the Postgres at `DATABASE_URL`, and fails without it.
 //! The suite's chain is its own.
@@ -14,6 +14,7 @@ use usernames_core::{
         ErrorCode,
         HandleResolution,
     },
+    db::reads::Scope,
     events::NamesEvent,
     nodes::KnownPlatform,
 };
@@ -21,6 +22,7 @@ use usernames_fixtures::{
     Events,
     Reads,
     Reply,
+    Sessions,
     Suite,
 };
 
@@ -214,7 +216,14 @@ async fn a_final_view_names_the_chains_it_withheld() {
                 .iter()
                 .map(|binding| (binding.chain_id, binding.owner))
                 .collect();
-            (holders, resolution.withheld)
+            // Other suites' chains share the database, and any of them behind
+            // its final block is withheld too.
+            let ours: Vec<i64> = resolution
+                .withheld
+                .into_iter()
+                .filter(|chain| [CHAIN, OTHER_CHAIN].contains(chain))
+                .collect();
+            (holders, ours)
         }
     };
     assert_eq!(
@@ -232,7 +241,7 @@ async fn a_final_view_names_the_chains_it_withheld() {
 #[tokio::test]
 async fn a_final_view_of_a_handle_never_bound_is_not_bound() {
     let suite = bound().await;
-    suite.writer.set_chain_final(MOVED_AT).await;
+    suite.writer.set_chain_final(BOUND_AT).await;
     let reply = suite
         .pool
         .get_on::<HandleResolution>(CHAIN, "/v1/resolve/handle/x/bob_2?view=final")
@@ -250,5 +259,144 @@ async fn a_view_that_is_neither_latest_nor_final_is_refused() {
         .await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     assert_eq!(reply.binding(), Err(ErrorCode::InvalidArgument));
+    suite.done();
+}
+
+/// Whether the suite's chain is listed as lagging: its index has not reached
+/// its final block.
+trait Lagging {
+    /// Whether a final read names the suite's chain as lagging.
+    async fn lagging(&self) -> bool;
+}
+
+impl Lagging for Suite {
+    async fn lagging(&self) -> bool {
+        let chain = self.store().chain_id();
+        Scope(Some(chain))
+            .lagging()
+            .build_query_scalar::<i64>()
+            .fetch_all(&self.pool)
+            .await
+            .expect("lagging chains")
+            == vec![chain]
+    }
+}
+
+#[tokio::test]
+async fn a_chain_is_final_indexed_once_its_cursor_reaches_its_final_block() {
+    let suite = bound().await;
+    assert!(suite.lagging().await, "no final block");
+    suite.writer.set_chain_final(BOUND_AT + 1).await;
+    assert!(suite.lagging().await, "the cursor below the final block");
+    suite.writer.set_chain_final(BOUND_AT).await;
+    assert!(!suite.lagging().await, "the cursor at the final block");
+    suite.writer.set_chain_final(BOUND_AT - 1).await;
+    assert!(!suite.lagging().await, "the cursor above the final block");
+    suite.done();
+}
+
+/// red-1 goal 89: with the cursor at 1 and the final block at 2, the owner of
+/// block 1 is no final answer, since a bind at block 2 is not indexed yet; and
+/// a lagging chain with no row is named in `withheld` too.
+#[tokio::test]
+async fn a_final_view_withholds_a_chain_whose_index_is_behind_its_final_block() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let other = Suite::open(&OTHER_SUITE, OTHER_CHAIN).await;
+    suite
+        .apply_tx(
+            1,
+            NamesEvent::bind(HOLDER, KnownPlatform::X, "991", "fin_gap", 1_000, true),
+        )
+        .await;
+    other.apply_tx(1, Vec::new()).await;
+    suite.writer.set_chain_final(2).await;
+    other.writer.set_chain_final(2).await;
+
+    let path = "/v1/resolve/handle/x/fin_gap?view=final";
+    let scoped = suite.pool.get_on::<HandleResolution>(CHAIN, path).await;
+    assert_eq!(scoped.binding(), Err(ErrorCode::HandleNotFinal));
+
+    let across = suite.pool.get::<HandleResolution>(path).await;
+    let refusal = across.body.expect_err("no chain answers final");
+    assert_eq!(refusal.error.code, ErrorCode::HandleNotFinal);
+
+    suite.writer.set_chain_final(1).await;
+    let across = suite.pool.get::<HandleResolution>(path).await;
+    let resolution = across.body.expect("the suite's chain answers");
+    assert_eq!(
+        resolution
+            .bindings
+            .iter()
+            .map(|binding| (binding.chain_id, binding.owner))
+            .collect::<Vec<_>>(),
+        vec![(CHAIN, HOLDER)]
+    );
+    assert!(
+        resolution.withheld.contains(&OTHER_CHAIN),
+        "the lagging chain holds no row and is named: {:?}",
+        resolution.withheld
+    );
+    other.done();
+    suite.done();
+}
+
+/// A final read's rows and its withheld chains come from one snapshot: a
+/// fold that moves the cursor past the final block while the rows are read
+/// leaves the chain answered or withheld, never both or neither.
+/// Breaks: read the two concurrently, and the chain is answered and withheld;
+/// read them one after the other on the pool, and the rows read waits in a
+/// transaction of its own, which a fold can commit after.
+#[tokio::test]
+async fn a_final_read_takes_its_rows_and_its_lagging_chains_from_one_snapshot() {
+    const HOLD: &str = "hold of the handles";
+    const READER: &str = "final reader";
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    suite
+        .apply_tx(
+            1,
+            NamesEvent::bind(HOLDER, KnownPlatform::X, "992", "fin_snap", 1_000, true),
+        )
+        .await;
+    suite.writer.set_chain_final(2).await;
+
+    let holding = suite.pool.named(HOLD).await;
+    let mut hold = holding.begin().await.expect("a transaction");
+    sqlx::query(include_str!("sql/hold_handles.sql"))
+        .execute(&mut *hold)
+        .await
+        .expect("the handles held");
+    sqlx::query(include_str!("sql/move_cursor.sql"))
+        .bind(CHAIN)
+        .bind(2_i64)
+        .execute(&mut *hold)
+        .await
+        .expect("the cursor moved");
+    let reader = suite.pool.named(READER).await;
+    let path = "/v1/resolve/handle/x/fin_snap?view=final";
+    let (reply, in_snapshot) =
+        tokio::join!(reader.get_on::<HandleResolution>(CHAIN, path), async {
+            suite.pool.waits_on(READER, HOLD).await;
+            let in_snapshot: bool =
+                sqlx::query_scalar(include_str!("sql/waits_in_a_transaction.sql"))
+                    .bind(READER)
+                    .fetch_one(&suite.pool)
+                    .await
+                    .expect("the reader's session");
+            hold.commit().await.expect("the fold commits");
+            in_snapshot
+        });
+
+    assert!(
+        in_snapshot,
+        "the rows read waits outside the final read's snapshot"
+    );
+
+    match reply.body {
+        Ok(resolution) => assert!(
+            !resolution.withheld.contains(&CHAIN),
+            "answered and withheld: {resolution:?}"
+        ),
+        Err(refusal) => assert_eq!(refusal.error.code, ErrorCode::HandleNotFinal),
+    }
     suite.done();
 }
