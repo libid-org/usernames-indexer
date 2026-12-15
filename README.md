@@ -699,9 +699,9 @@ compose Postgres — set `RPC_URL` and `IDENTITY_REGISTRY_ADDRESS` in
   a release before `names.blocks` leaves it, first keeps the hash of its
   cursor, or of its final block when that is lower, and then indexes the
   blocks above that one again: under a `FINALITY` tag, once per chain, a
-  rollback that replays its journal. On a difference it walks back to the newest
-  kept block the
-  chain still holds and, in one transaction, deletes the journal above it,
+  rollback that replays its journal. On a difference it walks back to the
+  newest kept block the chain still holds and, in one transaction, deletes
+  the journal above it,
   rebuilds every projection and the stats rollups from the journal that
   remains, and withdraws the protocol values until the next read. A reorg
   that also replaced the kept block at or below the final block stops the
