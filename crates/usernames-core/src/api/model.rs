@@ -1166,7 +1166,8 @@ pub struct HandleReferrals {
 /// (`STATS_FEE_RECEIVERS`); a bind may name any receiver, so every other
 /// one is counted under `other`, with its amount, since every fee is paid
 /// in the chain's own coin. The fees collected are those paid to a listed
-/// receiver or to any referral splitter the chain lists, listed or not.
+/// receiver, or to a referral splitter the chain lists at or after its
+/// start, listed or not.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Stats {

@@ -113,6 +113,9 @@ pub enum Measure {
     Links,
     /// Registration fees per receiver, and every receiver's together.
     Fees,
+    /// Registration fees per referral splitter of the chain, paid at or
+    /// after its start.
+    SplitterFees,
     /// Escrow movements of one flow per token, and of every token together.
     Flow(Flow),
     /// Paid referral shares, by where the escrow put them at the bind.
@@ -126,11 +129,12 @@ pub struct UnknownMeasure(String);
 
 impl Measure {
     /// Every measure, so a stored name parses back by the same table.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Users,
         Self::AllChainsUsers,
         Self::Links,
         Self::Fees,
+        Self::SplitterFees,
         Self::Flow(Flow::Deposited),
         Self::Flow(Flow::Forwarded),
         Self::Flow(Flow::Claimed),
@@ -147,6 +151,7 @@ impl Measure {
             Self::AllChainsUsers => "all_chains_users",
             Self::Links => "links",
             Self::Fees => "fees",
+            Self::SplitterFees => "splitter_fees",
             Self::Flow(flow) => flow.as_str(),
             Self::Shared(share) => share.as_str(),
         }
@@ -161,7 +166,7 @@ impl Measure {
             Self::Users | Self::AllChainsUsers | Self::Links | Self::Shared(_) => {
                 KeyRead::Every
             }
-            Self::Fees => KeyRead::Named {
+            Self::Fees | Self::SplitterFees => KeyRead::Named {
                 fixed: &[],
                 listed: &listing.fee_receivers,
             },
@@ -426,10 +431,11 @@ impl FeeReceivers {
         self.listed.contains(receiver)
     }
 
-    /// Whether fees paid to `receiver` are collected: it is listed, or one
-    /// of its chain's referral splitters.
-    pub fn collects(&self, receiver: &ListedAddress) -> bool {
-        self.lists(receiver) || self.splitters.contains(receiver)
+    /// Whether `receiver` is one of its chain's referral splitters that the
+    /// deployment does not list: its fees are collected from its start, by
+    /// its `splitter_fees`.
+    pub fn splits_unlisted(&self, receiver: &ListedAddress) -> bool {
+        !self.lists(receiver) && self.splitters.contains(receiver)
     }
 
     /// Every receiver a read names, each once.

@@ -1269,3 +1269,40 @@ async fn a_day_lists_its_events_page_by_page() {
     suite.store().forget().await;
     suite.done();
 }
+
+/// A fee paid to a referral splitter counts as collected only from the
+/// splitter's start: one paid the block before is no income, one paid at
+/// the start is.
+#[tokio::test]
+async fn a_splitters_fees_are_collected_from_its_start() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    suite.store().forget().await;
+    let start = Splitter {
+        address: SPLITTER,
+        from_block: IN_B,
+    };
+    let writer = suite.store().listing(Splitters::from(start)).await;
+    writer
+        .apply_tx(IN_B - 1, NamesEvent::paid_to(ALICE, "1", "alice", SPLITTER))
+        .await;
+    writer
+        .apply_tx(IN_B, NamesEvent::paid_to(BOB, "2", "bob", SPLITTER))
+        .await;
+
+    let chain = suite.api().stats().await.chain(CHAIN);
+    assert_eq!(
+        chain.total.fee_income.collected,
+        fee_sum(1, FEE),
+        "bob's fee, at the start, alone"
+    );
+    assert_eq!(
+        chain.total.registration_fees.other,
+        Some(OtherFees {
+            count: 2,
+            amount: U512::from(2 * FEE),
+        }),
+        "both fees were paid"
+    );
+    suite.store().forget().await;
+    suite.done();
+}
