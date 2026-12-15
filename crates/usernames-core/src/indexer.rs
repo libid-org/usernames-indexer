@@ -290,7 +290,7 @@ impl Indexer {
         // chain.
         let mut seen: Option<DeepReorg> = None;
         while !cancel.is_cancelled() {
-            let session = Session::open(&self).follow(&cancel);
+            let session = Session::open(&self).follow(&cancel, &mut seen);
             if let Err(e) = session.await {
                 if let Some(WindowError::Superseded(superseded)) = e.downcast_ref() {
                     return Err((*superseded).into());
@@ -392,7 +392,11 @@ impl<'a> Session<'a> {
     }
 
     /// Catch up now and again every poll interval, until cancelled.
-    async fn follow(mut self, cancel: &CancellationToken) -> anyhow::Result<()> {
+    async fn follow(
+        mut self,
+        cancel: &CancellationToken,
+        seen: &mut Option<DeepReorg>,
+    ) -> anyhow::Result<()> {
         let interval = self.indexer.config.poll_interval;
         self.protocol = self
             .indexer
@@ -404,6 +408,9 @@ impl<'a> Session<'a> {
             .protocol();
         loop {
             self.catch_up(cancel).await?;
+            // A poll that agreed with the index: a deep fork found before it
+            // was not found at the next poll.
+            *seen = None;
             if cancel
                 .run_until_cancelled(tokio::time::sleep(interval))
                 .await

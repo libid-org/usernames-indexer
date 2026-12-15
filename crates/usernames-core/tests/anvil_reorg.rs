@@ -77,6 +77,7 @@ const RESTART_CHAIN: u64 = 43188;
 const MISANSWER_CHAIN: u64 = 43189;
 const TWO_FORKS_CHAIN: u64 = 43190;
 const MID_REPLAY_CHAIN: u64 = 43194;
+const AGREED_CHAIN: u64 = 43195;
 
 /// Anvil's `finalized` tag trails its head by 64 blocks, so under it every
 /// block of a short test can still be replaced.
@@ -386,11 +387,15 @@ async fn a_fork_below_the_kept_blocks_stops_the_chain_for_a_replay() {
     assert!(error.contains(&format!("chain {DEEP_CHAIN}")), "{error}");
     assert!(error.contains("needs a replay"), "{error}");
     assert_eq!(state.cursor, Some(indexed as i64));
-    let resolved: HandleResolution = reorged
-        .get("/v1/resolve/handle/x/reorg_deep")
+    // Until the replay catches up, the replaced fork's rows answer stale.
+    let (status, code) = reorged
+        .get::<HandleResolution>("/v1/resolve/handle/x/reorg_deep")
         .await
-        .answer();
-    assert_eq!(resolved.bindings.len(), 1, "{resolved:?}");
+        .refusal();
+    assert_eq!(
+        (status, code),
+        (StatusCode::SERVICE_UNAVAILABLE, ErrorCode::Stale)
+    );
 
     // The next start replays the replacing chain, which holds no bind.
     reorged.index().await;
@@ -431,7 +436,7 @@ async fn one_wrong_hash_of_the_kept_block_neither_clears_nor_stops_the_chain() {
         .await;
     let indexed = reorged.cursor().await;
     let relay = Relay::start(reorged.chain.node.rpc()).await;
-    relay.misanswer(indexed, &[B256::repeat_byte(0xf1)]);
+    relay.misanswer(indexed, &[Some(B256::repeat_byte(0xf1))]);
     let mut following = reorged
         .chain
         .follow_over(&reorged.pool, Finality::Count, relay.url())
@@ -492,6 +497,11 @@ async fn a_bound_handle_reads_stale_while_its_chain_replays() {
         .follow_over(&reorged.pool, REVERSIBLE, relay.url())
         .await;
     relay.holding().await;
+    let state = reorged.chain.store.state().await.expect("the chain's row");
+    let error = state
+        .window_error
+        .expect("the stop shows through the replay");
+    assert!(error.contains("needs a replay"), "{error}");
     let path = "/v1/resolve/handle/x/replay_kept";
     let (status, code) = reorged.get::<HandleResolution>(path).await.refusal();
     assert_eq!(
@@ -527,6 +537,37 @@ async fn a_bound_handle_reads_stale_while_its_chain_replays() {
     assert_eq!(resolved.bindings.len(), 1, "{resolved:?}");
 }
 
+/// Two wrong answers with a poll that agreed between them are not the same
+/// fork found twice: the chain is neither cleared nor stopped.
+#[tokio::test]
+async fn a_poll_that_agrees_between_two_wrong_hashes_keeps_the_chain() {
+    let reorged = Reorged::start(AGREED_CHAIN).await;
+    reorged
+        .chain
+        .index_under(&reorged.pool, Finality::Count)
+        .await;
+    let indexed = reorged.cursor().await;
+    let relay = Relay::start(reorged.chain.node.rpc()).await;
+    let wrong = Some(B256::repeat_byte(0xf1));
+    relay.misanswer(indexed, &[wrong, None, wrong]);
+    let mut following = reorged
+        .chain
+        .follow_over(&reorged.pool, Finality::Count, relay.url())
+        .await;
+
+    relay.misanswered().await;
+    let provider = &reorged.chain.node.provider;
+    provider.anvil_mine(Some(3), None).await.expect("mine");
+    let head = provider.get_block_number().await.expect("head");
+    following.watch.cursor_at(head - 1).await;
+    following.stop().await;
+    let state = reorged.chain.store.state().await.expect("the chain's row");
+    assert_eq!(
+        state.indexer_version.as_deref(),
+        Some(INDEXER_VERSION.as_str())
+    );
+}
+
 /// Two polls that find every kept block replaced but under two different
 /// hashes, as two backends on two forks answer, never clear the chain: the
 /// third reads the right hash and indexing goes on.
@@ -539,7 +580,10 @@ async fn two_wrong_hashes_from_two_forks_neither_clear_nor_stop_the_chain() {
         .await;
     let indexed = reorged.cursor().await;
     let relay = Relay::start(reorged.chain.node.rpc()).await;
-    relay.misanswer(indexed, &[B256::repeat_byte(0xf1), B256::repeat_byte(0xf2)]);
+    relay.misanswer(
+        indexed,
+        &[Some(B256::repeat_byte(0xf1)), Some(B256::repeat_byte(0xf2))],
+    );
     let mut following = reorged
         .chain
         .follow_over(&reorged.pool, Finality::Count, relay.url())

@@ -79,9 +79,10 @@ struct Shared {
     /// The block whose logs carry another fork's hash, as a backend on that
     /// fork answers them.
     forked: watch::Sender<Option<u64>>,
-    /// A block and the wrong hashes its next answers carry, one each, as
-    /// backends of a load-balanced endpoint on other forks answer it.
-    misanswered: watch::Sender<Option<(u64, Vec<B256>)>>,
+    /// A block and how its next answers go, one each: under another fork's
+    /// hash, as a backend of a load-balanced endpoint on that fork answers
+    /// it, or, for `None`, as the chain holds it.
+    misanswered: watch::Sender<Option<(u64, Vec<Option<B256>>)>>,
 }
 
 /// Where a hold the test armed stands: after a window's `eth_getLogs`
@@ -277,9 +278,9 @@ impl Relay {
         self.shared.forked.send_replace(block);
     }
 
-    /// Answer the next requests for `block` with `hashes`, one each, then as
-    /// the chain holds it.
-    pub fn misanswer(&self, block: u64, hashes: &[B256]) {
+    /// Answer the next requests for `block` under `hashes`, one each, `None`
+    /// as the chain holds it, then as the chain holds it.
+    pub fn misanswer(&self, block: u64, hashes: &[Option<B256>]) {
         let mut hashes = hashes.to_vec();
         hashes.reverse();
         self.shared.misanswered.send_replace(Some((block, hashes)));
@@ -426,7 +427,7 @@ impl Shared {
             if requested != Some(*block) {
                 return false;
             }
-            misanswer = hashes.pop();
+            misanswer = hashes.pop().flatten();
             if hashes.is_empty() {
                 *armed = None;
             }

@@ -229,6 +229,14 @@ impl ChainState {
         block(self.final_block)
     }
 
+    /// Why a deep reorg stopped the chain for a replay, while the stop
+    /// stands: a cleared version beside a recorded error.
+    pub fn stopped_for_replay(&self) -> Option<&str> {
+        self.window_error
+            .as_deref()
+            .filter(|_| self.indexer_version.is_none())
+    }
+
     /// The registry's deployment block as stored, while the row is about
     /// `contract`.
     pub fn deploy_block_of(&self, contract: Address) -> Option<i64> {
@@ -705,7 +713,14 @@ impl ChainStore {
                 splitter: contracts.referral_splitter,
             });
         }
-        tracing::warn!(
+        let stopped = known.stopped_for_replay();
+        match stopped {
+            Some(error) => tracing::warn!(
+                chain_id = self.chain_id,
+                error,
+                "a reorg below the final block stopped this chain; clearing it for a full replay"
+            ),
+            None => tracing::warn!(
             chain_id = self.chain_id,
             version_from = known.indexer_version.as_deref().unwrap_or("<none>"),
             version_to = INDEXER_VERSION.as_str(),
@@ -716,7 +731,8 @@ impl ChainStore {
             referral_splitter_from = ?known.referral_splitter,
             referral_splitter_to = ?contracts.referral_splitter,
             "read-model shape or a watched contract changed; clearing this chain for a full replay"
-        );
+            ),
+        }
         sqlx::query(sql::CLEAR_CHAIN)
             .bind(self.chain_id)
             .execute(&mut *tx)
@@ -738,6 +754,16 @@ impl ChainStore {
             .bind(contracts.referral_splitter)
             .fetch_one(&mut *tx)
             .await?;
+        // `/v1/status` names the stop until the replay's first full
+        // catch-up clears it, so a stop that repeats stays visible.
+        if let Some(error) = stopped {
+            sqlx::query(sql::SET_WINDOW_ERROR)
+                .bind(self.chain_id)
+                .bind(writer)
+                .bind(error)
+                .execute(&mut *tx)
+                .await?;
+        }
         tx.commit().await?;
         tracing::info!(
             chain_id = self.chain_id,
