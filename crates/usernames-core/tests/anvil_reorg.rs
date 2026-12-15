@@ -60,6 +60,7 @@ const HIDDEN_CHAIN: u64 = 43184;
 const SHORT_CHAIN: u64 = 43185;
 const GAP_CHAIN: u64 = 43186;
 const RESTART_CHAIN: u64 = 43188;
+const UPGRADED_CHAIN: u64 = 43189;
 
 /// Anvil's `finalized` tag trails its head by 64 blocks, so under it every
 /// block of a short test can still be replaced.
@@ -765,6 +766,74 @@ async fn a_shorter_fork_is_rolled_back() {
     assert_eq!(state.window_error, None);
     let (status, _) = reorged
         .get::<HandleResolution>("/v1/resolve/handle/x/reorg_short")
+        .await
+        .refusal();
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// A chain an earlier release indexed, as migration 002 leaves it with no
+/// kept hash and no final block: the first window after the upgrade keeps
+/// its hash, and a later reorg of every block above that window rolls back
+/// to it, with no replay.
+#[tokio::test]
+async fn an_upgraded_chain_rolls_back_to_its_first_windows_hash() {
+    let mut reorged = Reorged::start(UPGRADED_CHAIN).await;
+    let accounts = reorged.chain.node.accounts();
+    reorged
+        .chain
+        .libid
+        .bind(
+            accounts[1],
+            proof(Handle(KnownPlatform::X, "reorg_kept"), "891"),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    reorged.index().await;
+    sqlx::query(include_str!("sql/as_upgraded.sql"))
+        .bind(reorged.chain.store.chain_id())
+        .execute(&reorged.pool)
+        .await
+        .expect("the chain as 002 leaves it");
+    let provider = &reorged.chain.node.provider;
+    provider.anvil_mine(Some(2), None).await.expect("mine");
+    reorged.index().await;
+    let first = reorged.cursor().await;
+    reorged
+        .chain
+        .libid
+        .bind(
+            accounts[2],
+            proof(Handle(KnownPlatform::X, "reorg_upgraded"), "892"),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    reorged.index().await;
+    let indexed = reorged.cursor().await;
+
+    // Every block after the first window's goes: its hash is the newest
+    // kept one the chain still has.
+    reorged.replace_from(first + 1).await;
+    let mut following = reorged.chain.follow(&reorged.pool, REVERSIBLE).await;
+    let state = following
+        .watch
+        .until(|state| {
+            let position = state.position();
+            state.window_error.is_some()
+                || (position.cursor > Some(indexed) && position.cursor == position.target)
+        })
+        .await;
+    following.stop().await;
+
+    assert_eq!(state.window_error, None);
+    let kept: HandleResolution = reorged
+        .get("/v1/resolve/handle/x/reorg_kept")
+        .await
+        .answer();
+    assert_eq!(kept.bindings.len(), 1, "{kept:?}");
+    let (status, _) = reorged
+        .get::<HandleResolution>("/v1/resolve/handle/x/reorg_upgraded")
         .await
         .refusal();
     assert_eq!(status, StatusCode::NOT_FOUND);
