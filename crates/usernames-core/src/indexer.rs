@@ -168,10 +168,10 @@ impl Indexer {
 
     /// Apply `logs` — every watched log past the cursor through block
     /// `through`, in chain order — and commit them with the cursor, the
-    /// chain's `final_block` and what `protocol` says of the stored protocol
-    /// values. The cursor and the final block move together: a final read
-    /// between two of a poll's writes would see a final block the cursor has
-    /// not reached, and withhold the chain. An error leaves the
+    /// chain's `final_block` capped at `through`, and what `protocol` says of
+    /// the stored protocol values. The final block never passes the cursor
+    /// this way, so a final read never withholds a chain for blocks a window
+    /// has yet to commit, mid-poll or after a failed fetch. An error leaves the
     /// cursor where it was. Returns how many events were NEW — replayed
     /// journal rows are skipped by the window and not counted, so the
     /// caller's log line stays honest.
@@ -225,7 +225,7 @@ impl Indexer {
         }
         // Before the kept hashes are pruned, which keeps the newest at or
         // below it.
-        window.set_final(final_block).await?;
+        window.set_final(final_block.min(through)).await?;
         if let Some(hash) = hash {
             window.record_block(through, hash).await?;
         }

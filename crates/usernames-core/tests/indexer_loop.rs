@@ -270,21 +270,21 @@ impl Chain {
     }
 }
 
-/// A poll records the chain's final block with the window that commits
-/// through it, so a final read while the window is open answers from the
-/// final block and cursor before it: the chain is never named as behind its
-/// final block between a poll's start and its commit (lead-2).
+/// A poll records the chain's final block with each window, capped at the
+/// window's last block, so a final read while a later window is open answers
+/// from the last commit: the chain is never named as behind its final block
+/// between a poll's start and its last commit (lead-2, arch-1).
 #[tokio::test]
 async fn a_final_read_during_a_poll_answers_from_the_last_commit() {
-    const CHAIN_ID: u64 = 43182;
+    const CHAIN_ID: u64 = 43223;
     let mut chain = Chain::start(CHAIN_ID).await;
     let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
     let first = chain.bind("alice", alice).await;
     let running = chain.run(chain.config(0));
     chain.wait_for_index(first).await;
 
-    // The chain's users total is held, so the next window's fold waits on
-    // it with the window open.
+    // The chain's users total is held, so a window that folds a bind waits
+    // on it with the window open.
     const HOLD: &str = "hold of the chain's users total";
     let holding = chain.pool.named(HOLD).await;
     let mut hold = holding.begin().await.expect("a transaction");
@@ -293,7 +293,12 @@ async fn a_final_read_during_a_poll_answers_from_the_last_commit() {
         .fetch_one(&mut *hold)
         .await
         .expect("the chain's users total is held");
+    // Bob binds past a window of empty blocks: the poll's first window
+    // commits, and its second, with bob's bind, waits on the hold.
+    chain.relay.pin_latest(Some(chain.head().await));
+    chain.mine(6).await;
     let second = chain.bind("bob", bob).await;
+    chain.relay.pin_latest(None);
     chain
         .pool
         .waits_on(&Chain::indexer_session(CHAIN_ID), HOLD)
@@ -307,6 +312,40 @@ async fn a_final_read_during_a_poll_answers_from_the_last_commit() {
         )
         .await;
     hold.rollback().await.expect("the hold ends");
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    assert_eq!(reply.answer().bindings[0].owner, alice);
+    chain.wait_for_index(second).await;
+    chain.stop(running).await;
+}
+
+/// A window that fails leaves the final block where the last commit put
+/// it: a final read keeps answering while the loop retries (lead-2).
+#[tokio::test]
+async fn a_final_read_after_a_failed_window_answers_from_the_last_commit() {
+    const CHAIN_ID: u64 = 43224;
+    let mut chain = Chain::start(CHAIN_ID).await;
+    let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
+    let first = chain.bind("alice", alice).await;
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    let running = chain.run(chain.config(0));
+    chain.wait_for_index(first).await;
+
+    // The head held while bob binds, then the logs of his block name another
+    // fork, so each window through it fails and is read again.
+    chain.relay.pin_latest(Some(chain.head().await));
+    let second = chain.bind("bob", bob).await;
+    chain.relay.fork_logs(Some(second));
+    chain.relay.pin_latest(None);
+    watch.until(|state| state.window_error.is_some()).await;
+
+    let reply = chain
+        .pool
+        .get_on::<HandleResolution>(
+            CHAIN_ID as i64,
+            "/v1/resolve/handle/x/alice?view=final",
+        )
+        .await;
+    chain.relay.fork_logs(None);
     assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
     assert_eq!(reply.answer().bindings[0].owner, alice);
     chain.wait_for_index(second).await;
