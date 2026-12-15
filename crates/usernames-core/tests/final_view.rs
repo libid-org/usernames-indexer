@@ -343,6 +343,9 @@ async fn a_final_view_withholds_a_chain_whose_index_is_behind_its_final_block() 
 /// A final read's rows and its withheld chains come from one snapshot: a
 /// fold that moves the cursor past the final block while the rows are read
 /// leaves the chain answered or withheld, never both or neither (aud-1).
+/// Breaks: read the two concurrently, and the chain is answered and withheld;
+/// read them one after the other on the pool, and the rows read waits in a
+/// transaction of its own, which a fold can commit after (rel-1).
 #[tokio::test]
 async fn a_final_read_takes_its_rows_and_its_lagging_chains_from_one_snapshot() {
     const HOLD: &str = "hold of the handles";
@@ -370,11 +373,23 @@ async fn a_final_read_takes_its_rows_and_its_lagging_chains_from_one_snapshot() 
         .expect("the cursor moved");
     let reader = suite.pool.named(READER).await;
     let path = "/v1/resolve/handle/x/fin_snap?view=final";
-    let (reply, ()) =
+    let (reply, in_snapshot) =
         tokio::join!(reader.get_on::<HandleResolution>(CHAIN, path), async {
             suite.pool.waits_on(READER, HOLD).await;
+            let in_snapshot: bool =
+                sqlx::query_scalar(include_str!("sql/waits_in_a_transaction.sql"))
+                    .bind(READER)
+                    .fetch_one(&suite.pool)
+                    .await
+                    .expect("the reader's session");
             hold.commit().await.expect("the fold commits");
+            in_snapshot
         });
+
+    assert!(
+        in_snapshot,
+        "the rows read waits outside the final read's snapshot"
+    );
 
     match reply.body {
         Ok(resolution) => assert!(
