@@ -1908,10 +1908,10 @@ async fn an_earlier_start_for_an_indexed_splitter_replays_the_chain() {
     chains.done();
 }
 
-/// A replay names the splitter listed last before any protocol read, as the
-/// one configured splitter was named.
+/// A replay from a known deployment block names the newest splitter started
+/// by it.
 #[tokio::test]
-async fn a_replay_names_the_newest_listed_splitter() {
+async fn a_replay_names_the_newest_splitter_started_by_the_deployment() {
     let chains = Chains::open(2).await;
     let mut lease = chains.store.acquire_writer().await.expect("lease");
     let old = Splitter::from(Address::repeat_byte(0x5A));
@@ -1919,16 +1919,21 @@ async fn a_replay_names_the_newest_listed_splitter() {
         address: Address::repeat_byte(0x5B),
         from_block: 10,
     };
+    let listing = |splitters: Vec<Splitter>| Contracts {
+        registry: a_contract(),
+        escrow: None,
+        referral_splitters: Splitters::try_from(splitters).expect("a list"),
+    };
+    let writer = chains
+        .store
+        .prepare(&mut lease, &listing(vec![old]))
+        .await
+        .expect("the old splitter");
+    writer.set_deploy_block(20).await.expect("deploy block");
+
     chains
         .store
-        .prepare(
-            &mut lease,
-            &Contracts {
-                registry: a_contract(),
-                escrow: None,
-                referral_splitters: Splitters::try_from(vec![old, new]).expect("a list"),
-            },
-        )
+        .prepare(&mut lease, &listing(vec![old, new]))
         .await
         .expect("both listed");
     assert_eq!(
