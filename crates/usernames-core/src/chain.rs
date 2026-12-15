@@ -197,6 +197,14 @@ impl Contracts {
             .map(|event| event.signature)
     }
 
+    /// Whether a topic from `emitter` that [`Self::decode`] does not read
+    /// and [`Self::unread`] does not name must stop the index: skipping an
+    /// escrow payment logged in a shape this build does not know would
+    /// corrupt the held totals.
+    pub fn reads_every_topic(&self, emitter: Address) -> bool {
+        matches!(self.watched_as(emitter), Some(Watched::Escrow))
+    }
+
     /// Binary search for the block at which the registry was deployed: the
     /// first block where `eth_getCode` returns non-empty bytecode. `Ok(None)`
     /// means the contract has no code at `latest_block` — absence is an

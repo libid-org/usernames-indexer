@@ -26,7 +26,10 @@ use alloy::{
 // `HandleRevealed` is one event every libid contract declares through the
 // same interface; the registry's binding decodes the escrow's logs of it too.
 use libid_contracts::bindings::{
-    escrow::HandleEscrow,
+    escrow::{
+        HandleEscrow,
+        IHandleEscrowLegacyEvents,
+    },
     identity::IdentityRegistry::{
         self,
         HandleRevealed,
@@ -141,6 +144,11 @@ pub enum NamesEvent {
     /// The referral splitter set what a bind through it pays: exactly `fee`,
     /// with a referral or without.
     BindFeeSet { fee: U256 },
+    /// The escrow set what a deposit whose source is on `platform_id` pays
+    /// on top of its amount.
+    SourceFeeSet { platform_id: B256, fee: U256 },
+    /// The escrow set who receives every source fee.
+    SourceFeeRecipientSet { recipient: Address },
 }
 
 /// What became of a referrer's share, as the splitter logs it.
@@ -263,6 +271,25 @@ pub struct ShareMove {
     pub delivery: Delivery,
 }
 
+/// The post a deposit says it pays for, as its sender logged it: the
+/// platform's id and the post's id, unchecked by the escrow. The spec's
+/// per-platform template turns the pair into a link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Source {
+    /// The platform id: the keccak of the platform's key.
+    pub platform_id: B256,
+    /// The post's id: a big-endian integer, or text left-aligned and
+    /// zero-padded, as the platform's template says.
+    pub id: B256,
+}
+
+impl Source {
+    /// The source a `Deposited` or `Forwarded` logs; `(0, 0)` is none.
+    pub fn of(platform_id: B256, id: B256) -> Option<Self> {
+        (!platform_id.is_zero() || !id.is_zero()).then_some(Self { platform_id, id })
+    }
+}
+
 /// One decoded `HandleEscrow` event: what moves the escrow's books.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(missing_docs)]
@@ -270,6 +297,9 @@ pub enum EscrowEvent {
     /// Value escrowed for a handle node nobody holds, booked under `sender`
     /// in `round`, which the node's next `Claimed` closes. The sender's whole
     /// contribution to the slot is refundable from `refundable_at`.
+    /// `source_fee` is the log's `fee`: what the sender paid, in the chain's
+    /// own coin and apart from `amount`, for the deposit's source; 0 without
+    /// one, and in a log from before the fee.
     Deposited {
         handle_node: B256,
         token: Address,
@@ -277,6 +307,8 @@ pub enum EscrowEvent {
         round: U256,
         amount: U256,
         refundable_at: u64,
+        source: Option<Source>,
+        source_fee: U256,
     },
     /// `sender`'s deposit for a held node, paid straight to its holder.
     Forwarded {
@@ -286,6 +318,7 @@ pub enum EscrowEvent {
         holder: Address,
         amount: U256,
         received: U256,
+        source: Option<Source>,
     },
     /// The holder took everything held in one token, closing `round`.
     Claimed {
@@ -414,6 +447,10 @@ pub enum EventKind {
     Referred,
     /// [`NamesEvent::BindFeeSet`].
     BindFeeSet,
+    /// [`NamesEvent::SourceFeeSet`].
+    SourceFeeSet,
+    /// [`NamesEvent::SourceFeeRecipientSet`].
+    SourceFeeRecipientSet,
 }
 
 /// A stored kind this build does not know.
@@ -423,7 +460,7 @@ pub struct UnknownKind(String);
 
 impl EventKind {
     /// Every kind, so a stored name parses back by the same table.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 16] = [
         Self::IdentityBound,
         Self::HandleRevealed,
         Self::HandlePublished,
@@ -438,6 +475,8 @@ impl EventKind {
         Self::Refunded,
         Self::Referred,
         Self::BindFeeSet,
+        Self::SourceFeeSet,
+        Self::SourceFeeRecipientSet,
     ];
 
     /// The name the journal stores.
@@ -457,6 +496,8 @@ impl EventKind {
             Self::Refunded => "refunded",
             Self::Referred => "referred",
             Self::BindFeeSet => "bind_fee_set",
+            Self::SourceFeeSet => "source_fee_set",
+            Self::SourceFeeRecipientSet => "source_fee_recipient_set",
         }
     }
 }
@@ -493,6 +534,8 @@ impl NamesEvent {
             Self::Escrow(event) => event.kind(),
             Self::Referred { .. } => EventKind::Referred,
             Self::BindFeeSet { .. } => EventKind::BindFeeSet,
+            Self::SourceFeeSet { .. } => EventKind::SourceFeeSet,
+            Self::SourceFeeRecipientSet { .. } => EventKind::SourceFeeRecipientSet,
         }
     }
 
@@ -515,7 +558,9 @@ impl NamesEvent {
             | Self::ProofVerifierConfigured { .. }
             | Self::CeremonyBound { .. }
             | Self::BindFeePaid { .. }
-            | Self::BindFeeSet { .. } => None,
+            | Self::BindFeeSet { .. }
+            | Self::SourceFeeSet { .. }
+            | Self::SourceFeeRecipientSet { .. } => None,
         }
     }
 
@@ -534,7 +579,9 @@ impl NamesEvent {
             Self::BindFeePaid { receiver, .. } => vec![(*receiver, Role::FeeReceiver)],
             Self::HandleRevealed { .. }
             | Self::ProofVerifierConfigured { .. }
-            | Self::BindFeeSet { .. } => Vec::new(),
+            | Self::BindFeeSet { .. }
+            | Self::SourceFeeSet { .. }
+            | Self::SourceFeeRecipientSet { .. } => Vec::new(),
             Self::Escrow(event) => event.parties(),
         }
     }
@@ -644,7 +691,7 @@ impl EscrowEvent {
 }
 
 /// Why a log from the watched contract could not be decoded. Distinct from
-/// `decode`'s `Ok(None)` — an unknown topic is legal and survivable, while
+/// `decode`'s `Ok(None)` — an unknown topic is the caller's to judge, while
 /// these are not: a caller must fail the window on them, because skipping a
 /// log the contract really emitted would silently fork the read model from
 /// the chain.
@@ -678,6 +725,19 @@ impl Payload for Log {
         self.log_decode::<E>()
             .map(|decoded| decoded.inner.data)
             .map_err(|source| DecodeError::Payload { event, source })
+    }
+}
+
+/// A log's place, for messages.
+pub(crate) trait LogBlock {
+    /// Its block number, or "(pending)" without one.
+    fn block_label(&self) -> String;
+}
+
+impl LogBlock for Log {
+    fn block_label(&self) -> String {
+        self.block_number
+            .map_or("(pending)".to_owned(), |block| block.to_string())
     }
 }
 
@@ -814,7 +874,10 @@ impl NamesEvent {
     /// [`Self::from_registry`]: an unknown topic is `Ok(None)`, a known one that does
     /// not decode is an error. The proxy's own events — ownership, upgrades,
     /// initialization — are unknown topics here. A `depositToHandle`'s
-    /// `HandleRevealed` decodes as the registry's does.
+    /// `HandleRevealed` decodes as the registry's does. `Deposited` and
+    /// `Forwarded` decode in both shapes, with a source (and a `Deposited`'s
+    /// fee) and as code before it logged them, which has none. The source
+    /// fee settings decode as their own events.
     pub fn from_escrow(log: &Log) -> Result<Option<(Self, LogPosition)>, DecodeError> {
         let position = LogPosition::of(log)?;
         let Some(&topic0) = log.topic0() else {
@@ -822,6 +885,22 @@ impl NamesEvent {
         };
         if topic0 == HandleRevealed::SIGNATURE_HASH {
             return Ok(Some((NamesEvent::from_revealed(log)?, position)));
+        }
+        if topic0 == HandleEscrow::SourceFeeSet::SIGNATURE_HASH {
+            let d: HandleEscrow::SourceFeeSet = log.payload("SourceFeeSet")?;
+            let event = NamesEvent::SourceFeeSet {
+                platform_id: d.platform,
+                fee: d.fee,
+            };
+            return Ok(Some((event, position)));
+        }
+        if topic0 == HandleEscrow::SourceFeeRecipientSet::SIGNATURE_HASH {
+            let d: HandleEscrow::SourceFeeRecipientSet =
+                log.payload("SourceFeeRecipientSet")?;
+            let event = NamesEvent::SourceFeeRecipientSet {
+                recipient: d.recipient,
+            };
+            return Ok(Some((event, position)));
         }
 
         let event = if topic0 == HandleEscrow::Deposited::SIGNATURE_HASH {
@@ -833,6 +912,20 @@ impl NamesEvent {
                 round: d.round,
                 amount: d.amount,
                 refundable_at: d.refundableAt,
+                source: Source::of(d.sourcePlatform, d.sourceId),
+                source_fee: d.fee,
+            }
+        } else if topic0 == IHandleEscrowLegacyEvents::Deposited::SIGNATURE_HASH {
+            let d: IHandleEscrowLegacyEvents::Deposited = log.payload("Deposited")?;
+            EscrowEvent::Deposited {
+                handle_node: d.handleNode,
+                token: d.token,
+                sender: d.sender,
+                round: d.round,
+                amount: d.amount,
+                refundable_at: d.refundableAt,
+                source: None,
+                source_fee: U256::ZERO,
             }
         } else if topic0 == HandleEscrow::Forwarded::SIGNATURE_HASH {
             let d: HandleEscrow::Forwarded = log.payload("Forwarded")?;
@@ -843,6 +936,18 @@ impl NamesEvent {
                 holder: d.holder,
                 amount: d.amount,
                 received: d.received,
+                source: Source::of(d.sourcePlatform, d.sourceId),
+            }
+        } else if topic0 == IHandleEscrowLegacyEvents::Forwarded::SIGNATURE_HASH {
+            let d: IHandleEscrowLegacyEvents::Forwarded = log.payload("Forwarded")?;
+            EscrowEvent::Forwarded {
+                handle_node: d.handleNode,
+                token: d.token,
+                sender: d.sender,
+                holder: d.holder,
+                amount: d.amount,
+                received: d.received,
+                source: None,
             }
         } else if topic0 == HandleEscrow::Claimed::SIGNATURE_HASH {
             let d: HandleEscrow::Claimed = log.payload("Claimed")?;

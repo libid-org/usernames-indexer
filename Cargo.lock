@@ -3449,6 +3449,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "libid-contracts"
+version = "0.25.0"
+dependencies = [
+ "alloy",
+ "include_dir",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tower",
+]
+
+[[package]]
 name = "libid-identity"
 version = "0.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5688,7 +5701,7 @@ dependencies = [
  "hex",
  "http-body-util",
  "humantime",
- "libid-contracts",
+ "libid-contracts 0.25.0",
  "libid-signer",
  "prometheus-client",
  "serde",
@@ -5720,7 +5733,8 @@ dependencies = [
  "hmac 0.12.1",
  "http-body-util",
  "icu_properties",
- "libid-contracts",
+ "libid-contracts 0.23.0",
+ "libid-contracts 0.25.0",
  "libid-identity",
  "libid-profiles",
  "prometheus-client",
@@ -5749,7 +5763,7 @@ dependencies = [
  "alloy",
  "axum",
  "http-body-util",
- "libid-contracts",
+ "libid-contracts 0.25.0",
  "libid-identity",
  "serde",
  "serde_json",
