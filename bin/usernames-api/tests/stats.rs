@@ -55,6 +55,10 @@ use usernames_core::{
         },
         AppState,
     },
+    chain::{
+        Splitter,
+        Splitters,
+    },
     db::{
         ChainStore,
         ListedAddress,
@@ -982,6 +986,48 @@ async fn the_referral_splitter_is_no_user() {
     suite.done();
 }
 
+/// A splitter added to one chain's list is no user on any chain from then
+/// on: every chain's rollups count again, as a fresh fold of their journals
+/// counts them.
+#[tokio::test]
+async fn a_splitter_added_on_one_chain_recounts_every_chain() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let other = ChainStore::new(suite.pool.clone(), OTHER_CHAIN);
+    other.forget().await;
+    other.writer().await;
+    suite
+        .apply(IN_A, NamesEvent::deposited("dave", NATIVE, SAFE, 7))
+        .await;
+    assert_eq!(suite.api().stats().await.chain(CHAIN).total.users, 1);
+
+    let safe = Splitter {
+        address: SAFE,
+        from_block: 1,
+    };
+    let added =
+        Splitters::try_from(vec![Splitter::from(SPLITTER), safe]).expect("two splitters");
+    other.listing(added).await;
+    let api = suite.api();
+    let refolded = api.stats().await.chain(CHAIN);
+    let refolded_days: Vec<DayActivity> = api.days(Some(CHAIN)).await;
+    suite.store().unfold().await;
+    suite.store().writer().await;
+    let api = suite.api();
+    let fresh = api.stats().await.chain(CHAIN);
+    let fresh_days: Vec<DayActivity> = api.days(Some(CHAIN)).await;
+
+    assert_eq!(
+        (refolded.total.users, &refolded.total.escrow.deposits),
+        (0, &vec![flow(NATIVE, 1, 7, 0)].named()),
+        "the deposit counts, its sender is a splitter"
+    );
+    assert_eq!(refolded, fresh);
+    assert_eq!(refolded_days, fresh_days);
+    other.forget().await;
+    suite.store().forget().await;
+    suite.done();
+}
+
 /// The fees collected are those paid to a listed receiver or to the chain's
 /// referral splitter, gross and counted once, whether the splitter is listed
 /// or not; a fee to a receiver nobody listed is not collected. The shares
@@ -1220,6 +1266,43 @@ async fn a_day_lists_its_events_page_by_page() {
     let quiet = history(format!("day={}", DAY_A + 86_400)).await;
     assert_eq!(quiet.positions(), []);
     assert_eq!(quiet.next, None);
+    suite.store().forget().await;
+    suite.done();
+}
+
+/// A fee paid to a referral splitter counts as collected only from the
+/// splitter's start: one paid the block before is no income, one paid at
+/// the start is.
+#[tokio::test]
+async fn a_splitters_fees_are_collected_from_its_start() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    suite.store().forget().await;
+    let start = Splitter {
+        address: SPLITTER,
+        from_block: IN_B,
+    };
+    let writer = suite.store().listing(Splitters::from(start)).await;
+    writer
+        .apply_tx(IN_B - 1, NamesEvent::paid_to(ALICE, "1", "alice", SPLITTER))
+        .await;
+    writer
+        .apply_tx(IN_B, NamesEvent::paid_to(BOB, "2", "bob", SPLITTER))
+        .await;
+
+    let chain = suite.api().stats().await.chain(CHAIN);
+    assert_eq!(
+        chain.total.fee_income.collected,
+        fee_sum(1, FEE),
+        "bob's fee, at the start, alone"
+    );
+    assert_eq!(
+        chain.total.registration_fees.other,
+        Some(OtherFees {
+            count: 2,
+            amount: U512::from(2 * FEE),
+        }),
+        "both fees were paid"
+    );
     suite.store().forget().await;
     suite.done();
 }

@@ -176,7 +176,7 @@ impl Protocol {
         let domain = chain.add(registry, IdentityRegistry::OPERATION_DOMAINCall {});
         let keyed = chain.add(registry, IdentityRegistry::nodeKeyedCall {});
         let verifier = chain.add(registry, IdentityRegistry::proofVerifierCall {});
-        let splitter = contracts.referral_splitter.map(|splitter| {
+        let splitter = contracts.referral_splitters.at(block).map(|splitter| {
             (
                 chain.add(splitter, ReferralSplitter::feeCall {}),
                 chain.add(splitter, ReferralSplitter::shareBpsCall {}),

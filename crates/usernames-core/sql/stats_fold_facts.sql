@@ -11,7 +11,9 @@
 -- deposits and forwards still count. Every movement counts under its token and
 -- under every token together, a count only. Every fee counts under its
 -- receiver and under every receiver together, with its amount: fees are
--- paid in the chain's own coin. A paid referral counts its share, with no
+-- paid in the chain's own coin. A fee to one of the chain's referral
+-- splitters counts again under `splitter_fees`, by the splitter, when its
+-- block is at or after the splitter's start: the fees collected. A paid referral counts its share, with no
 -- key, under where the escrow put it at the bind as its referral row tells:
 -- `shared_forwarded`, or `shared_escrowed` when held, claimed since or not.
 -- The window writes that row before it folds. A claim onboards when the
@@ -19,11 +21,10 @@
 -- the node was bound after that deposit and before the claim: the binds are
 -- tested against the round's first deposit alone, one seek each.
 , splitters AS MATERIALIZED (
-    SELECT referral_splitter AS wallet
-    FROM names.chains
-    WHERE referral_splitter IS NOT NULL
+    SELECT address AS wallet
+    FROM names.splitters
 ), seen AS (
-    SELECT kind, platform_id, receiver, amount,
+    SELECT kind, platform_id, receiver, amount, block_number,
            block_time - block_time % 86400 AS day,
            CASE WHEN kind = 'identity_bound' THEN holder
                 WHEN kind IN ('deposited', 'forwarded')
@@ -85,6 +86,15 @@
         SELECT $1, 'fees', '', day, 1, amount, NULL
         FROM seen
         WHERE kind = 'bind_fee_paid'
+        UNION ALL
+        SELECT $1, 'splitter_fees', receiver, day, 1, amount, NULL
+        FROM seen f
+        WHERE kind = 'bind_fee_paid'
+          AND EXISTS (
+              SELECT 1
+              FROM names.splitters s
+              WHERE s.chain_id = $1 AND s.address = f.receiver
+                AND s.from_block <= f.block_number)
         UNION ALL
         SELECT $1, flow, token, day, 1, amount, wallet
         FROM moves

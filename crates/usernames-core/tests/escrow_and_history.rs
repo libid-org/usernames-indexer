@@ -47,7 +47,11 @@ use usernames_core::{
         TxEscrow,
         Unclaimed,
     },
-    chain::Contracts,
+    chain::{
+        Contracts,
+        Splitter,
+        Splitters,
+    },
     db::{
         ApplyError,
         ChainStore,
@@ -69,6 +73,7 @@ use usernames_fixtures::{
     Suite,
     Writes,
     REPORT_VALID_FOR,
+    SPLITTER,
 };
 
 const CHAIN: i64 = 31401;
@@ -1209,10 +1214,10 @@ async fn the_status_names_the_escrow_the_chain_was_indexed_from() {
         .store()
         .prepare(
             &mut lease,
-            Contracts {
+            &Contracts {
                 registry,
                 escrow: Some(escrow),
-                referral_splitter: None,
+                referral_splitters: Splitters::from(Splitter::from(SPLITTER)),
             },
         )
         .await
@@ -1240,10 +1245,10 @@ async fn another_escrow_replays_the_chain_and_the_same_one_keeps_it() {
         .store()
         .prepare(
             &mut lease,
-            Contracts {
+            &Contracts {
                 registry,
                 escrow: Some(escrow),
-                referral_splitter: None,
+                referral_splitters: Splitters::from(Splitter::from(SPLITTER)),
             },
         )
         .await
@@ -1257,10 +1262,10 @@ async fn another_escrow_replays_the_chain_and_the_same_one_keeps_it() {
         .store()
         .prepare(
             &mut lease,
-            Contracts {
+            &Contracts {
                 registry,
                 escrow: Some(escrow),
-                referral_splitter: None,
+                referral_splitters: Splitters::from(Splitter::from(SPLITTER)),
             },
         )
         .await
@@ -1274,10 +1279,10 @@ async fn another_escrow_replays_the_chain_and_the_same_one_keeps_it() {
         .store()
         .prepare(
             &mut lease,
-            Contracts {
+            &Contracts {
                 registry,
                 escrow: Some(other_escrow),
-                referral_splitter: None,
+                referral_splitters: Splitters::from(Splitter::from(SPLITTER)),
             },
         )
         .await

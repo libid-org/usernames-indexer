@@ -66,7 +66,11 @@ use alloy::{
 };
 use sqlx::PgPool;
 use usernames_core::{
-    chain::Contracts,
+    chain::{
+        Contracts,
+        Splitter,
+        Splitters,
+    },
     db::{
         ChainStore,
         ChainWriter,
@@ -254,6 +258,10 @@ pub trait Seed {
     /// prepared again.
     fn writer(&self) -> impl Future<Output = ChainWriter> + Send;
 
+    /// [`Seed::writer`], with the chain listing `splitters` in place of
+    /// [`SPLITTER`] alone.
+    fn listing(&self, splitters: Splitters) -> impl Future<Output = ChainWriter> + Send;
+
     /// One disclosing X binding: its `IdentityBound`, `HandleRevealed` and
     /// `HandlePublished`, in one transaction, with the chain marked synced.
     fn bind(&self, handle: &str, holder: Address) -> impl Future<Output = ()> + Send;
@@ -277,14 +285,19 @@ pub trait Seed {
 
 impl Seed for ChainStore {
     async fn writer(&self) -> ChainWriter {
+        self.listing(Splitters::from(Splitter::from(SPLITTER)))
+            .await
+    }
+
+    async fn listing(&self, splitters: Splitters) -> ChainWriter {
         let mut lease = self.acquire_writer().await.expect("the writer lease");
         let writer = self
             .prepare(
                 &mut lease,
-                Contracts {
+                &Contracts {
                     registry: REGISTRY,
                     escrow: Some(ESCROW),
-                    referral_splitter: Some(SPLITTER),
+                    referral_splitters: splitters,
                 },
             )
             .await

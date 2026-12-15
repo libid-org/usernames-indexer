@@ -137,8 +137,10 @@ pub struct ChainStatus {
     /// The HandleEscrow the escrow rows were indexed from, when the indexer
     /// watches one.
     pub escrow: Option<Address>,
-    /// The ReferralSplitter the referrals were indexed from, when the
-    /// indexer watches one.
+    /// The ReferralSplitter the bind fee is paid to: the newest started by
+    /// the block the protocol values were read at, or by the replay's first
+    /// block before any read. Absent while those values are withdrawn, and
+    /// when the indexer watches no splitter.
     pub referral_splitter: Option<Address>,
     /// The cursor: the last block whose window committed.
     pub last_indexed_block: Option<u64>,
@@ -169,9 +171,9 @@ pub struct ChainStatus {
     /// The registry's `proofVerifier()` at `protocol_block`: the one
     /// contract that checks every claim on this chain. Absent while unset.
     pub proof_verifier: Option<Address>,
-    /// The splitter's `fee()` at `protocol_block`, in wei as a decimal
-    /// string: what a bind through `referral_splitter` pays, exactly, with
-    /// a referral or without.
+    /// The `fee()` at `protocol_block` of the newest splitter started by
+    /// then, in wei as a decimal string: what a bind through it pays,
+    /// exactly, with a referral or without.
     #[serde_as(as = "Option<DisplayFromStr>")]
     pub bind_fee: Option<U256>,
     /// The block every protocol value here was read at: the indexer reads
@@ -748,7 +750,7 @@ pub struct HistoryEntry {
     /// The handle the event concerns, when it concerns one.
     pub handle: Option<HandleRef>,
     /// The referral the event belongs to: on a `referred` entry, and on a
-    /// deposit or forward the chain's referral splitter sent.
+    /// deposit or forward one of the chain's referral splitters sent.
     pub referral: Option<ReferralLink>,
     /// The event itself.
     pub event: HistoryEvent,
@@ -1166,7 +1168,8 @@ pub struct HandleReferrals {
 /// (`STATS_FEE_RECEIVERS`); a bind may name any receiver, so every other
 /// one is counted under `other`, with its amount, since every fee is paid
 /// in the chain's own coin. The fees collected are those paid to a listed
-/// receiver or to the chain's referral splitter, listed or not.
+/// receiver, or to a referral splitter the chain lists at or after its
+/// start, listed or not.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Stats {
@@ -1371,7 +1374,7 @@ pub struct Activity {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FeeIncome {
-    /// Fees paid to a listed receiver or to the chain's referral splitter,
+    /// Fees paid to a listed receiver or to a referral splitter the chain lists,
     /// gross: the referrer's share included.
     pub collected: FeeSum,
     /// Paid shares the escrow forwarded to the referrer's holder at the

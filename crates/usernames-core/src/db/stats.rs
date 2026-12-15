@@ -113,6 +113,9 @@ pub enum Measure {
     Links,
     /// Registration fees per receiver, and every receiver's together.
     Fees,
+    /// Registration fees per referral splitter of the chain, paid at or
+    /// after its start.
+    SplitterFees,
     /// Escrow movements of one flow per token, and of every token together.
     Flow(Flow),
     /// Paid referral shares, by where the escrow put them at the bind.
@@ -126,11 +129,12 @@ pub struct UnknownMeasure(String);
 
 impl Measure {
     /// Every measure, so a stored name parses back by the same table.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Users,
         Self::AllChainsUsers,
         Self::Links,
         Self::Fees,
+        Self::SplitterFees,
         Self::Flow(Flow::Deposited),
         Self::Flow(Flow::Forwarded),
         Self::Flow(Flow::Claimed),
@@ -147,6 +151,7 @@ impl Measure {
             Self::AllChainsUsers => "all_chains_users",
             Self::Links => "links",
             Self::Fees => "fees",
+            Self::SplitterFees => "splitter_fees",
             Self::Flow(flow) => flow.as_str(),
             Self::Shared(share) => share.as_str(),
         }
@@ -161,7 +166,7 @@ impl Measure {
             Self::Users | Self::AllChainsUsers | Self::Links | Self::Shared(_) => {
                 KeyRead::Every
             }
-            Self::Fees => KeyRead::Named {
+            Self::Fees | Self::SplitterFees => KeyRead::Named {
                 fixed: &[],
                 listed: &listing.fee_receivers,
             },
@@ -410,13 +415,13 @@ impl Share {
 }
 
 /// The fee receivers a read of the fees names on each chain: the listed
-/// ones, which `registrationFees` names, and each chain's referral
-/// splitter, whose fees are collected whether listed or not.
+/// ones, which `registrationFees` names, and every referral splitter each
+/// chain lists, whose fees are collected whether listed or not.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FeeReceivers {
     /// The receivers the deployment lists.
     pub listed: Vec<ListedAddress>,
-    /// Each chain's referral splitter, on the chains that watch one.
+    /// Every referral splitter each chain lists.
     pub splitters: Vec<ListedAddress>,
 }
 
@@ -426,10 +431,11 @@ impl FeeReceivers {
         self.listed.contains(receiver)
     }
 
-    /// Whether fees paid to `receiver` are collected: it is listed, or its
-    /// chain's referral splitter.
-    pub fn collects(&self, receiver: &ListedAddress) -> bool {
-        self.lists(receiver) || self.splitters.contains(receiver)
+    /// Whether `receiver` is one of its chain's referral splitters that the
+    /// deployment does not list: its fees are collected from its start, by
+    /// its `splitter_fees`.
+    pub fn splits_unlisted(&self, receiver: &ListedAddress) -> bool {
+        !self.lists(receiver) && self.splitters.contains(receiver)
     }
 
     /// Every receiver a read names, each once.
@@ -542,7 +548,7 @@ impl Store {
     /// A page of days, newest first: on one chain with everything the chain
     /// recorded on them, or across every chain with their users. Token
     /// flows name the chain's coin and its listed tokens, fees its listed
-    /// receivers and its referral splitter. A page reads its days and then
+    /// receivers and each of its referral splitters from its start. A page reads its days and then
     /// each day's rows by key: never the journal, and never a token or
     /// receiver nobody named.
     pub async fn stats_days(
