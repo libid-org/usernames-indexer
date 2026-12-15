@@ -25,8 +25,9 @@ CREATE TABLE names.blocks (
 -- same holder included, so a final read serves no owner a reorg can still
 -- move. Filled from the journal, as upsert_handle.sql and retire_handle.sql
 -- write it. NULL on a row a 0.17 writer, which knows no block, added after
--- this migration, and never final; the indexer fills its own chain's at start
--- (fill_null_handle_blocks.sql).
+-- this migration, and never final; an earlier block on one it rebound or
+-- retired. The indexer fills its own chain's at start
+-- (fill_null_handle_blocks.sql, fill_handle_blocks.sql).
 ALTER TABLE names.handles
     ADD COLUMN block BIGINT CHECK (block >= 0);
 

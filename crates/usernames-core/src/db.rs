@@ -383,9 +383,9 @@ pub enum ConnectError {
     /// The database refused the connection.
     #[error("connecting to the database")]
     Connect(#[from] sqlx::Error),
-    /// A migration failed, or the database applied one this build lacks or
-    /// holds with other bytes: deploy a release that carries every applied
-    /// migration, or one that fixes forward.
+    /// A migration failed, or the database holds one this build carries with
+    /// other bytes: deploy a release that fixes forward. One the database
+    /// applied that this build lacks is no refusal.
     #[error("migrating the schema")]
     Migrate(#[from] MigrateError),
 }
@@ -406,7 +406,7 @@ pub const DEFAULT_API_CONNECTIONS: u32 = 10;
 pub const DEFAULT_API_STATEMENT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Connect and apply the migrations the database lacks, or refuse one that
-/// applied migrations this build does not carry.
+/// holds a migration of this build with other bytes, or a failed one.
 pub async fn connect_and_migrate(database_url: &str) -> Result<PgPool, ConnectError> {
     let pool = PgPoolOptions::new()
         .max_connections(INDEXER_CONNECTIONS)

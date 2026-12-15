@@ -268,7 +268,8 @@ pub struct HandleBinding {
     /// The block of the last bind at this node, a re-proof by the same holder
     /// included; under `?view=final`, at or below the chain's `finalBlock`.
     /// `null` on a binding an older indexer wrote that its chain's indexer has
-    /// not filled yet, which `?view=final` withholds.
+    /// not filled yet, which `?view=final` withholds; a binding an older
+    /// indexer rebound or retired keeps its earlier block until then.
     pub block: Option<i64>,
 }
 
