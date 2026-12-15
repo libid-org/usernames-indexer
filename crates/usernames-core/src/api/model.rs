@@ -137,8 +137,10 @@ pub struct ChainStatus {
     /// The HandleEscrow the escrow rows were indexed from, when the indexer
     /// watches one.
     pub escrow: Option<Address>,
-    /// The newest ReferralSplitter the referrals were indexed from, when the
-    /// indexer watches one.
+    /// The ReferralSplitter the bind fee is paid to: the newest started by
+    /// the block the protocol values were read at, or by the replay's first
+    /// block before any read. Absent while those values are withdrawn, and
+    /// when the indexer watches no splitter.
     pub referral_splitter: Option<Address>,
     /// The cursor: the last block whose window committed.
     pub last_indexed_block: Option<u64>,

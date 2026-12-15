@@ -1874,6 +1874,31 @@ async fn a_replay_names_only_a_splitter_already_started() {
     chains.done();
 }
 
+/// Withdrawn protocol values take the splitter with them: a window that
+/// crossed a new splitter's start no longer says which one the fee is paid to.
+#[tokio::test]
+async fn withdrawn_protocol_values_name_no_splitter() {
+    let chains = Chains::open(2).await;
+    let mut lease = chains.store.acquire_writer().await.expect("lease");
+    let contracts = Contracts {
+        registry: a_contract(),
+        escrow: None,
+        referral_splitters: Splitters::from(Splitter::from(Address::repeat_byte(0x5A))),
+    };
+    let writer = chains
+        .store
+        .prepare(&mut lease, &contracts)
+        .await
+        .expect("listed");
+    let mut window = writer.begin_window().await.expect("a window");
+    window.clear_protocol().await.expect("withdrawn");
+    window.commit(1).await.expect("committed");
+
+    assert_eq!(chains.store.state().await.unwrap().referral_splitter, None);
+    lease.release().await.expect("the lease releases");
+    chains.done();
+}
+
 /// An earlier start for an indexed splitter reads more of its logs and drops
 /// none, so it replays the chain.
 #[tokio::test]
