@@ -435,7 +435,7 @@ impl Balances {
         let charged = match (&self.alchemy, ask.covered.is_empty()) {
             (_, true) => Err(BalanceStatus::NotCovered),
             (None, false) => Err(BalanceStatus::Unavailable),
-            (Some(alchemy), false) => match self.budget().answer(client, now) {
+            (Some(alchemy), false) => match self.budget().charge(client, now) {
                 Ok(()) => Ok(alchemy.clone()),
                 Err(spent) => {
                     self.metrics.refused(spent);
@@ -453,7 +453,7 @@ impl Balances {
         let failed = unread(BalanceStatus::Failed);
         let reader = Arc::clone(self);
         let task = tokio::spawn(async move {
-            let answer = reader.fetch(&alchemy, &ask).await;
+            let answer = reader.fetch(&alchemy, &ask, client).await;
             reader.settle(address, &answer);
             answer
         });
@@ -476,9 +476,9 @@ impl Balances {
         Err(reading)
     }
 
-    /// Reads `ask` on its covered networks, page by page while the budget
-    /// and the time allow.
-    async fn fetch(&self, alchemy: &Alchemy, ask: &Ask) -> Answered {
+    /// Reads `ask` on its covered networks, page by page while `client`'s
+    /// share, the shared budget and the time allow.
+    async fn fetch(&self, alchemy: &Alchemy, ask: &Ask, client: Client) -> Answered {
         let deadline = Instant::now() + self.limits.timeout;
         let mut read = Read::default();
         let mut page_key: Option<String> = None;
@@ -488,7 +488,7 @@ impl Balances {
                 break;
             }
             if page > 0 {
-                if let Err(spent) = self.budget().page(Instant::now()) {
+                if let Err(spent) = self.budget().charge(client, Instant::now()) {
                     self.metrics.refused(spent);
                     break;
                 }
@@ -499,7 +499,7 @@ impl Balances {
                 .await
             {
                 Ok(answered) => {
-                    match read.add(answered, &self.networks, &ask.kept, &self.metrics) {
+                    match read.add(answered, &self.networks, ask, &self.metrics) {
                         Some(next) => {
                             read.capped = page + 1 == self.limits.max_pages;
                             page_key = Some(next);
@@ -591,22 +591,31 @@ impl Read {
         }
     }
 
-    /// Adds `page`'s coins and `kept` tokens with a balance, and the
+    /// Adds `page`'s coins and `ask`'s kept tokens with a balance, and the
     /// networks it failed, each kind of failure counted once per read; the
-    /// key to the next page, when there is one.
+    /// key to the next page, when there is one. A page error naming no
+    /// network `ask` covers fails every covered network.
     fn add(
         &mut self,
         page: Page,
         networks: &Networks,
-        kept: &HashSet<ListedAddress>,
+        ask: &Ask,
         metrics: &Metrics,
     ) -> Option<String> {
-        let failures = page.error.map(|error| error.partial_errors);
-        for failure in failures.unwrap_or_default() {
-            if let Some(chain_id) = networks.chain(&failure.network) {
-                self.failed.insert(chain_id);
-                self.meet(Failure::Partial, metrics);
+        if let Some(error) = page.error {
+            let named: BTreeSet<i64> = error
+                .partial_errors
+                .iter()
+                .filter(|failure| ask.covered.contains(&failure.network))
+                .filter_map(|failure| networks.chain(&failure.network))
+                .collect();
+            match named.is_empty() {
+                true => self
+                    .failed
+                    .extend(ask.covered.iter().filter_map(|slug| networks.chain(slug))),
+                false => self.failed.extend(named),
             }
+            self.meet(Failure::Partial, metrics);
         }
         for holding in page.data.tokens {
             let (Some(chain_id), Some(token)) =
@@ -618,7 +627,7 @@ impl Read {
                 chain_id,
                 address: token,
             };
-            if token != NATIVE_COIN && !kept.contains(&listed) {
+            if token != NATIVE_COIN && !ask.kept.contains(&listed) {
                 continue;
             }
             match holding.balance() {

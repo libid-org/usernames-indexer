@@ -1,6 +1,7 @@
 //! The paid calls one API process may make: a shared bucket whose refill is
 //! the month's cap, and before it a small share per client, so one caller
-//! cannot spend the bucket for every visitor.
+//! cannot spend the bucket for every visitor. Every paid call, each page of
+//! an answer included, is charged to both.
 //!
 //! Each bucket is held as the moment it is next full (the generic cell rate
 //! algorithm): `burst` calls back to back, then one each `interval`.
@@ -145,9 +146,9 @@ impl Budget {
         }
     }
 
-    /// An answer's first call at `now`, charged to `client`'s share and the
-    /// shared bucket; neither is charged when either is empty.
-    pub fn answer(&mut self, client: Client, now: Instant) -> Result<(), Spent> {
+    /// One paid call at `now`, charged to `client`'s share and the shared
+    /// bucket; neither is charged when either is empty.
+    pub fn charge(&mut self, client: Client, now: Instant) -> Result<(), Spent> {
         let share =
             self.clients.get(&client).copied().unwrap_or_else(|| {
                 Bucket::new(self.share_interval, self.share_burst, now)
@@ -157,12 +158,6 @@ impl Budget {
         self.clients.retain(|_, bucket| !bucket.full(now));
         self.clients.insert(client, share);
         self.shared = shared;
-        Ok(())
-    }
-
-    /// A later page's call at `now`, charged to the shared bucket alone.
-    pub fn page(&mut self, now: Instant) -> Result<(), Spent> {
-        self.shared = self.shared.take(now).ok_or(Spent::Shared)?;
         Ok(())
     }
 
