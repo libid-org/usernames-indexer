@@ -11,7 +11,10 @@ use std::{
     str::FromStr,
 };
 
-use alloy::primitives::Address;
+use alloy::{
+    hex,
+    primitives::Address,
+};
 use sqlx::{
     migrate::{
         MigrateError,
@@ -42,6 +45,9 @@ use usernames_fixtures::{
 const V0_17_1_INDEX: &str = include_str!("fixtures/v0_17_1_index.sql");
 /// The fixture's chain.
 const UPGRADED_CHAIN: i64 = 31390;
+/// sqlx's checksum (SHA-384) of the migration 001 every release from v0.17.1
+/// to v0.18.1 applied: a database any of them built refuses another.
+const RELEASED_001_CHECKSUM: &str = "dde811d1b7e2bfcb38f06e655c8afdee9605b7bff43da36b0ab68ce8933d23f683af969ba2e7e17fbe88ddd1b2c7098c";
 
 /// A database of one test's own, created empty.
 struct Empty {
@@ -294,4 +300,14 @@ async fn a_database_v0_17_1_indexed_upgrades_to_a_fresh_index() {
     fresh_pool.close().await;
     upgraded.close().await;
     fresh.close().await;
+}
+
+#[test]
+fn migration_001_is_the_one_released_databases_applied() {
+    let first = MIGRATOR
+        .migrations
+        .iter()
+        .find(|migration| migration.version == 1)
+        .expect("migration 001");
+    assert_eq!(hex::encode(&first.checksum), RELEASED_001_CHECKSUM);
 }
