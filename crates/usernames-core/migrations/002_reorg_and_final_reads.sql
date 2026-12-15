@@ -12,7 +12,8 @@ ALTER TABLE names.chains
 -- The hash of the last block of each committed window, down to the newest at
 -- or below the chain's final block: what a cycle compares with the chain to
 -- see a reorg, and walks back to find where it forked. Empty after this
--- migration: the first window after it keeps its hash.
+-- migration: the indexer's first cycle keeps the hash of the cursor block,
+-- or of the final block when that is lower, before any window.
 CREATE TABLE names.blocks (
     chain_id     BIGINT NOT NULL,
     block_number BIGINT NOT NULL CHECK (block_number >= 0),
