@@ -1840,6 +1840,104 @@ async fn a_list_dropping_or_moving_an_indexed_splitter_refuses_the_start() {
     chains.done();
 }
 
+/// A replay names the splitter listed last before any protocol read, as the
+/// one configured splitter was named.
+#[tokio::test]
+async fn a_replay_names_the_newest_listed_splitter() {
+    let chains = Chains::open(2).await;
+    let mut lease = chains.store.acquire_writer().await.expect("lease");
+    let old = Splitter::from(Address::repeat_byte(0x5A));
+    let new = Splitter {
+        address: Address::repeat_byte(0x5B),
+        from_block: 10,
+    };
+    chains
+        .store
+        .prepare(
+            &mut lease,
+            &Contracts {
+                registry: a_contract(),
+                escrow: None,
+                referral_splitters: Splitters::try_from(vec![old, new]).expect("a list"),
+            },
+        )
+        .await
+        .expect("both listed");
+    assert_eq!(
+        chains.store.state().await.unwrap().referral_splitter,
+        Some(new.address)
+    );
+    lease.release().await.expect("the lease releases");
+    chains.done();
+}
+
+/// New contracts replay the chain from scratch, so their list may leave out
+/// the splitters of the contracts before them.
+#[tokio::test]
+async fn new_contracts_take_a_list_without_the_old_contracts_splitters() {
+    let chains = Chains::open(2).await;
+    let mut lease = chains.store.acquire_writer().await.expect("lease");
+    let old = Splitter::from(Address::repeat_byte(0x5A));
+    let new = Splitter::from(Address::repeat_byte(0x5B));
+    let listing = |registry: Address, splitter: Splitter| Contracts {
+        registry,
+        escrow: None,
+        referral_splitters: Splitters::from(splitter),
+    };
+    let writer = chains
+        .store
+        .prepare(&mut lease, &listing(a_contract(), old))
+        .await
+        .expect("the old contracts");
+    writer.seed().await;
+
+    chains
+        .store
+        .prepare(&mut lease, &listing(OTHER_CONTRACT, new))
+        .await
+        .expect("new contracts with their own splitter");
+    assert!(
+        chains.store.cursor().await.unwrap().is_none(),
+        "new contracts replay the chain"
+    );
+    lease.release().await.expect("the lease releases");
+    chains.done();
+}
+
+/// A start past the largest block the store holds is stored as that block,
+/// and the same list starts again without a refusal or a replay.
+#[tokio::test]
+async fn a_splitter_listed_past_the_stores_largest_block_starts_again() {
+    let chains = Chains::open(2).await;
+    let mut lease = chains.store.acquire_writer().await.expect("lease");
+    let contracts = Contracts {
+        registry: a_contract(),
+        escrow: None,
+        referral_splitters: Splitters::from(Splitter {
+            address: Address::repeat_byte(0x5A),
+            from_block: u64::MAX,
+        }),
+    };
+    let writer = chains
+        .store
+        .prepare(&mut lease, &contracts)
+        .await
+        .expect("listed");
+    writer.seed().await;
+
+    chains
+        .store
+        .prepare(&mut lease, &contracts)
+        .await
+        .expect("the same list starts again");
+    assert!(
+        chains.store.cursor().await.unwrap().is_some(),
+        "the same list keeps the chain's rows"
+    );
+    lease.release().await.expect("the lease releases");
+    chains.done();
+}
+
 /// A lease whose session ends — a database restart, a failover, an idle
 /// timeout — has lost its lock, and says so within an interval; while the
 /// session lives, it is not lost.

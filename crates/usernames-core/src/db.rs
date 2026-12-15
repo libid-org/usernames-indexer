@@ -388,7 +388,7 @@ pub enum PrepareError {
     /// The configured splitters leave out one the store already indexed. A
     /// replay without it would drop its referrals while its logs stay on
     /// chain: list it again, with the block it was read from.
-    #[error("REFERRAL_SPLITTERS drops {address}, which this chain indexed from block {from_block}")]
+    #[error("the referral splitters drop {address}, which this chain indexed from block {from_block}")]
     DroppedSplitter {
         /// The splitter the store holds and the list leaves out.
         address: Address,
@@ -397,14 +397,14 @@ pub enum PrepareError {
     },
     /// The configured splitters move the start of one the store already
     /// indexed: a later start hides its earlier logs, as a drop does.
-    #[error("REFERRAL_SPLITTERS moves {address} to block {to}; this chain indexed it from block {from_block}")]
+    #[error("the referral splitters move {address} to block {to}; this chain indexed it from block {from_block}")]
     MovedSplitter {
         /// The splitter the store holds.
         address: Address,
         /// The block it was read from.
         from_block: i64,
         /// The block the list names now.
-        to: u64,
+        to: i64,
     },
 }
 
@@ -713,15 +713,19 @@ impl ChainStore {
             .iter()
             .map(|s| (s.address, i64::try_from(s.from_block).unwrap_or(i64::MAX)))
             .collect();
-        for &(address, from_block) in &known_splitters {
-            match contracts.referral_splitters.start_of(address) {
+        // New contracts replay the chain without the old ones' referrals, so
+        // only a list for the same contracts must keep every indexed entry.
+        let same_contracts = known.contract == Some(contracts.registry)
+            && known.escrow == contracts.escrow;
+        for &(address, from_block) in known_splitters.iter().filter(|_| same_contracts) {
+            match splitters.iter().find(|(listed, _)| *listed == address) {
                 None => {
                     return Err(PrepareError::DroppedSplitter {
                         address,
                         from_block,
                     })
                 }
-                Some(to) if i64::try_from(to) != Ok(from_block) => {
+                Some(&(_, to)) if to != from_block => {
                     return Err(PrepareError::MovedSplitter {
                         address,
                         from_block,
@@ -732,8 +736,7 @@ impl ChainStore {
             }
         }
         if known.indexer_version.as_deref() == Some(INDEXER_VERSION.as_str())
-            && known.contract == Some(contracts.registry)
-            && known.escrow == contracts.escrow
+            && same_contracts
             && known_splitters == splitters
         {
             let writer = sqlx::query_scalar(sql::CLAIM_CHAIN)
@@ -787,7 +790,7 @@ impl ChainStore {
             .bind(contracts.registry)
             .bind(contracts.escrow)
             .bind(deploy_block)
-            .bind(contracts.referral_splitters.at(0))
+            .bind(contracts.referral_splitters.newest())
             .fetch_one(&mut *tx)
             .await?;
         let (addresses, starts): (Vec<Vec<u8>>, Vec<i64>) = splitters
@@ -800,13 +803,10 @@ impl ChainStore {
             .bind(starts)
             .execute(&mut *tx)
             .await?;
-        // A splitter new to this chain stops counting as a user on every
-        // chain (stats_fold_facts.sql's `splitters`), so every chain's
-        // rollups count again, read with the list just stored.
-        let cleared = match splitters
-            .iter()
-            .all(|entry| known_splitters.contains(entry))
-        {
+        // Every chain's user counts leave out every chain's splitters
+        // (stats_fold_facts.sql's `splitters`), so a changed list counts every
+        // chain's rollups again, read with the list just stored.
+        let cleared = match known_splitters == splitters {
             true => Cleared::Chain,
             false => Cleared::Every,
         };

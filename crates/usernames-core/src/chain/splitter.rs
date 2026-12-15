@@ -126,12 +126,10 @@ impl Splitters {
         self.0.is_empty()
     }
 
-    /// The block `address` is read from, when it is listed.
-    pub fn start_of(&self, address: Address) -> Option<u64> {
-        self.0
-            .iter()
-            .find(|splitter| splitter.address == address)
-            .map(|splitter| splitter.from_block)
+    /// The splitter listed last: the one that names the bind fee once its
+    /// start is behind.
+    pub fn newest(&self) -> Option<Address> {
+        self.0.last().map(|splitter| splitter.address)
     }
 
     /// Whether `address` is a listed splitter, at any block.
