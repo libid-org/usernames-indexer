@@ -175,7 +175,6 @@ type Reading = Shared<BoxFuture<'static, Answered>>;
 struct Answered {
     balances: Arc<AddressBalances>,
     settled: bool,
-    cut: Option<Client>,
 }
 
 impl Answered {
@@ -185,7 +184,6 @@ impl Answered {
         Self {
             balances: Arc::new(balances),
             settled,
-            cut: None,
         }
     }
 }
@@ -193,7 +191,6 @@ impl Answered {
 /// One answer to read: the address, the chains the store holds, the
 /// networks covering them, the tokens it keeps and the quotes that value
 /// them.
-#[derive(Clone)]
 struct Ask {
     address: Address,
     chains: Vec<i64>,
@@ -408,26 +405,18 @@ impl Balances {
     }
 
     /// The answer `ask` wants: the one held or being read, or a new read
-    /// charged to `client`. A read joined from another client whose share
-    /// ran out before its last page is read once more, charged to `client`.
+    /// charged to `client`.
     async fn read(self: Arc<Self>, ask: Ask, client: Client) -> Served {
-        let answer = match self.begin(&ask, client) {
-            Ok(served) => return served,
-            Err(reading) => reading.await,
-        };
-        match answer.cut {
-            Some(cut) if cut != client => match self.begin(&ask, client) {
-                Ok(served) => served,
-                Err(reading) => self.served(reading.await),
-            },
-            _ => self.served(answer),
+        match self.begin(ask, client) {
+            Ok(served) => served,
+            Err(reading) => self.served(reading.await),
         }
     }
 
     /// The answer `read` serves at once, or the read to await: the one
     /// running for `address`, or one started now. Every lock is taken and
     /// released here, so none is held across an await.
-    fn begin(self: &Arc<Self>, ask: &Ask, client: Client) -> Result<Served, Reading> {
+    fn begin(self: &Arc<Self>, ask: Ask, client: Client) -> Result<Served, Reading> {
         let address = ask.address;
         let now = Instant::now();
         let mut held = self.held_answers();
@@ -448,7 +437,7 @@ impl Balances {
             _ => {}
         }
         let unread = |status| {
-            Answered::of(AddressBalances::unread(ask, &self.networks, status), true)
+            Answered::of(AddressBalances::unread(&ask, &self.networks, status), true)
         };
         let charged = match (&self.alchemy, ask.covered.is_empty()) {
             (_, true) => Err(BalanceStatus::NotCovered),
@@ -470,7 +459,6 @@ impl Balances {
         };
         let failed = unread(BalanceStatus::Failed);
         let reader = Arc::clone(self);
-        let ask = ask.clone();
         let task = tokio::spawn(async move {
             let answer = reader.fetch(&alchemy, &ask, client).await;
             reader.settle(address, &answer);
@@ -500,7 +488,6 @@ impl Balances {
     async fn fetch(&self, alchemy: &Alchemy, ask: &Ask, client: Client) -> Answered {
         let deadline = Instant::now() + self.limits.timeout;
         let mut read = Read::default();
-        let mut cut = None;
         let mut page_key: Option<String> = None;
         for page in 0..self.limits.max_pages {
             let within = deadline.saturating_duration_since(Instant::now());
@@ -510,7 +497,6 @@ impl Balances {
             if page > 0 {
                 if let Err(spent) = self.budget().charge(client, Instant::now()) {
                     self.metrics.refused(spent);
-                    cut = (spent == Spent::Client).then_some(client);
                     break;
                 }
             }
@@ -549,10 +535,7 @@ impl Balances {
         }
         read.unlabelled(&self.networks, ask);
         let whole = read.complete || read.capped;
-        Answered {
-            cut,
-            ..Answered::of(AddressBalances::of(ask, &self.networks, read), whole)
-        }
+        Answered::of(AddressBalances::of(ask, &self.networks, read), whole)
     }
 
     /// Holds `answer` for `address` when settled, and forgets it otherwise;
@@ -630,8 +613,9 @@ impl Read {
             .all(|chain_id| self.failed.contains(&chain_id))
     }
 
-    /// After a row labelled with no configured network, fails each covered
-    /// network no row named: its rows may be the ones under that label.
+    /// After a row or a page error labelled with no configured network, fails
+    /// each covered network no row named: its rows may be the ones under that
+    /// label.
     fn unlabelled(&mut self, networks: &Networks, ask: &Ask) {
         if !self.met.contains(&Failure::Label) {
             return;
@@ -644,10 +628,11 @@ impl Read {
         self.failed.extend(unrowed);
     }
 
-    /// Adds `page`'s coins and `ask`'s kept tokens with a balance, and the
-    /// networks it failed, each kind of failure counted once per read; the
-    /// key to the next page, when there is one. A page error naming no
-    /// network `ask` covers fails every covered network.
+    /// Adds `page`'s coins and `ask`'s kept tokens, and the networks it
+    /// failed, each kind of failure counted once per read; the key to the
+    /// next page, when there is one. A page error naming no network `ask`
+    /// covers fails every covered network; a token two rows give different
+    /// balances fails its network.
     fn add(
         &mut self,
         page: Page,
@@ -669,6 +654,16 @@ impl Read {
                 false => self.failed.extend(named),
             }
             self.meet(Failure::Partial, metrics);
+            for failure in &error.partial_errors {
+                if networks.chain(&failure.network).is_none()
+                    && self.meet(Failure::Label, metrics)
+                {
+                    tracing::warn!(
+                        network = %failure.network,
+                        "a balances page error names no configured network"
+                    );
+                }
+            }
         }
         for holding in page.data.tokens {
             let Some(chain_id) = networks.chain(&holding.network) else {
@@ -692,12 +687,12 @@ impl Read {
                 continue;
             }
             match holding.balance() {
-                Some(balance) if balance.is_zero() => {}
                 Some(balance) => {
-                    self.tokens
-                        .entry(chain_id)
-                        .or_default()
-                        .insert(token, balance);
+                    let held = self.tokens.entry(chain_id).or_default();
+                    if *held.entry(token).or_insert(balance) != balance {
+                        self.meet(Failure::Balance, metrics);
+                        self.failed.insert(chain_id);
+                    }
                 }
                 None => {
                     self.meet(Failure::Balance, metrics);
@@ -766,10 +761,12 @@ impl AddressBalances {
 }
 
 impl ChainBalances {
-    /// A chain read: its coin first, then by token, valued at `quotes`.
+    /// A chain read: its coin first, then by token, valued at `quotes`;
+    /// a zero balance is left out.
     fn read(chain_id: i64, tokens: BTreeMap<Address, U256>, quotes: &Quotes) -> Self {
         let mut tokens: Vec<TokenBalance> = tokens
             .into_iter()
+            .filter(|(_, balance)| !balance.is_zero())
             .map(|(token, balance)| {
                 TokenBalance::of(token, U512::from(balance), quotes.of(chain_id, token))
             })
