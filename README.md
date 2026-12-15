@@ -633,9 +633,13 @@ second instance (a rolling-deploy overlap) blocks on it instead of
 interleaving.
 
 Bump `SHAPE_VERSION` (in `db.rs`) when what the indexer writes changes but
-the tables do not, such as a fold rule or a new value in an existing column:
-the next start clears that chain's rows — co-tenant chains untouched — and
-replays it from the deployment block. A change to the tables is a new
+the tables do not, such as a new value in an existing column: the next start
+clears that chain's rows — co-tenant chains untouched — and replays it from
+the deployment block. Bump `STATS_RULE` (in `db.rs`) when what a journal row
+counts in the stats rollups changes: each chain's next start clears its
+rollups and the users across every chain, and folds its journal again, page
+by page under its writer lease, with no replay; the other chains' journals
+fold those users again as far as their rollups hold them. A change to the tables is a new
 migration after the last one, which the running database takes in place at
 the next start and which needs no bump (see **Database** under Deploying).
 A replay is only for data the index lacks; the change that needs one names
