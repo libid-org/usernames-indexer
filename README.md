@@ -697,8 +697,9 @@ compose Postgres — set `RPC_URL` and `IDENTITY_REGISTRY_ADDRESS` in
   the newest at or below the final block, and each poll compares the newest
   with the chain. A chain with a cursor and no kept hash, as an upgrade from
   a release before `names.blocks` leaves it, first keeps the hash of its
-  cursor, or of its final block when that is lower. On a difference it walks
-  back to the newest kept block the
+  cursor, or of its final block when that is lower, and then indexes the
+  blocks above that one again. On a difference it walks back to the newest
+  kept block the
   chain still holds and, in one transaction, deletes the journal above it,
   rebuilds every projection and the stats rollups from the journal that
   remains, and withdraws the protocol values until the next read. A reorg
