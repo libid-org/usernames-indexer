@@ -1,7 +1,8 @@
 //! `?view=final` on a handle resolution: a chain answers only when its
 //! newest binding of the node sits at or below its `final_block`; the
 //! default view answers from the newest binding as before. Each binding
-//! names the block that set it.
+//! names the block that set it, or none on a binding a v0.17.1 writer added
+//! that its chain's start has not filled yet, which is never final.
 //!
 //! Runs against the Postgres at `DATABASE_URL`, and fails without it.
 //! The suite's chain is its own.
@@ -21,10 +22,16 @@ use usernames_fixtures::{
     Events,
     Reads,
     Reply,
+    Seed,
     Suite,
 };
 
 const CHAIN: i64 = 31412;
+
+/// v0.17.1's statement that writes a bind into `names.handles`
+/// (migrations.rs says how the fixture is made).
+const V0_17_1_UPSERT_HANDLE: &str =
+    include_str!("fixtures/v0_17_1_writes/upsert_handle.sql");
 
 static SUITE: Mutex<()> = Mutex::const_new(());
 
@@ -47,11 +54,11 @@ const MOVED_AT: u64 = 5;
 /// holder and block, or the refusal's code.
 trait Resolved {
     /// The holder and block of the single binding, or the refusal's code.
-    fn binding(self) -> Result<(Address, i64), ErrorCode>;
+    fn binding(self) -> Result<(Address, Option<i64>), ErrorCode>;
 }
 
 impl Resolved for Reply<HandleResolution> {
-    fn binding(self) -> Result<(Address, i64), ErrorCode> {
+    fn binding(self) -> Result<(Address, Option<i64>), ErrorCode> {
         match self.body {
             Ok(resolution) => {
                 assert_eq!(self.status, StatusCode::OK);
@@ -79,11 +86,17 @@ async fn bound() -> Suite {
 /// A read of `ann_1` on the suite's chain.
 trait Resolve {
     /// `ann_1` resolved in `view`, or the default view.
-    async fn resolved(&self, view: Option<&str>) -> Result<(Address, i64), ErrorCode>;
+    async fn resolved(
+        &self,
+        view: Option<&str>,
+    ) -> Result<(Address, Option<i64>), ErrorCode>;
 }
 
 impl Resolve for Suite {
-    async fn resolved(&self, view: Option<&str>) -> Result<(Address, i64), ErrorCode> {
+    async fn resolved(
+        &self,
+        view: Option<&str>,
+    ) -> Result<(Address, Option<i64>), ErrorCode> {
         let path = match view {
             Some(view) => format!("/v1/resolve/handle/x/ann_1?view={view}"),
             None => "/v1/resolve/handle/x/ann_1".to_string(),
@@ -98,7 +111,7 @@ impl Resolve for Suite {
 #[tokio::test]
 async fn a_binding_names_the_block_that_set_it() {
     let suite = bound().await;
-    let at = Ok((HOLDER, BOUND_AT as i64));
+    let at = Ok((HOLDER, Some(BOUND_AT as i64)));
     assert_eq!(suite.resolved(None).await, at);
     assert_eq!(suite.resolved(Some("latest")).await, at);
     suite.done();
@@ -124,7 +137,7 @@ async fn a_final_view_waits_for_the_binding_to_be_final() {
     suite.writer.set_chain_final(BOUND_AT).await;
     assert_eq!(
         suite.resolved(Some("final")).await,
-        Ok((HOLDER, BOUND_AT as i64))
+        Ok((HOLDER, Some(BOUND_AT as i64)))
     );
     suite.done();
 }
@@ -142,7 +155,7 @@ async fn a_final_view_withholds_a_chain_whose_newest_binding_is_not_final() {
 
     assert_eq!(
         suite.resolved(None).await,
-        Ok((NEXT_HOLDER, MOVED_AT as i64))
+        Ok((NEXT_HOLDER, Some(MOVED_AT as i64)))
     );
     assert_eq!(
         suite.resolved(Some("final")).await,
@@ -152,7 +165,7 @@ async fn a_final_view_withholds_a_chain_whose_newest_binding_is_not_final() {
     suite.writer.set_chain_final(MOVED_AT).await;
     assert_eq!(
         suite.resolved(Some("final")).await,
-        Ok((NEXT_HOLDER, MOVED_AT as i64))
+        Ok((NEXT_HOLDER, Some(MOVED_AT as i64)))
     );
     suite.done();
 }
@@ -250,5 +263,54 @@ async fn a_view_that_is_neither_latest_nor_final_is_refused() {
         .await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
     assert_eq!(reply.binding(), Err(ErrorCode::InvalidArgument));
+    suite.done();
+}
+
+/// A v0.17.1 pod still writing this chain after this build set its final
+/// block adds a bind with no block: every read serves it without one, a final
+/// read withholds it, and the chain's next start sets its block, after which
+/// it reads final once the chain is final again. Break: fill nothing at a start once the chain has a final
+/// block.
+#[tokio::test]
+async fn a_bind_a_v0_17_1_writer_added_reads_final_once_the_chain_s_start_fills_it() {
+    let suite = bound().await;
+    suite.writer.set_chain_final(BOUND_AT).await;
+    let (node, platform, owner, observed_at, ceremony, id_node): (
+        Vec<u8>,
+        Vec<u8>,
+        Vec<u8>,
+        i64,
+        i64,
+        Vec<u8>,
+    ) = sqlx::query_as(include_str!("sql/take_handles.sql"))
+        .bind(CHAIN)
+        .fetch_one(&suite.pool)
+        .await
+        .expect("the bind, taken out");
+    sqlx::query(V0_17_1_UPSERT_HANDLE)
+        .bind(CHAIN)
+        .bind(&node)
+        .bind(&platform)
+        .bind(&owner)
+        .bind(observed_at)
+        .bind(ceremony)
+        .bind(&id_node)
+        .execute(&suite.pool)
+        .await
+        .expect("v0.17.1's bind");
+    assert_eq!(suite.resolved(None).await, Ok((HOLDER, None)));
+    assert_eq!(
+        suite.resolved(Some("final")).await,
+        Err(ErrorCode::HandleNotFinal)
+    );
+
+    // The start clears the final block until the new writer's first poll.
+    let restarted = suite.store().writer().await;
+    restarted.set_chain_final(BOUND_AT).await;
+
+    assert_eq!(
+        suite.resolved(Some("final")).await,
+        Ok((HOLDER, Some(BOUND_AT as i64)))
+    );
     suite.done();
 }
