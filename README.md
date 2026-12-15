@@ -629,9 +629,11 @@ interleaving.
 Bump `SHAPE_VERSION` (in `db.rs`) when what the indexer writes changes but
 the tables do not, such as a fold rule or a new value in an existing column:
 the next start clears that chain's rows — co-tenant chains untouched — and
-replays it from the deployment block. A change to the tables is a change to
-migration `001`, which needs no bump: it starts a new database (see
-**Database** under Deploying). The stored version
+replays it from the deployment block. A change to the tables is a new
+migration after the last one, which the running database takes in place at
+the next start and which needs no bump (see **Database** under Deploying).
+A replay is only for data the index lacks; the change that needs one names
+that data and the replay's cost. The stored version
 also lists every `KnownPlatform`, so a build that learns a platform replays
 too, and keeps that platform's disclosed text. Changing
 `IDENTITY_REGISTRY_ADDRESS`, `HANDLE_ESCROW_ADDRESS` or
@@ -654,12 +656,15 @@ without pushing so packaging cannot rot:
 `HandleEscrow` of the libid-contracts release `Cargo.toml` pins, from the
 registry's deployment block or from `START_BLOCK`. It refuses a registry
 whose `nodeKeyed()` does not answer true, and a database whose applied
-migrations differ from its own. The whole schema is one migration,
-`crates/usernames-core/migrations/001_schema.sql`: a release that changes it
-edits `001` and runs on a new empty database, where every chain replays from
-its deployment block. To reuse a refused database instead, stop every process
-on it and run `DROP SCHEMA names CASCADE; DROP TABLE _sqlx_migrations;`
-first; that keeps `pg_trgm`, which a least-privilege role cannot create.
+migrations differ from its own. The schema is the migrations in
+`crates/usernames-core/migrations/`, applied in order at every start: a
+release that changes the tables adds the next one, and the database takes it
+in place, with no replay. An applied migration never changes, and once a
+database applied one, an image without it refuses that database: the way
+back from a bad migration is a release that fixes forward. To reuse a refused
+database instead, stop every process on it and run
+`DROP SCHEMA names CASCADE; DROP TABLE _sqlx_migrations;` first; that keeps
+`pg_trgm`, which a least-privilege role cannot create.
 
 Probes belong to the API: `GET /health` for liveness; for readiness gate on
 the status code of `GET /v1/status`, which is 200 whenever the database

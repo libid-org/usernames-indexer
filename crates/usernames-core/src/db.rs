@@ -158,7 +158,8 @@ use self::{
 use crate::events::ShareMove;
 
 /// Bump when what the indexer writes changes but the tables do not; a change
-/// to the tables is a change to migration 001, which starts a new database.
+/// to the tables is a new migration, which the running database takes in
+/// place with no replay.
 pub const SHAPE_VERSION: &str = "2";
 
 /// The version a chain's rows are stamped with: the written shape, and every
@@ -358,10 +359,10 @@ impl Store {
     }
 }
 
-/// The migrations this crate owns, embedded at compile time: the whole schema
-/// in `001`. A database that applied other migrations, or another `001`, is
-/// refused, so a schema change starts a new database where every chain
-/// replays.
+/// The migrations this crate owns, embedded at compile time, applied in order:
+/// a schema change is the next migration, which a database built by the
+/// earlier ones takes in place. A database that applied a migration this
+/// build lacks, or another version of one it has, is refused.
 ///
 /// Exposed because `sqlx::migrate!` resolves its path against the crate that
 /// invokes it, so anything outside this crate — a test in either binary —

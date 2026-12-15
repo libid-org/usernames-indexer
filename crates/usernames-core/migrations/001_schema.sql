@@ -30,9 +30,6 @@ CREATE TABLE names.chains (
     cursor            BIGINT CHECK (cursor >= 0),
     head              BIGINT CHECK (head >= 0),
     target            BIGINT CHECK (target >= 0),
-    -- The newest block the chain's `FINALITY` rule calls final, as of the
-    -- last cycle: readers that must not move on a reorg stop here.
-    final_block       BIGINT CHECK (final_block >= 0),
     reported_at       BIGINT CHECK (reported_at >= 0),    -- unix seconds, by the database's clock
     valid_until       BIGINT CHECK (valid_until >= 0),    -- unix seconds, by the database's clock
     window_error      TEXT,
@@ -71,16 +68,6 @@ $$;
 CREATE TRIGGER chains_announced
     AFTER INSERT OR UPDATE ON names.chains
     FOR EACH ROW EXECUTE FUNCTION names.announce_chain();
-
--- The hash of the last block of each committed window, down to the newest at
--- or below the chain's final block: what a cycle compares with the chain to
--- see a reorg, and walks back to find where it forked.
-CREATE TABLE names.blocks (
-    chain_id     BIGINT NOT NULL,
-    block_number BIGINT NOT NULL CHECK (block_number >= 0),
-    block_hash   BYTEA  NOT NULL,
-    PRIMARY KEY (chain_id, block_number)
-);
 
 -- Append-only journal of every decoded contract event, in chain order. The
 -- projections below are derived state; this is the audit trail that says why
@@ -189,9 +176,6 @@ CREATE INDEX ids_owner_chain_idx
 -- it to refuse older proofs from retaking the node. `handle` is the node's
 -- disclosed text from handle_nodes, set once by whichever of the bind and
 -- the reveal comes second, so search reads liveness and text in one row.
--- `block` is the block of the last bind or retirement at this node, a re-proof
--- by the same holder included, so a final read serves no owner a reorg can
--- still move.
 CREATE TABLE names.handles (
     chain_id         BIGINT      NOT NULL,
     handle_node      BYTEA       NOT NULL,
@@ -201,7 +185,6 @@ CREATE TABLE names.handles (
     ceremony_version BIGINT      NOT NULL,   -- of the last binding at this node
     id_node          BYTEA       NOT NULL,   -- idNodeByHandle back-pointer
     handle           TEXT COLLATE "C",       -- handle_nodes.handle, once disclosed
-    block            BIGINT      NOT NULL CHECK (block >= 0),
     PRIMARY KEY (chain_id, handle_node)
 );
 CREATE INDEX handles_node_chain_idx
