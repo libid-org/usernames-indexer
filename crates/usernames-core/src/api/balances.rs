@@ -168,9 +168,8 @@ enum Slot {
 /// An answer being read, which every request for its address awaits.
 type Reading = Shared<BoxFuture<'static, Answered>>;
 
-/// An answer, whether it may be served again (every chain read or not
-/// covered, and its pages read to the last or to the page limit), and the
-/// client whose spent share stopped its pages, if one did.
+/// An answer, and whether it may be served again: every chain read or not
+/// covered, and its pages read to the last or to the page limit.
 #[derive(Clone)]
 struct Answered {
     balances: Arc<AddressBalances>,
@@ -225,11 +224,12 @@ enum Failure {
     Shape,
     /// A page's request URL was not built.
     Url,
-    /// A configured network a page reported it could not read.
+    /// A network a page reported it could not read.
     Partial,
-    /// A balance that did not parse.
+    /// A balance that did not parse, or a token two rows gave different
+    /// balances.
     Balance,
-    /// A row labelled with a network no configured one has.
+    /// A row or a page error labelled with a network no configured one has.
     Label,
     /// A read task that ended without an answer.
     Stopped,
@@ -385,7 +385,7 @@ impl Balances {
         );
         registry.register(
             "balances_failures",
-            "Balance reads that met each kind of failure, once per read: a failed page, an unread network or balance, a stopped read",
+            "Balance reads that met each kind of failure, once per read: a failed page, an unread network or balance, a row or error under an unconfigured network, a stopped read",
             self.metrics.failures.clone(),
         );
     }
