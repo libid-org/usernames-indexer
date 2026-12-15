@@ -935,6 +935,28 @@ async fn a_page_error_naming_no_network_fails_every_covered_one() {
     chains.close().await;
 }
 
+/// A row labelled with a network no configured one has, as Alchemy labels
+/// Polygon's `matic-mainnet` when asked for `polygon-mainnet`, fails the
+/// covered network no row named instead of answering it `ok` and empty.
+#[tokio::test]
+async fn a_row_under_an_unconfigured_label_fails_the_network_no_row_named() {
+    let chains = Chains::open().await;
+    let upstream = Upstream::start().await;
+    let stray = Holding {
+        network: "matic-mainnet".to_string(),
+        ..Holding::of(NATIVE, ETHER)
+    };
+    upstream.page(None, Page::last(vec![stray]));
+    let api = Api::keyed(&chains, &upstream, Limits::default());
+
+    let reply = api.of_wallet(wallet(0xAB)).await;
+    assert_eq!(reply.cache, "no-store");
+    assert_eq!(reply.chain().status, BalanceStatus::Failed);
+    let counters = api.counters().await;
+    assert_eq!(counters.of("balances_failures_total{kind=\"label\"}"), 1);
+    chains.close().await;
+}
+
 /// A call that fails leaves the chain `failed`, still answered 200.
 #[tokio::test]
 async fn a_failed_call_is_failed() {
@@ -973,6 +995,7 @@ async fn every_series_is_listed_at_zero_before_a_call() {
         "balances_budget_refusals_total{bucket=\"shared\"}",
         "balances_failures_total{kind=\"balance\"}",
         "balances_failures_total{kind=\"http\"}",
+        "balances_failures_total{kind=\"label\"}",
         "balances_failures_total{kind=\"partial\"}",
         "balances_failures_total{kind=\"shape\"}",
         "balances_failures_total{kind=\"stopped\"}",
@@ -1001,8 +1024,8 @@ async fn a_failed_page_is_counted_by_its_kind() {
     chains.close().await;
 }
 
-/// Each kind of failure counts once per read, however many networks, pages
-/// or balances met it: the alert on it is sized in failed reads.
+/// Each kind of failure counts once per read, however many networks or
+/// balances met it: the alert on it is sized in failed reads.
 #[tokio::test]
 async fn each_kind_is_counted_once_per_read() {
     let chains = Chains::open().await;
@@ -1026,15 +1049,13 @@ async fn each_kind_is_counted_once_per_read() {
         }),
         ..Page::last(holdings)
     };
-    upstream.page(None, failing(vec![unread(), unread()]).then("page-1"));
-    upstream.page(Some("page-1"), failing(vec![unread()]));
+    upstream.page(None, failing(vec![unread(), unread(), unread()]));
     let api = Api::keyed(&chains, &upstream, Limits::default());
 
     assert_eq!(
         api.of_wallet(wallet(0xD3)).await.chain().status,
         BalanceStatus::Failed
     );
-    assert_eq!(upstream.calls().len(), 2);
     let counters = api.counters().await;
     assert_eq!(counters.of("balances_failures_total{kind=\"partial\"}"), 1);
     assert_eq!(counters.of("balances_failures_total{kind=\"balance\"}"), 1);
@@ -1258,6 +1279,56 @@ async fn each_page_is_charged_to_the_clients_share() {
         counters.of("balances_budget_refusals_total{bucket=\"client\"}"),
         1
     );
+    chains.close().await;
+}
+
+/// A request that joined another client's read, cut short by that
+/// client's spent share, is read again on its own share and answered whole.
+#[tokio::test]
+async fn a_read_cut_by_another_clients_share_is_read_again_for_the_joiner() {
+    let chains = Chains::open().await;
+    let upstream = Upstream::start().await;
+    let limits = Limits {
+        client_calls_per_hour: 3,
+        ..Limits::default()
+    };
+    let api = Api::keyed(&chains, &upstream, limits);
+    let starter = [("cf-connecting-ip", "192.0.2.10")];
+    let joiner = [("cf-connecting-ip", "192.0.2.20")];
+    upstream.page(None, Page::last(vec![Holding::of(NATIVE, ETHER)]));
+    api.get(&format!("{:#x}", wallet(0xD1)), &starter).await;
+    upstream.page(
+        None,
+        Page::last(vec![Holding::of(NATIVE, ETHER)]).then("page-1"),
+    );
+    upstream.page(Some("page-1"), Page::last(vec![]).then("page-2"));
+    upstream.page(Some("page-2"), Page::last(vec![]));
+    upstream.wait(None, Duration::from_millis(300));
+
+    let held = format!("{:#x}", wallet(0xD2));
+    let (cut, joined) = tokio::join!(api.get(&held, &starter), async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        api.get(&held, &joiner).await
+    });
+    assert!(!cut.answer().complete);
+    assert_ne!(joined.cache, "no-store");
+    assert!(joined.answer().complete);
+    assert_eq!(upstream.calls().len(), 6);
+    chains.close().await;
+}
+
+/// Once a page fails every covered network, no later page is bought.
+#[tokio::test]
+async fn a_page_failing_every_network_stops_the_reading() {
+    let chains = Chains::open().await;
+    let upstream = Upstream::start().await;
+    upstream.page(None, Page::last(vec![]).then("page-1").erring());
+    upstream.page(Some("page-1"), Page::last(vec![]));
+    let api = Api::keyed(&chains, &upstream, Limits::default());
+
+    let reply = api.of_wallet(wallet(0xD4)).await;
+    assert_eq!(reply.chain().status, BalanceStatus::Failed);
+    assert_eq!(upstream.calls().len(), 1);
     chains.close().await;
 }
 
