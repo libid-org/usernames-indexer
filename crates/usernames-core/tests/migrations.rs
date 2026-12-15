@@ -35,6 +35,7 @@ use usernames_core::{
     db::{
         ChainStore,
         MIGRATOR,
+        STATS_RULE,
     },
     events::NamesEvent,
     nodes::KnownPlatform,
@@ -170,6 +171,8 @@ trait Schema {
     /// Each table's name, then its rows, in an order that does not depend
     /// on the order its columns were added in.
     async fn contents(&self) -> Vec<String>;
+    /// Each chain and the fold rule its rollups hold its journal by.
+    async fn stats_rules(&self) -> Vec<(i64, i32)>;
     /// Each listed splitter: its chain, address and first block.
     async fn listed_splitters(&self) -> Vec<(i64, Vec<u8>, i64)>;
     /// The fixture chain's daily rows of `measure`.
@@ -215,6 +218,13 @@ impl Schema for PgPool {
             contents.extend(rows);
         }
         contents
+    }
+
+    async fn stats_rules(&self) -> Vec<(i64, i32)> {
+        sqlx::query_as(include_str!("sql/stats_rules.sql"))
+            .fetch_all(self)
+            .await
+            .expect("the fold rules")
     }
 
     async fn listed_splitters(&self) -> Vec<(i64, Vec<u8>, i64)> {
@@ -290,7 +300,7 @@ async fn two_first_starts_on_an_empty_database_build_it_once() {
     built_b.expect("the second start");
     MIGRATOR.run(&a).await.expect("a restart");
 
-    assert_eq!(a.applied().await, [1, 2, 3, 4]);
+    assert_eq!(a.applied().await, [1, 2, 3, 4, 5]);
     assert!(a.built().await);
     db.close().await;
 }
@@ -299,13 +309,13 @@ async fn two_first_starts_on_an_empty_database_build_it_once() {
 async fn a_database_with_migrations_this_build_lacks_is_refused() {
     let db = Empty::open("usernames_migrations_earlier").await;
     let pool = db.pool().await;
-    Release::of(&[1, 5, 6, 7]).migrate(&pool).await;
+    Release::of(&[1, 6, 7, 8]).migrate(&pool).await;
 
     assert!(matches!(
         MIGRATOR.run(&pool).await,
-        Err(MigrateError::VersionMissing(5))
+        Err(MigrateError::VersionMissing(6))
     ));
-    assert_eq!(pool.applied().await, [1, 5, 6, 7]);
+    assert_eq!(pool.applied().await, [1, 6, 7, 8]);
     assert!(!pool.built().await);
     db.close().await;
 }
@@ -343,8 +353,14 @@ async fn a_database_v0_17_1_indexed_upgrades_to_a_fresh_index() {
     MIGRATOR.run(&fresh_pool).await.expect("a fresh database");
     fresh_pool.index_the_fixture_chain().await;
 
-    assert_eq!(upgraded_pool.applied().await, [1, 2, 3, 4]);
+    assert_eq!(upgraded_pool.applied().await, [1, 2, 3, 4, 5]);
     assert_eq!(upgraded_pool.contents().await, fresh_pool.contents().await);
+    // The upgraded chain folds its journal again at its next start.
+    assert_eq!(upgraded_pool.stats_rules().await, [(UPGRADED_CHAIN, 0)]);
+    assert_eq!(
+        fresh_pool.stats_rules().await,
+        [(UPGRADED_CHAIN, STATS_RULE)]
+    );
     upgraded_pool.close().await;
     fresh_pool.close().await;
     upgraded.close().await;

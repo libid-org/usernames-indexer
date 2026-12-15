@@ -1035,6 +1035,38 @@ async fn a_splitter_on_one_chain_is_a_user_on_another() {
     suite.done();
 }
 
+/// Rollups an earlier fold rule wrote are folded again from the journal at
+/// the chain's next start, with no replay: the cursor stays.
+#[tokio::test]
+async fn an_earlier_fold_rule_folds_again_at_the_next_start() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    suite
+        .apply(IN_A, NamesEvent::deposited("dave", NATIVE, SAFE, 7))
+        .await;
+    let api = suite.api();
+    let folded = api.stats().await.chain(CHAIN);
+    let folded_days: Vec<DayActivity> = api.days(Some(CHAIN)).await;
+    sqlx::query(include_str!("sql/earlier_fold_rule.sql"))
+        .bind(CHAIN)
+        .execute(&suite.pool)
+        .await
+        .expect("an earlier rule's rollups");
+    assert_eq!(
+        suite.api().stats().await.chain(CHAIN).total.users,
+        folded.total.users + 1
+    );
+    let cursor = suite.store().cursor().await.expect("the cursor");
+
+    suite.store().writer().await;
+    let api = suite.api();
+    let refolded_days: Vec<DayActivity> = api.days(Some(CHAIN)).await;
+    assert_eq!(api.stats().await.chain(CHAIN), folded);
+    assert_eq!(refolded_days, folded_days);
+    assert_eq!(suite.store().cursor().await.expect("the cursor"), cursor);
+    suite.store().forget().await;
+    suite.done();
+}
+
 /// The fees collected are those paid to a listed receiver or to the chain's
 /// referral splitter, gross and counted once, whether the splitter is listed
 /// or not; a fee to a receiver nobody listed is not collected. The shares

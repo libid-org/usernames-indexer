@@ -1,7 +1,9 @@
 -- Every row of one names table, each as its columns by name, so a column
 -- added by a later migration compares equal to the same column in a fresh
--- table. The time a chain last reported is left out: it is the clock's.
--- `{table}` is a name names_tables.sql read from the catalog.
-SELECT (to_jsonb(row) - 'reported_at' - 'valid_until')::text
+-- table. The time a chain last reported is left out: it is the clock's; so
+-- is its fold rule, which a migrated chain takes at its next start
+-- (stats_rules.sql reads it). `{table}` is a name names_tables.sql read from
+-- the catalog.
+SELECT (to_jsonb(row) - 'reported_at' - 'valid_until' - 'stats_rule')::text
 FROM names.{table} AS row
 ORDER BY 1

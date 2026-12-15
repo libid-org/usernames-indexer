@@ -165,6 +165,12 @@ use crate::events::ShareMove;
 /// place with no replay.
 pub const SHAPE_VERSION: &str = "2";
 
+/// The rule the stats rollups fold a journal row by (stats_fold_facts.sql).
+/// Bump when what a row counts changes and the journal does not: each
+/// chain's next start folds its journal into the rollups again, under its
+/// writer lease, with no replay.
+pub const STATS_RULE: i32 = 1;
+
 /// The version a chain's rows are stamped with: the written shape, and every
 /// platform whose disclosed text this build checks and keeps. A mismatch at
 /// startup clears the chain's rows and cursor, so the next loop replays the
@@ -224,6 +230,8 @@ pub struct ChainState {
     pub share_bps: Option<i32>,
     /// Each platform's values, at `protocol_block`.
     pub platforms: Option<Json<StoredPlatforms>>,
+    /// The [`STATS_RULE`] its stats rollups hold its journal by.
+    pub stats_rule: i32,
 }
 
 impl ChainState {
@@ -678,9 +686,10 @@ impl ChainStore {
     /// the old contract's bindings are not the new contract's bindings, and an
     /// escrow watched from now on has events behind the cursor.
     /// Strictly scoped to this chain: a co-tenant chain's rows are
-    /// untouched. The registry's deployment block survives a replay of the
-    /// same registry: `eth_getCode` history does not change shape with the
-    /// read model.
+    /// untouched. Rollups a different [`STATS_RULE`] wrote are cleared and
+    /// the journal folded again, with no replay. The registry's deployment
+    /// block survives a replay of the same registry: `eth_getCode` history
+    /// does not change shape with the read model.
     ///
     /// The lease parameter is the safety argument in the signature: without
     /// the chain's writer lock, the check-clear-stamp sequence could race a
@@ -757,6 +766,22 @@ impl ChainStore {
                 .bind(self.chain_id)
                 .fetch_one(&mut *tx)
                 .await?;
+            // Rollups another fold rule wrote: the journal holds every row,
+            // so they are folded again below, page by page.
+            if known.stats_rule != STATS_RULE {
+                tracing::info!(
+                    chain_id = self.chain_id,
+                    rule_from = known.stats_rule,
+                    rule_to = STATS_RULE,
+                    "the stats fold rule changed; folding the journal again"
+                );
+                tx.clear_rollups(self.chain_id).await?;
+                sqlx::query(sql::STATS_REFOLD)
+                    .bind(self.chain_id)
+                    .bind(STATS_RULE)
+                    .execute(&mut *tx)
+                    .await?;
+            }
             tx.commit().await?;
             if self.fold_journal_page(lease, FOLD_PAGE).await? {
                 tracing::info!(
@@ -812,6 +837,7 @@ impl ChainStore {
                     .referral_splitters
                     .at(deploy_block.and_then(|block| u64::try_from(block).ok()).unwrap_or(0)),
             )
+            .bind(STATS_RULE)
             .fetch_one(&mut *tx)
             .await?;
         let (addresses, starts): (Vec<Vec<u8>>, Vec<i64>) = splitters
