@@ -22,12 +22,12 @@ LOCK TABLE names.handles, names.ids, names.published, names.events,
     IN SHARE UPDATE EXCLUSIVE MODE;
 INSERT INTO names.handles
     (chain_id, handle_node, platform_id, owner,
-     observed_at, ceremony_version, id_node)
+     observed_at, ceremony_version, id_node, block)
 SELECT 1, sha256(('node' || i)::bytea),
        CASE i % 3 WHEN 0 THEN decode(repeat('01', 32), 'hex')
                   ELSE sha256(('platform' || i % 3)::bytea) END,
        substring(sha256(('address' || i % 1000)::bytea) FROM 1 FOR 20),
-       1, 1, sha256(('id' || i)::bytea)
+       1, 1, sha256(('id' || i)::bytea), i
 FROM generate_series(1, 5000) i;
 INSERT INTO names.ids
     (chain_id, id_node, platform_id, owner,
@@ -132,19 +132,19 @@ FROM generate_series(1, 5000) i;
 -- square of their count.
 INSERT INTO names.handles
     (chain_id, handle_node, platform_id, owner,
-     observed_at, ceremony_version, id_node)
+     observed_at, ceremony_version, id_node, block)
 SELECT chain, sha256(('node' || i)::bytea),
        CASE i % 3 WHEN 0 THEN decode(repeat('01', 32), 'hex')
                   ELSE sha256(('platform' || i % 3)::bytea) END,
-       decode(repeat('4e', 20), 'hex'), 1, 1, sha256(('id' || i)::bytea)
+       decode(repeat('4e', 20), 'hex'), 1, 1, sha256(('id' || i)::bytea), i
 FROM generate_series(1, 1000) i, generate_series(2, 3) chain;
 -- A holder of one handle on chain 1, 0x7a..7a, whose node holds 5000 spam
 -- tokens, which anyone can deposit, beside the coin: a total that walked its slots would read them all.
 INSERT INTO names.handles
     (chain_id, handle_node, platform_id, owner,
-     observed_at, ceremony_version, id_node)
+     observed_at, ceremony_version, id_node, block)
 VALUES (1, sha256('spam node'::bytea), decode(repeat('01', 32), 'hex'),
-        decode(repeat('7a', 20), 'hex'), 1, 1, sha256('spam id'::bytea));
+        decode(repeat('7a', 20), 'hex'), 1, 1, sha256('spam id'::bytea), 1);
 INSERT INTO names.escrow_held (chain_id, handle_node, token, held, round)
 SELECT 1, sha256('spam node'::bytea),
        CASE i WHEN 0 THEN decode(repeat('ee', 20), 'hex')

@@ -95,8 +95,14 @@ struct Followed {
 
 impl Followed {
     /// Anvil with the contracts deployed, and the indexer's loop started on
-    /// an emptied chain.
+    /// an emptied chain, every indexed block final.
     async fn start(chain: u64) -> Self {
+        Self::start_with(chain, indexer::Finality::Count).await
+    }
+
+    /// The same, under `finality`: anvil's `finalized` tag is 64 blocks
+    /// behind its head, so every block of a short test stays reversible.
+    async fn start_with(chain: u64, finality: indexer::Finality) -> Self {
         let pool = db::connect_and_migrate(&database_url())
             .await
             .expect("database");
@@ -112,6 +118,8 @@ impl Followed {
         let config = indexer::IndexerConfig {
             contracts,
             confirmations: 1,
+            finality,
+            finality_max_age: Duration::from_secs(30 * 60),
             poll_interval: Duration::from_millis(20),
             max_block_range: 3,
             max_log_addresses: NonZeroUsize::MIN,
@@ -326,5 +334,46 @@ async fn a_change_no_read_takes_in_withdraws_the_values() {
     let block = chain.node.provider.get_block_number().await.expect("block");
     let status = chain.read_after(block).await;
     assert_eq!(status.bind_fee, Some(price));
+    chain.stop().await;
+}
+
+/// A reorg that removes a fee change takes the change's value back out of
+/// the status: the rollback withdraws the protocol values, and the next read
+/// answers what the replacing chain holds.
+#[tokio::test]
+async fn a_reorg_that_removes_a_change_serves_the_replacing_chain() {
+    let mut chain = Followed::start_with(43166, indexer::Finality::Finalized).await;
+    let deployed = chain.node.provider.get_block_number().await.expect("block");
+    chain.read_after(deployed).await;
+    let replacement = U256::from(5 * BIND_FEE);
+    let changed = chain.libid.set_bind_fee(replacement).await;
+    let status = chain.read_after(changed).await;
+    assert_eq!(status.bind_fee, Some(replacement));
+
+    let head = chain.node.provider.get_block_number().await.expect("block");
+    chain
+        .node
+        .provider
+        .anvil_rollback(Some(head - changed + 1))
+        .await
+        .expect("remove the fee change and the block after it");
+    chain
+        .node
+        .provider
+        .anvil_mine(Some(5), None)
+        .await
+        .expect("a longer replacing chain");
+    let replaced = chain.node.provider.get_block_number().await.expect("block");
+    chain
+        .watch
+        .until(|state| {
+            state.protocol().is_some_and(|protocol| {
+                protocol.block + 1 >= replaced
+                    && protocol.bind_fee == Some(U256::from(BIND_FEE))
+            })
+        })
+        .await;
+    let status = chain.status().await;
+    assert_eq!(status.bind_fee, Some(U256::from(BIND_FEE)));
     chain.stop().await;
 }

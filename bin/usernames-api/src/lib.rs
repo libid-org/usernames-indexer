@@ -16,10 +16,15 @@
 pub mod ens;
 
 use std::{
+    fmt,
     fs,
     io,
     net::SocketAddr,
-    path::PathBuf,
+    path::{
+        Path,
+        PathBuf,
+    },
+    str::FromStr,
     sync::Arc,
     time::Duration,
 };
@@ -88,6 +93,8 @@ use usernames_core::{
         },
         error::ApiError,
         PriceSource,
+        PriceTwin,
+        PriceTwins,
         Prices,
         REQUEST_TIMEOUT,
         STATS_DEADLINE,
@@ -112,9 +119,9 @@ use usernames_core::{
 /// first so local runs need no exports.
 ///
 /// No `RPC_URL`: this process never talks to a chain. No `CONFIRMATIONS`,
-/// `POLL_INTERVAL`, `MAX_BLOCK_RANGE`, `MAX_LOG_ADDRESSES` or `START_BLOCK`
-/// either — those are the indexer's, and accepting them here would suggest
-/// they did something.
+/// `FINALITY`, `FINALITY_MAX_AGE`, `POLL_INTERVAL`, `MAX_BLOCK_RANGE`,
+/// `MAX_LOG_ADDRESSES` or `START_BLOCK` either — those are the indexer's,
+/// and accepting them here would suggest they did something.
 #[derive(Debug, Parser)]
 #[command(name = "usernames-api", about)]
 pub struct Config {
@@ -192,8 +199,8 @@ pub struct Config {
     )]
     pub balances_burst: u32,
 
-    /// The answers one client may have read in an hour, back to back, before
-    /// the shared bucket: a client is the address Cloudflare names
+    /// The paid calls one client may cause in an hour, each page counted,
+    /// back to back, before the shared bucket: a client is the address Cloudflare names
     /// (`CF-Connecting-IP`), an IPv6 one by its /48.
     #[arg(
         long,
@@ -300,9 +307,22 @@ pub struct Config {
     /// starting with `#` are skipped. Each is asked a price for whether the
     /// escrow moved it or not, and kept beside the most moved, so
     /// `/v1/prices` serves every one the source prices with confidence.
-    /// Unset, only the tokens the escrow moved are asked.
+    /// These tokens and each chain's own coin are the only ones served with
+    /// the source's symbol. Unset, only the tokens the escrow moved are
+    /// asked.
     #[arg(long, env = "STATS_LISTED_TOKENS")]
     pub stats_listed_tokens: Option<PathBuf>,
+
+    /// A file of coins priced as another coin, one
+    /// `<chain id>:<address> <chain id>:<address>` per line, read at start;
+    /// blank lines and lines starting with `#` are skipped. The source is
+    /// asked for the second coin, such as a testnet coin's mainnet twin,
+    /// and `/v1/prices` serves its price and decimals under the first, with
+    /// the first coin's symbol rule, so the two share decimals. A twinned
+    /// coin is priced while the source names its twin's chain, whether or
+    /// not it names the coin's own. Unset, each coin is asked as itself.
+    #[arg(long, env = "STATS_PRICE_TWINS")]
+    pub stats_price_twins: Option<PathBuf>,
 
     /// The partners the campaign route answers, comma-separated
     /// `<partner>:<hex SHA-256 of its API key>`, each partner and hash
@@ -316,6 +336,46 @@ pub struct Config {
     /// no earlier campaign's.
     #[arg(long, env = "CAMPAIGN_PERSON_SECRET", hide_env_values = true)]
     pub campaign_person_secret: Option<PersonSecret>,
+}
+
+/// A setting that names a file of one value per line, and the file it
+/// names, when it is set.
+struct SettingFile<'a> {
+    setting: &'static str,
+    path: Option<&'a Path>,
+}
+
+impl<'a> SettingFile<'a> {
+    fn of(setting: &'static str, path: Option<&'a Path>) -> Self {
+        Self { setting, path }
+    }
+
+    /// The file's values, one per line, blank lines and lines starting with
+    /// `#` skipped; none when the setting is unset. A file that cannot be
+    /// read, or a line that does not parse, is refused, naming the setting,
+    /// the file and the line.
+    fn values<T>(&self) -> anyhow::Result<Vec<T>>
+    where
+        T: FromStr,
+        T::Err: fmt::Display,
+    {
+        let Some(path) = self.path else {
+            return Ok(Vec::new());
+        };
+        let setting = self.setting;
+        let text = fs::read_to_string(path)
+            .map_err(|e| anyhow::anyhow!("{setting} {}: {e}", path.display()))?;
+        text.lines()
+            .enumerate()
+            .map(|(index, line)| (index + 1, line.trim()))
+            .filter(|(_, line)| !line.is_empty() && !line.starts_with('#'))
+            .map(|(number, line)| {
+                line.parse().map_err(|e| {
+                    anyhow::anyhow!("{setting} {} line {number}: {e}", path.display())
+                })
+            })
+            .collect()
+    }
 }
 
 /// The API serving as a task, and the token that stops it.
@@ -506,6 +566,7 @@ impl Config {
         }
         let listed_tokens = self.listed_tokens()?;
         tracing::info!(tokens = listed_tokens.len(), "listed tokens read");
+        let twins = self.price_twins()?;
         let campaign = self.campaign()?;
         match &campaign {
             Some(campaign) => tracing::info!(
@@ -526,7 +587,7 @@ impl Config {
         let app = Service {
             campaign,
             api: api::AppState::new(store)
-                .pricing(Arc::new(Prices::new(self.price_source)))
+                .pricing(Arc::new(Prices::new(self.price_source).twins(twins)))
                 .listed_tokens(listed_tokens)
                 .fee_receivers(self.stats_fee_receivers)
                 .stats_timing(self.stats_ttl.into(), self.stats_deadline.into())
@@ -625,25 +686,24 @@ impl Config {
     /// is refused, so a deployment that meant to list tokens does not start
     /// without them.
     pub fn listed_tokens(&self) -> anyhow::Result<Vec<ListedAddress>> {
-        let Some(path) = &self.stats_listed_tokens else {
-            return Ok(Vec::new());
-        };
-        let text = fs::read_to_string(path).map_err(|e| {
-            anyhow::anyhow!("STATS_LISTED_TOKENS {}: {e}", path.display())
-        })?;
-        text.lines()
-            .enumerate()
-            .map(|(index, line)| (index + 1, line.trim()))
-            .filter(|(_, line)| !line.is_empty() && !line.starts_with('#'))
-            .map(|(number, line)| {
-                line.parse().map_err(|e| {
-                    anyhow::anyhow!(
-                        "STATS_LISTED_TOKENS {} line {number}: {e}",
-                        path.display()
-                    )
-                })
-            })
-            .collect()
+        SettingFile::of("STATS_LISTED_TOKENS", self.stats_listed_tokens.as_deref())
+            .values()
+    }
+
+    /// The coins `STATS_PRICE_TWINS` prices as their twins, or none when it
+    /// is unset. A file that cannot be read, a line that is not two coins,
+    /// a coin given two twins, or a twin with a twin of its own is refused,
+    /// so a deployment that meant to price its coins does not start without
+    /// them.
+    pub fn price_twins(&self) -> anyhow::Result<PriceTwins> {
+        const SETTING: &str = "STATS_PRICE_TWINS";
+        let twins: Vec<PriceTwin> =
+            SettingFile::of(SETTING, self.stats_price_twins.as_deref()).values()?;
+        let coins = twins.len();
+        let twins =
+            PriceTwins::of(twins).map_err(|e| anyhow::anyhow!("{SETTING}: {e}"))?;
+        tracing::info!(coins, "price twins read");
+        Ok(twins)
     }
 
     /// The read pool, connected: `connect`, not `connect_and_migrate`, since

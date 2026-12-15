@@ -32,6 +32,7 @@ use usernames_core::{
     },
     ens::ChainName,
     indexer::{
+        Finality,
         Indexer,
         IndexerConfig,
         RpcUrlSetting,
@@ -90,6 +91,21 @@ pub struct Config {
     #[arg(long, env = "CONFIRMATIONS", default_value_t = 5)]
     pub confirmations: u64,
 
+    /// The rule for the chain's final block, which `/v1/status` serves as
+    /// `finalBlock`. `count`: `CONFIRMATIONS` behind the head. `safe` and
+    /// `finalized`: also no further than the block the node tags so; an
+    /// endpoint that answers no such block refuses the start.
+    #[arg(long, env = "FINALITY", default_value_t = Finality::Count)]
+    pub finality: Finality,
+
+    /// Under a `FINALITY` tag, how old the tagged block may be: `1h`. A
+    /// poll that finds it older renews no report, as with a stale head. It
+    /// has to exceed the tag's distance behind the head on a healthy chain,
+    /// plus the chain's longest gap between blocks: an OP Stack chain's
+    /// `finalized` block runs up to about 28 minutes old.
+    #[arg(long, env = "FINALITY_MAX_AGE", default_value = "1h", value_parser = humantime::parse_duration)]
+    pub finality_max_age: Duration,
+
     /// The poll cycle, and the retry delay after a failure: `5s`, `1500ms`.
     #[arg(long, env = "POLL_INTERVAL", default_value = "5s", value_parser = humantime::parse_duration)]
     pub poll_interval: Duration,
@@ -141,6 +157,8 @@ impl Config {
         let config = IndexerConfig {
             contracts,
             confirmations: self.confirmations,
+            finality: self.finality,
+            finality_max_age: self.finality_max_age()?,
             poll_interval: self.poll_interval()?,
             max_block_range: self.max_block_range,
             max_log_addresses: self.max_log_addresses,
@@ -200,6 +218,8 @@ impl Config {
         let chain_id = i64::try_from(reported).map_err(|_| {
             anyhow::anyhow!("chain id {reported} does not fit in a BIGINT")
         })?;
+        // Every poll asks the tag; a node without one would stall the loop.
+        self.finality.tagged(provider).await.context("FINALITY")?;
         // An older registry's events would be misread.
         contracts
             .check_registry(provider)
@@ -226,6 +246,19 @@ impl Config {
              back to back"
         );
         Ok(self.poll_interval)
+    }
+
+    /// How old a `FINALITY` tag may be: `FINALITY_MAX_AGE`, refused under a
+    /// second, the unit block times are kept in, where every poll would find
+    /// the tag stale and renew no report.
+    pub fn finality_max_age(&self) -> anyhow::Result<Duration> {
+        anyhow::ensure!(
+            self.finality_max_age >= Duration::from_secs(1),
+            "FINALITY_MAX_AGE ({}) is under a second, the unit block times are \
+             kept in; every poll would find the tagged block stale",
+            humantime::format_duration(self.finality_max_age)
+        );
+        Ok(self.finality_max_age)
     }
 
     /// How long readers may trust a report: `STALE_AFTER`, or four poll

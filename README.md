@@ -66,24 +66,27 @@ indexer's settings.
 | `CHAIN_ID` | indexer | unset | Refuse to start unless the RPC reports this chain id. The API takes none: it serves every chain the store holds, and a request narrows with `?chain=` |
 | `CHAIN_NAMES` | indexer | — | Required. The names this chain goes by in an ENS name, comma-separated: the `base` in `alice.x.base.handles.link`. Labels only, never a platform key. Written to the store at every start for the gateway to read; a name belongs to one chain across the store, and declaring one another chain holds refuses to start |
 | `CONFIRMATIONS` | indexer | `5` | Blocks behind the head to stay (shallow-reorg protection) |
+| `FINALITY` | indexer | `count` | The rule for the chain's final block, which `/v1/status` serves as `finalBlock`; the loop commits `CONFIRMATIONS` deep under every rule. `count`: `CONFIRMATIONS` behind the head. `safe` or `finalized`: also no further than the block the chain's node tags so, read beside the head every poll. An endpoint that answers no such block refuses to start. A reorg rolls the index back to the newest kept block the chain still holds, at most to the kept block at or below the final one; replacing that one too stops the chain until a replay. Under `count` the final block is the commit target, so only its hash is kept, and a reorg deeper than `CONFIRMATIONS` stops the chain until a `SHAPE_VERSION` bump or a new database replays it |
+| `FINALITY_MAX_AGE` | indexer | `1h` | Under a `FINALITY` tag, how old the tagged block may be. A poll that finds it older renews no report, as with a stale head. At least a second, and must exceed the tag's distance behind the head on a healthy chain plus the chain's longest gap between blocks. On healthy chains `finalized` ran 13 to 19 minutes old on Ethereum and Arbitrum, and up to 26 minutes on Base and 28 on Optimism Sepolia, whose `finalized` waits for L1 finality and the batcher |
 | `POLL_INTERVAL` | indexer | `5s` | The poll cycle, and the retry delay after a failure; above zero. See [Polling](#polling) |
 | `STALE_AFTER` | indexer | four poll intervals + 1m | How long readers may trust this indexer's last report; the ENS gateway refuses this chain once it expires. Must exceed `POLL_INTERVAL` and the chain's longest gap between blocks, from a second to a year. Half of it also bounds every RPC call, and a head block older than it ends the poll unreported |
 | `MAX_BLOCK_RANGE` | indexer | `10000` | Largest `eth_getLogs` window |
 | `MAX_LOG_ADDRESSES` | indexer | `10` | Most contracts one `eth_getLogs` filter names; a window over more is read with one call per this many. publicnode refuses more than 10; `0` is refused |
 | `START_BLOCK` | indexer | unset | Where a FRESH scan starts — consulted only when no cursor exists (new database, or right after a re-index). Unset means the deployment block is found by binary search over `eth_getCode`; only a successful detection is cached, and an RPC failure mid-search retries next cycle |
 | `LISTEN_ADDR` | api | `127.0.0.1:8080` | Read-API listen address |
-| `PRICE_SOURCE` | api | `defillama` | Where `/v1/stats` reads USD prices: `defillama`, which prices from `coins.llama.fi` and lists chains at `api.llama.fi/v2/chains`. A chain is priced when the list has its chain id, named by its entry's `name` lowercased; a testnet is not listed, so its tokens count under `other`. A token priced with confidence 0.9 or more is named and valued; every other token's movements count together under `other`, without an amount: anybody can write a token. A failed chain list keeps the last one |
+| `PRICE_SOURCE` | api | `defillama` | Where `/v1/stats` reads USD prices: `defillama`, which prices from `coins.llama.fi` and lists chains at `api.llama.fi/v2/chains`. A chain is priced when the list has its chain id, named by its entry's `name` lowercased; a name the list gives two chain ids prices neither, and a testnet is not listed, so its tokens count under `other` unless `STATS_PRICE_TWINS` prices them. A token priced with confidence 0.9 or more, dated at most five minutes past the API's clock, is named and valued; every other token's movements count together under `other`, without an amount: anybody can write a token. A failed chain list keeps the last one |
 | `STATS_TTL` | api | `5m` | How long `/v1/stats` serves one computation, and how long a client may keep a `/v1/prices` answer. Each computation reads whole tables; a longer time spares a large database |
 | `STATS_DEADLINE` | api | `30s` | How long one `/v1/stats` computation may take. Requests wait behind it; past it the computation fails and the next request tries again |
 | `STATS_FEE_RECEIVERS` | api | unset | The registration fee receivers `/v1/stats` names, comma-separated `<chain id>:<address>` pairs. Every other receiver's fees count together under `other`, with their amount: a bind may name any receiver. `feeIncome.collected` counts these receivers and each chain's current referral splitter; a replaced splitter's past fees count only while it is listed here |
-| `STATS_LISTED_TOKENS` | api | unset | A file of the tokens the deployment's site lists, one `<chain id>:<address>` per line, read at start; blank lines and lines starting with `#` are skipped, and a file that cannot be read or a line that does not parse refuses the start. Each is asked a price whether the escrow moved it or not, and kept beside the most moved without taking their places, so `/v1/prices` serves every one the source prices with confidence. Unset, only tokens the escrow moved are asked |
-| `METRICS_ADDR` | api | `127.0.0.1:9090` | Where `GET /metrics` listens, apart from the read API; a cluster sets `0.0.0.0:9090` for its scraper: `balances_calls_total`, the paid calls `/v1/balances` made, and `balances_budget_refusals_total`, the calls its budget refused, by the `bucket` (`client` or `shared`) that refused |
+| `STATS_LISTED_TOKENS` | api | unset | A file of the tokens the deployment's site lists, one `<chain id>:<address>` per line, read at start; blank lines and lines starting with `#` are skipped, and a file that cannot be read or a line that does not parse refuses the start. Each is asked a price whether the escrow moved it or not, and kept beside the most moved without taking their places, so `/v1/prices` serves every one the source prices with confidence. These tokens and each chain's own coin are the only ones served with the source's `symbol`. Unset, only tokens the escrow moved are asked |
+| `STATS_PRICE_TWINS` | api | unset | A file of coins priced as another coin, one `<chain id>:<address> <chain id>:<address>` per line, read at start, such as a testnet coin and the mainnet coin it stands for: `11155111:0xEeee…EEeE 1:0xEeee…EEeE` prices Sepolia's coin as Ethereum's. Blank lines and lines starting with `#` are skipped; a file that cannot be read, a line that is not two coins, a coin given two twins, or a twin that has a twin of its own refuses the start. The source is asked for the second coin, and `/v1/stats`, `/v1/prices` and the escrow lists value the first at its price and decimals, so a coin and its twin share decimals, under the first's chain and address, with the first's symbol rule. A twinned coin is priced while the source lists its twin's chain, whether or not it lists the coin's own; a coin without a twin on an unlisted chain counts under `other`. Unset, each coin is asked as itself |
+| `METRICS_ADDR` | api | `127.0.0.1:9090` | Where `GET /metrics` listens, apart from the read API; a cluster sets `0.0.0.0:9090` for its scraper: `balances_calls_total`, the paid calls `/v1/balances` made, `balances_budget_refusals_total`, the calls its budget refused, by the `bucket` (`client` or `shared`) that refused, and `balances_failures_total`, the reads that met each `kind` of failure, one count per read and kind: a page that failed (`http`, `too_large`, `shape`, `url`), a network a page reported it could not read (`partial`), a balance that did not parse or a token two rows gave different balances (`balance`), a row or page error labelled with a network no configured one has (`label`), or a read that ended without an answer (`stopped`); every labelled series starts at 0 |
 | `ALCHEMY_DATA_KEY` | api | unset | The Alchemy Data API key `/v1/balances` reads with: the key alone, never a URL. It travels only in the path of the call to `api.g.alchemy.com`, and no log line holds it. Unset, every covered chain answers `unavailable` and the API still starts |
 | `BALANCES_NETWORKS` | api | unset | The Alchemy network of each chain `/v1/balances` reads, comma-separated `<chain id>=<network>` pairs such as `1=eth-mainnet,8453=base-mainnet`, at most 20 (one call reads them all). A chain or network named twice refuses the start. A chain the store holds without a pair answers `notCovered` |
 | `BALANCES_CALLS_PER_MONTH` | api | `125000` | The paid calls `/v1/balances` may make in 30 days, per process, refilled evenly; set it beside the replica count so their sum stays inside the plan |
 | `BALANCES_BURST` | api | `15` | The paid calls `/v1/balances` may make back to back, per process |
-| `BALANCES_CLIENT_CALLS_PER_HOUR` | api | `5` | The answers one client may have read in an hour, back to back, before the shared bucket. A client is the address Cloudflare names in `CF-Connecting-IP`, an IPv6 one by its /48; requests without it share one share. Charged only when an answer is about to call; addresses are held in memory and never logged |
-| `BALANCES_MAX_PAGES` | api | `3` | The pages one `/v1/balances` answer may read, each a paid call; pages left unread mark it `complete: false` |
+| `BALANCES_CLIENT_CALLS_PER_HOUR` | api | `5` | The paid calls one client may cause in an hour, each page of an answer counted, back to back, before the shared bucket. A client is the address Cloudflare names in `CF-Connecting-IP`, an IPv6 one by its /48; requests without it share one share. Charged at each call; addresses are held in memory and never logged |
+| `BALANCES_MAX_PAGES` | api | `3` | The pages one `/v1/balances` answer may read, each a paid call charged to the client's share and the shared bucket; pages left unread, the cap or a spent share, mark it `complete: false` |
 | `BALANCES_CACHE_TTL` | api | `60s` | How long a `/v1/balances` answer whose every chain was read, to its last page or to `BALANCES_MAX_PAGES`, is served again, per process, and how long a client may keep it |
 | `BALANCES_TIMEOUT` | api | `12s` | How long one `/v1/balances` answer's calls may take together; shorter than `REQUEST_TIMEOUT`, or the API does not start. Pages it leaves unread mark the answer `complete: false` |
 
@@ -92,8 +95,14 @@ indexer's settings.
 Every `POLL_INTERVAL` the indexer reads the head block with
 `eth_getBlockByNumber` and commits the blocks past the cursor that are
 `CONFIRMATIONS` deep, in `eth_getLogs` windows of up to `MAX_BLOCK_RANGE`
-blocks. A poll whose head has not passed the cursor's confirmation depth asks
-for no logs. Each poll costs one head read, plus one `eth_getLogs` call per
+blocks. That block is the target; a poll whose target has not passed the
+cursor asks for no logs. It also records the chain's final block under
+`FINALITY`. Each poll costs one head read, two under a tag, one block read
+to compare the last kept hash with the chain (none when that block is the
+head or its parent), one block read per committed window whose hash is kept
+(none when its end is the head or its parent),
+one more before the next window of the same poll to compare it, one per block
+holding a watched event in such a window, plus one `eth_getLogs` call per
 `MAX_BLOCK_RANGE` newly confirmed blocks and per `MAX_LOG_ADDRESSES` watched
 contracts, so a longer interval batches more
 blocks into each call at the price of a later index. An RPC error, a call
@@ -101,13 +110,17 @@ left unanswered for half of `STALE_AFTER`, or a head block whose timestamp is
 older than `STALE_AFTER` ends the session without renewing the report, and
 the next one resumes from the cursor. The last is a node that still answers
 but stopped following its chain, or a chain that makes blocks only on demand:
-set `STALE_AFTER` past the chain's longest gap between blocks.
+set `STALE_AFTER` past the chain's longest gap between blocks. Under a
+`FINALITY` tag, a tagged block older than `FINALITY_MAX_AGE` ends the session
+the same way: a chain that stopped finalizing, or an endpoint serving an old
+tag, would otherwise keep the report fresh with a final block that no longer
+moves.
 
 ## API
 
 | Endpoint | Answers |
 |---|---|
-| `GET /v1/resolve/handle/{platform}/{handle}` | The wallet a handle resolves to (`resolveHandle`) on each chain it is bound on, each with the id node it pairs with. The handle is hashed here into its node |
+| `GET /v1/resolve/handle/{platform}/{handle}` | The wallet a handle resolves to (`resolveHandle`) on each chain it is bound on, each with the id node it pairs with and the `block` of its last bind, a re-proof included. The handle is hashed here into its node. `?view=final` answers only from chains whose newest binding is at or below their `finalBlock`; a chain with a newer binding, or no final block yet, answers nothing, and names each such chain in `withheld`; a holder read across chains is complete only while `withheld` is empty. When no final binding answers while such a chain exists, the refusal is `handle_not_final` |
 | `GET /v1/resolve/handle-node/{handleNode}` | The same, by node |
 | `GET /v1/resolve/id-node/{idNode}` | The wallet an id node resolves to (`resolveId`) on each chain it is bound on, each with the handle node that account holds now. The client hashes the id (`libid-identity`, or `idNode` in `@libid/contracts`) and sends its node |
 | `GET /v1/resolve/address/{address}` | Every identity a wallet proved on every chain, by id node, with `resolves`, and `published` on the one whose handle is the wallet's name (`primaryHandleOf`) |
@@ -122,11 +135,11 @@ set `STALE_AFTER` past the chain's longest gap between blocks.
 | `GET /v1/escrow/refundable/{address}?before=&limit=` | What the address sent that nobody has claimed yet, each contribution with its `refundableAt`: when `refund` opens for it |
 | `GET /v1/escrow/handle/{platform}/{handle}?before=&limit=` | What a handle holds, token by token, and its holder; `/v1/escrow/node/{node}` by node |
 | `GET /v1/escrow/unclaimed?token=0x…&before=&limit=` | Every slot still holding something, bound or not: token by token, descending, the largest amount first within each |
-| `GET /v1/escrow/totals/{address}` | Unclaimed totals per chain and token, unpaged: `claimable`, what `claim` pays the address now, and `awaiting`, what binding its handles on that chain makes claimable, each the sum of the matching list, and on the coin `referrals`, the referral shares the escrow holds inside each. Only each chain's own coin and the tokens `/v1/stats` prices are summed, so a spam token anyone can deposit cannot grow the answer or the read; the paged lists show every token. Each `amount` (a decimal string, which may pass a `uint256`) carries `value` and `usd` when priced, the token its `symbol` and `decimals`, each chain its USD sums and the answer theirs across chains, at the `pricedAt` the escrow lists name. A chain or token where nothing is held is absent; the coin comes first |
-| `GET /v1/balances/{address}` | What the address holds now on every chain the store holds, read from Alchemy's Token Balances By Wallet in one call across the `BALANCES_NETWORKS`: per chain, its coin (EIP-7528 `0xEeee…EEeE`) first, then by token, the `STATS_LISTED_TOKENS` and the other tokens `/v1/stats` prices; any other token and a zero balance are left out, and a listed token keeps its place without `value` and `usd` while it has no price. Each `balance` is token units as a decimal string; a priced token also carries its `symbol` and `decimals`, and `value` and `usd` at `pricedAt`, and an unpriced one, a listed token while the price source is down included, carries none of them, so a client takes a listed token's decimals from its own token list. Each chain's `status` is `ok`, `failed` (the call or its network failed), `notCovered` (no network for it) or `unavailable` (no key, or the budget is spent, so nothing was called); the answer is 200 for any address. `complete` is false when pages were left unread or a chain was not read; when true, an absent coin or listed token is zero. The address is `0x` and 40 hex digits, any case, else 400 `invalid_address`. An answer whose every chain is `ok` or `notCovered`, read to its last page or to `BALANCES_MAX_PAGES`, is served from the process's cache for `BALANCES_CACHE_TTL` with `Cache-Control: public, max-age=<seconds>`; any other is `no-store`. One address is read once however many ask while it is read. Alchemy receives the address, the network names and the cluster's address, never a visitor's header |
-| `GET /v1/stats` | Users (wallets that linked, sent through the escrow or claimed, but no chain's referral splitter, whose share deposits and forwards still count as such) and new users across every chain, a wallet counted once, in total. Per chain, in total: users, links and live handles per platform, registration fees, escrow deposits, forwards, claims and refunds, and onboarding claims (deposits to a handle nobody held, claimed after its holder linked). Token movements are listed per token for the chain's own coin and every token DefiLlama prices with confidence, and together under `other` for every other token, with a count only. Fees are listed per receiver for the `STATS_FEE_RECEIVERS`, and together under `other` for every other receiver, with a count and an amount: every fee is paid in the chain's own coin, and a bind may name any receiver. `feeIncome` gives the fees the deployment collected and the referrers' shares of them, each a count and a sum in the chain's coin: `collected`, every fee paid to a `STATS_FEE_RECEIVERS` receiver or to the chain's referral splitter, listed or not, gross and counted once; `forwarded` and `escrowed`, the paid referral shares the escrow forwarded to the referrer's holder or held for its node at the bind, claimed since or not. What the deployment kept is `collected` less both. `awaitingClaim` is the escrowed shares still held now. On a chain without a splitter the shares are zero. Amounts are token units as decimal strings; a priced token also carries its symbol, decimals, the amount after decimals and its USD value, and each list its USD sum, all valued at the prices of `pricedAt`. `total.payments` sums deposits and forwards across chains in USD and counts those in unpriced tokens; `total.feeIncome` sums `collected`, and `forwarded` with `escrowed` as `shared`, in USD at each chain coin's price, and counts the fees and shares on chains whose coin is unpriced. Each USD figure truncates to the cent on its own, so a sum can differ from its parts by a cent or two. It reads the rollups' totals, never the journal or the days, and the held referral shares through their partial index, and asks the price source for each chain's coin, the `STATS_LISTED_TOKENS`, the tokens priced before and the 40 most moved others: its work grows with chains, platforms, the tokens the escrow saw and named receivers, and with the live handles, not with events or days. One computation is served for `STATS_TTL`, stopped by the database after `STATS_DEADLINE`; `computedAt` says when it was taken. After a failed computation, requests answer 503 `stats_backing_off` at once for `STATS_DEADLINE`, and the first one after that computes again. It answers one row per chain and platform, named receiver, named token and flow, and one `other` per chain for fees and per chain and flow |
+| `GET /v1/escrow/totals/{address}` | Unclaimed totals per chain and token, unpaged: `claimable`, what `claim` pays the address now, and `awaiting`, what binding its handles on that chain makes claimable, each the sum of the matching list, and on the coin `referrals`, the referral shares the escrow holds inside each. Only each chain's own coin and the tokens `/v1/stats` prices are summed, so a spam token anyone can deposit cannot grow the answer or the read; the paged lists show every token. Each `amount` (a decimal string, which may pass a `uint256`) carries `value` and `usd` when priced, the token its `decimals` and, for the chain's own coin or a `STATS_LISTED_TOKENS` token, its `symbol`, each chain its USD sums and the answer theirs across chains, at the `pricedAt` the escrow lists name. A chain or token where nothing is held is absent; the coin comes first |
+| `GET /v1/balances/{address}` | What the address holds now on every chain the store holds, read from Alchemy's Token Balances By Wallet in one call across the `BALANCES_NETWORKS`: per chain, its coin (EIP-7528 `0xEeee…EEeE`) first, then by token, the `STATS_LISTED_TOKENS` and the other tokens `/v1/stats` prices; any other token and a zero balance are left out, and a listed token keeps its place without `value` and `usd` while it has no price. Each `balance` is token units as a decimal string; a priced token also carries its `decimals`, and `value` and `usd` at `pricedAt`, and for the chain's own coin or a `STATS_LISTED_TOKENS` token its `symbol`, and an unpriced one, a listed token while the price source is down included, carries none of them, so a client takes a listed token's decimals from its own token list. Each chain's `status` is `ok`, `failed` (the call or its network failed; a page error naming no covered network fails every covered one, a row or page error labelled with a network no configured one has fails each covered network no row named, and a token two rows give different balances fails its network), `notCovered` (no network for it) or `unavailable` (no key, or the budget is spent, so nothing was called); the answer is 200 for any address. `complete` is false when pages were left unread; when true, an absent coin or listed token on an `ok` chain is zero, and on a chain that is not `ok` an absent token is unknown. The address is `0x` and 40 hex digits, any case, else 400 `invalid_address`. An answer whose every chain is `ok` or `notCovered`, read to its last page or to `BALANCES_MAX_PAGES`, is served from the process's cache for `BALANCES_CACHE_TTL` with `Cache-Control: public, max-age=<seconds>`; any other is `no-store`. One address is read once however many ask while it is read. Alchemy receives the address, the network names and the cluster's address, never a visitor's header |
+| `GET /v1/stats` | Users (wallets that linked, sent through the escrow or claimed, but no chain's referral splitter, whose share deposits and forwards still count as such) and new users across every chain, a wallet counted once, in total. Per chain, in total: users, links and live handles per platform, registration fees, escrow deposits, forwards, claims and refunds, and onboarding claims (deposits to a handle nobody held, claimed after its holder linked). Token movements are listed per token for the chain's own coin and every token DefiLlama prices with confidence, and together under `other` for every other token, with a count only. Fees are listed per receiver for the `STATS_FEE_RECEIVERS`, and together under `other` for every other receiver, with a count and an amount: every fee is paid in the chain's own coin, and a bind may name any receiver. `feeIncome` gives the fees the deployment collected and the referrers' shares of them, each a count and a sum in the chain's coin: `collected`, every fee paid to a `STATS_FEE_RECEIVERS` receiver or to the chain's referral splitter, listed or not, gross and counted once; `forwarded` and `escrowed`, the paid referral shares the escrow forwarded to the referrer's holder or held for its node at the bind, claimed since or not. What the deployment kept is `collected` less both. `awaitingClaim` is the escrowed shares still held now. On a chain without a splitter the shares are zero. Amounts are token units as decimal strings; a priced token also carries its decimals, the amount after decimals and its USD value, the chain's own coin and each `STATS_LISTED_TOKENS` token its symbol too, and each list its USD sum, all valued at the prices of `pricedAt`. `total.payments` sums deposits and forwards across chains in USD and counts those in unpriced tokens; `total.feeIncome` sums `collected`, and `forwarded` with `escrowed` as `shared`, in USD at each chain coin's price, and counts the fees and shares on chains whose coin is unpriced. Each USD figure truncates to the cent on its own, so a sum can differ from its parts by a cent or two. It reads the rollups' totals, never the journal or the days, and the held referral shares through their partial index, and asks the price source for each chain's coin, the `STATS_LISTED_TOKENS`, the tokens priced before and the 40 most moved others: its work grows with chains, platforms, the tokens the escrow saw and named receivers, and with the live handles, not with events or days. One computation is served for `STATS_TTL`, stopped by the database after `STATS_DEADLINE`; `computedAt` says when it was taken. After a failed computation, requests answer 503 `stats_backing_off` at once for `STATS_DEADLINE`, and the first one after that computes again. It answers one row per chain and platform, named receiver, named token and flow, and one `other` per chain for fees and per chain and flow |
 | `GET /v1/stats/days?chain=&before=&limit=` | The same counts per UTC day, newest first, for a chart: users and new users across every chain, or with `chain` that chain's day by day activity, its `feeIncome` included (a fee and its share on the bind's day; `awaitingClaim` is in the totals alone), tokens named and valued as in the `/v1/stats` answer being served, at its `pricedAt`. It needs that answer, so for `STATS_DEADLINE` after a failed computation it answers 503 `stats_backing_off` too. A day with nothing recorded is absent. `limit` defaults to 30, at most 366; `next` is the `before` of the next page. Read per request from the rollups, one index search per day and measure however many keys it names, with its own `computedAt`: a page answers at most `limit` days, each with one row per platform, named receiver, named token and flow, and one `other` for fees and per flow; across chains, two numbers per day. The day's events are `/v1/history/chain/{chain}?day=` |
-| `GET /v1/prices` | The USD prices the `/v1/stats` answer being served values its amounts at: per chain and token (the chain's own coin as EIP-7528 `0xEeee…EEeE`), by `chainId`, then `token`, each with its `symbol` (null when not plain text), `decimals`, `priceUsd`, USD per whole token as a decimal string at up to 18 places, and `pricedAt`, when the source priced it. Each `STATS_LISTED_TOKENS` token is listed whether the escrow moved it or not. A token without a confident price under a day old is absent; without a price source the list is empty. Served with `Cache-Control: public, max-age=<STATS_TTL in seconds>`. It needs that answer, so a failed computation answers its error, and for `STATS_DEADLINE` after it 503 `stats_backing_off`, both `Cache-Control: no-store` |
+| `GET /v1/prices` | The USD prices the `/v1/stats` answer being served values its amounts at: per chain and token (the chain's own coin as EIP-7528 `0xEeee…EEeE`), by `chainId`, then `token`, each with its `symbol` (null for any token other than the chain's own coin and the `STATS_LISTED_TOKENS`, and when not plain text), `decimals`, `priceUsd`, USD per whole token as a decimal string at up to 18 places, and `pricedAt`, when the source priced it. Each `STATS_LISTED_TOKENS` token is listed whether the escrow moved it or not. A token is absent unless its price is confident, under a day old and dated at most five minutes past the API's clock, so `pricedAt` can read up to five minutes past `computedAt`; without a price source the list is empty. Served with `Cache-Control: public, max-age=<STATS_TTL in seconds>`. It needs that answer, so a failed computation answers its error, and for `STATS_DEADLINE` after it 503 `stats_backing_off`, both `Cache-Control: no-store` |
 | `GET /v1/referral/code/{code}` | The handle a referral code names: `platform`, `handleNode`, `primaryHandle` (its text, only where a holder published it as its name), `handle` (its text once any chain disclosed it: a reveal, a publish, or a payment to it by text through the escrow; null while none has) and the `chains` it is bound on now. A code is the base58 of a bound node's first 8 to 32 bytes; it names the one node bound on any chain that those bytes start, retired or not. While two are, it names neither: 409 `code_ambiguous` |
 | `GET /v1/referral/node/{node}/code` | The same for a bound node, with the shortest `code` that names it: 8 bytes, or more where another bound node shares them |
 | `GET /v1/referrals/address/{address}?before=&limit=` | Every bind on any chain that named a handle the address holds as its referrer, newest first: the bind's `txHash`, the `referrer` handle on the platform its node is bound on, with the text any chain disclosed, read from the lowest chain id, the `binder` and its published `binderHandle` on that chain, the `fee` and the referrer's `share` (decimal strings), the `outcome` (`paid`, `self_referral`, `refused`), and for a paid share its `delivery`: `forwarded` to the holder, or `held` in the escrow for the handle's claim, then `claimed` by its holder |
@@ -192,9 +205,10 @@ escrow's fee is 0, and for a deposit logged before the fee. A `forwarded`
 event has none: the escrow returns the fee of a deposit it pays through.
 
 Every escrow amount (claimable, awaiting, refundable, a handle's and the
-unclaimed list) of a token `/v1/stats` prices also carries its `symbol`,
-`decimals`, `value` (the amount after decimals, a decimal string) and `usd`,
-at the prices of the `/v1/stats` answer being served; the answer's
+unclaimed list) of a token `/v1/stats` prices also carries its `decimals`,
+`value` (the amount after decimals, a decimal string) and `usd`, and for the
+chain's own coin or a `STATS_LISTED_TOKENS` token its `symbol`, at the
+prices of the `/v1/stats` answer being served; the answer's
 `pricedAt` is that answer's `pricedAt`. Any other token answers raw units
 alone. The price source is asked at most once per `STATS_TTL`, by the
 `/v1/stats` computation every request shares: the request that finds the
@@ -235,7 +249,9 @@ the chain does.
 Errors share one envelope — `{ "error": { "code", "message" } }`. The `code`
 is stable and machine-readable; the prose is for humans and may be reworded.
 Resolution 404s distinguish `handle_not_bound` (on a known platform, whether
-or not anything was ever bound on it), `handle_retired`, `id_not_bound` and
+or not anything was ever bound on it), `handle_not_final` (under `?view=final`,
+a chain's newest bind or retirement there is not final yet, or the chain has
+no final block yet, as for one poll after an indexer restarts), `handle_retired`, `id_not_bound` and
 `handle_impossible` (text no circuit hashes); a referral code is `code_not_issued` (404) or
 `code_ambiguous` (409); `not_synced` is the 503 before the first window,
 and `stale` the 503 of a request for one chain (`?chain=`, or the chain in
@@ -361,6 +377,7 @@ nobody used:
       "referralSplitter": "0x5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b",
       "lastIndexedBlock": 200000,
       "chainHeadBlock": null,
+      "finalBlock": null,
       "lagBlocks": 0,
       "indexerReportedAt": 1796257382,
       "reportValidFor": 120,
@@ -638,9 +655,11 @@ interleaving.
 Bump `SHAPE_VERSION` (in `db.rs`) when what the indexer writes changes but
 the tables do not, such as a fold rule or a new value in an existing column:
 the next start clears that chain's rows — co-tenant chains untouched — and
-replays it from the deployment block. A change to the tables is a change to
-migration `001`, which needs no bump: it starts a new database (see
-**Database** under Deploying). The stored version
+replays it from the deployment block. A change to the tables is a new
+migration after the last one, which the running database takes in place at
+the next start and which needs no bump (see **Database** under Deploying).
+A replay is only for data the index lacks; the change that needs one names
+that data and the replay's cost. The stored version
 also lists every `KnownPlatform`, so a build that learns a platform replays
 too, and keeps that platform's disclosed text. Changing
 `IDENTITY_REGISTRY_ADDRESS`, `HANDLE_ESCROW_ADDRESS` or
@@ -663,12 +682,22 @@ without pushing so packaging cannot rot:
 `HandleEscrow` of the libid-contracts release `Cargo.toml` pins, from the
 registry's deployment block or from `START_BLOCK`. It refuses a registry
 whose `nodeKeyed()` does not answer true, and a database whose applied
-migrations differ from its own. The whole schema is one migration,
-`crates/usernames-core/migrations/001_schema.sql`: a release that changes it
-edits `001` and runs on a new empty database, where every chain replays from
-its deployment block. To reuse a refused database instead, stop every process
-on it and run `DROP SCHEMA names CASCADE; DROP TABLE _sqlx_migrations;`
-first; that keeps `pg_trgm`, which a least-privilege role cannot create.
+migrations differ from its own. The schema is the migrations in
+`crates/usernames-core/migrations/`, applied in order at every start: a
+release that changes the tables adds the next one, and the database takes it
+in place, with no replay. An applied migration never changes, and once a
+database applied one, an image without it refuses that database: the way
+back from a bad migration is a release that fixes forward. Every older
+indexer on a database stops before the first one of such a release starts:
+an older indexer leaves the new columns out, so a statement that inserts a
+row (a bind's upsert too) fails on a column the migration made required,
+while a plain update (a retirement) lands and leaves those columns stale,
+which the new release then serves as current. The release's API starts
+after its indexer migrated the database: it reads the new columns. `001`'s
+opening comment predates this rule; its bytes stay as released databases
+applied them. To reuse a refused database instead, stop every process on it
+and run `DROP SCHEMA names CASCADE; DROP TABLE _sqlx_migrations;` first; that
+keeps `pg_trgm`, which a least-privilege role cannot create.
 
 A release that reads a new HandleEscrow event shape goes out before the
 escrow's proxy is upgraded to the code that logs it: deploy it, let every
@@ -699,8 +728,21 @@ compose Postgres — set `RPC_URL` and `IDENTITY_REGISTRY_ADDRESS` in
   `libid-identity` carries. A platform this build does not know is reachable
   by node only.
 - **Reorgs**: the loop commits nothing above `CONFIRMATIONS` blocks behind
-  the head; there is no rollback. On a chain with deeper reorgs, raise the
-  setting.
+  the head. It keeps the hash of each committed window's last block, down to
+  the newest at or below the final block, and each poll compares the newest
+  with the chain. A chain with a cursor and no kept hash, as an upgrade from
+  a release before `names.blocks` leaves it, first keeps the hash of its
+  cursor, or of its final block when that is lower, and then indexes the
+  blocks above that one again: under a `FINALITY` tag, once per chain, a
+  rollback that replays its journal. On a difference it walks back to the
+  newest kept block the chain still holds and, in one transaction, deletes
+  the journal above it,
+  rebuilds every projection and the stats rollups from the journal that
+  remains, and withdraws the protocol values until the next read. A reorg
+  that also replaced the kept block at or below the final block stops the
+  chain with a window error naming the blocks replaced; it needs a replay,
+  which a `SHAPE_VERSION` bump or a new database starts.
+  A rollback replays the whole journal, about as long as indexing it took.
 - **Unknown platforms** index fine (events are self-describing), but their
   disclosed text cannot be checked, so it is not stored, and they cannot be
   asked by text, until `KnownPlatform` (`crates/usernames-core/src/nodes.rs`)

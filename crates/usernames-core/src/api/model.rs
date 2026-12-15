@@ -62,6 +62,9 @@ pub struct ErrorBody {
 pub enum ErrorCode {
     /// No chain in scope binds the handle.
     HandleNotBound,
+    /// Under `?view=final`: no final binding answers, and a chain in scope
+    /// holds a newer bind or retirement of the handle that is not final yet.
+    HandleNotFinal,
     /// The handle was bound and retired: it no longer resolves.
     HandleRetired,
     /// No chain in scope binds the account.
@@ -142,6 +145,11 @@ pub struct ChainStatus {
     pub last_indexed_block: Option<u64>,
     /// The chain head as the indexer last saw it.
     pub chain_head_block: Option<u64>,
+    /// The newest block the chain's `FINALITY` rule called final at the
+    /// indexer's last look: `CONFIRMATIONS` behind the head under `count`,
+    /// and no further than the node's `safe` or `finalized` block under a
+    /// tag. Absent before the first cycle.
+    pub final_block: Option<u64>,
     /// Blocks the cursor trails the target, the block the indexer last set
     /// out to reach, `CONFIRMATIONS` behind the head it saw; the number
     /// `/ens/status` reports and `ENS_MAX_LAG_BLOCKS` bounds. Small and
@@ -267,6 +275,9 @@ pub struct HandleBinding {
     pub id_node: B256,
     /// The handle's text, once this chain disclosed it.
     pub handle: Option<String>,
+    /// The block of the last bind at this node, a re-proof by the same holder
+    /// included; under `?view=final`, at or below the chain's `finalBlock`.
+    pub block: i64,
 }
 
 /// `GET /v1/resolve/handle/{platform}/{handle}` and
@@ -283,6 +294,11 @@ pub struct HandleResolution {
     pub handle_node: B256,
     /// One per chain, in chain order; never empty.
     pub bindings: Vec<HandleBinding>,
+    /// Under `?view=final`: the chains left out because their newest bind
+    /// or retirement at the node is not final yet, in chain order. A holder
+    /// read across chains is complete only while this is empty.
+    #[serde(default)]
+    pub withheld: Vec<i64>,
 }
 
 /// One chain's answer to `resolveId`.
@@ -1029,7 +1045,8 @@ pub struct TokenTotals {
     /// The token; EIP-7528 `0xEeee…EEeE` is the chain's own coin.
     pub token: Address,
     /// The token's symbol, as its creator wrote it: text to show, never
-    /// markup. Absent when unpriced or not plain.
+    /// markup. Listed tokens and chains' own coins only; absent for any
+    /// other token, when unpriced or when not plain.
     pub symbol: Option<String>,
     /// The token's decimals; absent when unpriced.
     pub decimals: Option<u8>,
@@ -1081,9 +1098,9 @@ pub struct AddressBalances {
     /// Unix seconds of the oldest price the balances are valued at, as in
     /// [`AddressTotals`]; absent when none is priced.
     pub priced_at: Option<i64>,
-    /// False when the provider had more pages than were read: a token that
-    /// is absent then is unread, not zero. When true, an absent coin or
-    /// listed token is zero, priced or not.
+    /// False when pages were left unread: a token that is absent then is
+    /// unread, not zero. When true, an absent coin or listed token on an `ok`
+    /// chain is zero, priced or not; on any other chain it is unknown.
     pub complete: bool,
     /// Every chain the API indexes, by chain id.
     pub chains: Vec<ChainBalances>,
@@ -1123,7 +1140,8 @@ pub struct TokenBalance {
     /// The token; EIP-7528 `0xEeee…EEeE` is the chain's own coin.
     pub token: Address,
     /// The token's symbol, as its creator wrote it: text to show, never
-    /// markup. Absent when unpriced or not plain.
+    /// markup. Listed tokens and chains' own coins only; absent for any
+    /// other token, when unpriced or when not plain.
     pub symbol: Option<String>,
     /// The token's decimals; absent when unpriced.
     pub decimals: Option<u8>,
@@ -1547,7 +1565,8 @@ pub struct TokenFlow {
     /// Distinct wallets that made them, as the list that holds this one
     /// names them.
     pub wallets: i64,
-    /// The token's name and `amount`'s worth; absent when unpriced.
+    /// `amount`'s worth, and for a listed token or the chain's coin its
+    /// symbol; absent when unpriced.
     #[serde(flatten)]
     pub priced: TokenValue,
 }
@@ -1558,7 +1577,8 @@ pub struct TokenFlow {
 #[serde(rename_all = "camelCase")]
 pub struct TokenValue {
     /// The token's symbol, as its creator wrote it: text to show, never
-    /// markup. Absent when not plain.
+    /// markup. Listed tokens and chains' own coins only; absent for any
+    /// other token or when not plain.
     pub symbol: Option<String>,
     /// The token's decimals.
     pub decimals: Option<u8>,
@@ -1588,7 +1608,8 @@ pub struct TokenPrice {
     /// The token; EIP-7528 `0xEeee…EEeE` is the chain's own coin.
     pub token: Address,
     /// The token's symbol, as its creator wrote it: text to show, never
-    /// markup. Absent when not plain.
+    /// markup. Listed tokens and chains' own coins only; absent for any
+    /// other token or when not plain.
     pub symbol: Option<String>,
     /// The token's decimals.
     pub decimals: u8,

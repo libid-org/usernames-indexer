@@ -8,6 +8,7 @@
   "referralSplitter": "0x5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b",
   "lastIndexedBlock": 100,
   "chainHeadBlock": 102,
+  "finalBlock": 97,
   "lagBlocks": 1,
   "indexerReportedAt": 1700000000,
   "reportValidFor": 60,

@@ -40,6 +40,10 @@ pub use self::{
     prices::{
         PriceSource,
         PriceSourceError,
+        PriceTwin,
+        PriceTwinError,
+        PriceTwins,
+        PriceTwinsError,
         Prices,
         KEPT_PER_CHAIN,
     },
@@ -76,6 +80,7 @@ use self::{
         HandleKey,
         PageParams,
         Param,
+        ViewFilter,
         SEARCH_PAGE,
     },
     stats::StatsCache,
@@ -90,6 +95,7 @@ use crate::{
         Search,
         SearchCursor,
         Store,
+        View,
     },
     lag::{
         Lag,
@@ -147,6 +153,7 @@ impl AppState {
     /// The same state, with `tokens` asked a price for whether the escrow
     /// moved them or not, each kept beside the [`KEPT_PER_CHAIN`] most moved,
     /// so `/v1/prices` serves each one the source prices with confidence.
+    /// These and each chain's own coin alone carry the source's symbol.
     pub fn listed_tokens(self, tokens: Vec<ListedAddress>) -> Self {
         Self {
             listed_tokens: tokens.into(),
@@ -259,13 +266,18 @@ impl AppState {
         &self,
         chain: Option<i64>,
         handle_node: B256,
+        view: View,
     ) -> Result<Json<HandleResolution>, ApiError> {
-        let rows = self.store.resolve_handle(chain, handle_node).await?;
+        let (rows, withheld) =
+            view.split(self.store.resolve_handle(chain, handle_node).await?);
         let Some(first) = rows.first() else {
-            return Err(ApiError::not_found(
-                ErrorCode::HandleNotBound,
-                "nothing is bound under this node",
-            ));
+            return Err(match withheld.is_empty() {
+                false => ApiError::handle_not_final(),
+                true => ApiError::not_found(
+                    ErrorCode::HandleNotBound,
+                    "nothing is bound under this node",
+                ),
+            });
         };
         let platform_id = first.platform_id;
         let bindings: Vec<HandleBinding> = rows
@@ -278,20 +290,25 @@ impl AppState {
                     ceremony_version: row.ceremony_version,
                     id_node: row.id_node,
                     handle: row.handle,
+                    block: row.block,
                 })
             })
             .collect();
         if bindings.is_empty() {
-            return Err(ApiError::not_found(
-                ErrorCode::HandleRetired,
-                "the handle was retired: its account proved a different handle",
-            ));
+            return Err(match withheld.is_empty() {
+                false => ApiError::handle_not_final(),
+                true => ApiError::not_found(
+                    ErrorCode::HandleRetired,
+                    "the handle was retired: its account proved a different handle",
+                ),
+            });
         }
         Ok(Json(HandleResolution {
             platform: nodes::Platform::known_of(platform_id),
             platform_id,
             handle_node,
             bindings,
+            withheld,
         }))
     }
 
@@ -380,6 +397,7 @@ impl ChainStatus {
             referral_splitter: state.referral_splitter,
             last_indexed_block: position.cursor,
             chain_head_block: state.head(),
+            final_block: state.final_block(),
             lag_blocks: position.lag_blocks(),
             indexer_reported_at: position.reported_at,
             report_valid_for: position.valid_for_seconds(),
@@ -415,32 +433,38 @@ async fn status(State(state): State<AppState>) -> Result<Json<Status>, ApiError>
     }))
 }
 
-/// `GET /v1/resolve/handle/{platform}/{handle}?chain=` — the wallet a handle
-/// resolves to, the way `resolveHandle` would answer it, on every chain it
-/// is bound on or the one named. The text is hashed here, by the platform's
-/// rules, into the node the chain keys.
+/// `GET /v1/resolve/handle/{platform}/{handle}?chain=&view=` — the wallet a
+/// handle resolves to, the way `resolveHandle` would answer it, on every
+/// chain it is bound on or the one named; under `view=final`, only where that
+/// binding is final. The text is hashed here, by the platform's rules, into
+/// the node the chain keys.
 async fn resolve_handle(
     State(state): State<AppState>,
     ApiPath((platform, handle)): ApiPath<(String, String)>,
     ApiQuery(filter): ApiQuery<ChainFilter>,
+    ApiQuery(viewed): ApiQuery<ViewFilter>,
 ) -> Result<Json<HandleResolution>, ApiError> {
     let platform = platform.parse_known_platform()?;
     let chain = filter.chain_id()?;
+    let view = viewed.view()?;
     state.synced(chain).await?;
     let handle_node = platform.handle_node(&handle)?;
-    state.handle_resolution(chain, handle_node).await
+    state.handle_resolution(chain, handle_node, view).await
 }
 
-/// `GET /v1/resolve/handle-node/{handleNode}?chain=` — the same, by node.
+/// `GET /v1/resolve/handle-node/{handleNode}?chain=&view=` — the same, by
+/// node.
 async fn resolve_handle_node(
     State(state): State<AppState>,
     ApiPath(handle_node): ApiPath<String>,
     ApiQuery(filter): ApiQuery<ChainFilter>,
+    ApiQuery(viewed): ApiQuery<ViewFilter>,
 ) -> Result<Json<HandleResolution>, ApiError> {
     let handle_node = handle_node.parse_node()?;
     let chain = filter.chain_id()?;
+    let view = viewed.view()?;
     state.synced(chain).await?;
-    state.handle_resolution(chain, handle_node).await
+    state.handle_resolution(chain, handle_node, view).await
 }
 
 /// `GET /v1/resolve/id-node/{idNode}?chain=` — the wallet an id node resolves

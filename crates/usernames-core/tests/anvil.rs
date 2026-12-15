@@ -196,6 +196,8 @@ async fn indexes_a_real_chain_end_to_end() {
     let config = indexer::IndexerConfig {
         contracts,
         confirmations: 1,
+        finality: indexer::Finality::Count,
+        finality_max_age: Duration::from_secs(30 * 60),
         poll_interval: Duration::from_millis(20),
         max_block_range: 2,
         max_log_addresses: NonZeroUsize::MIN,

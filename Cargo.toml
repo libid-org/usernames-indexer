@@ -25,6 +25,8 @@ hex = "0.4"
 hmac = "0.12"
 http-body-util = "0.1"
 humantime = "2"
+# Unicode properties a served token symbol is checked against.
+icu_properties = "2"
 # TEMPORARY: must name the first release with libID-contracts PR #157, which
 # 0.26.0 and earlier lack, when the [patch] below is dropped.
 libid-contracts = "0.25"

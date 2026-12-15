@@ -16,6 +16,7 @@ use std::{
 };
 
 use alloy::{
+    eips::BlockNumberOrTag,
     primitives::{
         Address,
         B256,
@@ -44,12 +45,14 @@ use usernames_core::{
     },
     db::{
         self,
+        ChainState,
         ChainStore,
         ChainWriter,
         Superseded,
         WriterLease,
     },
     indexer::{
+        Finality,
         Indexer,
         IndexerConfig,
         RpcUrl,
@@ -57,8 +60,6 @@ use usernames_core::{
     nodes::KnownPlatform,
 };
 
-mod relay;
-use relay::Relay;
 use usernames_fixtures::{
     database_url,
     libid::{
@@ -69,6 +70,7 @@ use usernames_fixtures::{
         Proof,
         Transacts,
     },
+    relay::Relay,
     ChainWatch,
     Reads,
     Seed,
@@ -108,6 +110,12 @@ fn x_proof(handle: &'static str) -> Proof {
 impl Chain {
     /// A fresh chain with id `chain_id` and its rows cleared.
     async fn start(chain_id: u64) -> Self {
+        Self::start_on(chain_id, Node::spawn(chain_id)).await
+    }
+
+    /// A fresh chain on `node`, whose chain id is `chain_id`, with its rows
+    /// cleared.
+    async fn start_on(chain_id: u64, node: Node) -> Self {
         let url = database_url();
 
         let pool = db::connect_and_migrate(&url).await.expect("database");
@@ -119,7 +127,6 @@ impl Chain {
         let indexer_pool = pool.named(&Self::indexer_session(chain_id)).await;
         let store = ChainStore::new(indexer_pool, chain_id as i64);
 
-        let node = Node::spawn(chain_id);
         let libid = Libid::deploy(&node.provider, node.accounts()[0]).await;
         // A few blocks of history, so the catch-up spans more than a window.
         node.provider.anvil_mine(Some(8), None).await.expect("mine");
@@ -151,6 +158,8 @@ impl Chain {
         IndexerConfig {
             contracts: self.libid.contracts(),
             confirmations,
+            finality: Finality::Count,
+            finality_max_age: Duration::from_secs(30 * 60),
             poll_interval: Duration::from_millis(100),
             max_block_range: 5,
             max_log_addresses: NonZeroUsize::MIN,
@@ -209,6 +218,33 @@ impl Chain {
                 reached(position.cursor) && reached(position.target)
             })
             .await;
+    }
+
+    /// The chain's row once the indexer has seen a head at `head` or past
+    /// it, has set a target at `target` or past it, and has committed
+    /// through that target.
+    async fn wait_for_catch_up(&self, head: u64, target: u64) -> ChainState {
+        ChainWatch::new(&self.pool, self.writer.store())
+            .await
+            .until(|state| {
+                let position = state.position();
+                state.head().is_some_and(|seen| seen >= head)
+                    && position.target.is_some_and(|at| at >= target)
+                    && position.cursor == position.target
+            })
+            .await
+    }
+
+    /// The number of the block the node tags `tag`.
+    async fn tagged(&self, tag: BlockNumberOrTag) -> u64 {
+        self.node
+            .provider
+            .get_block_by_number(tag)
+            .await
+            .expect("eth_getBlockByNumber")
+            .expect("the tagged block")
+            .header
+            .number
     }
 
     /// Who `handle` on X resolves to, or the refusal's status.
@@ -707,6 +743,122 @@ async fn logs_without_block_times_take_their_blocks_time() {
             .all(|time| *time == block.header.timestamp as i64),
         "{times:?} against {}",
         block.header.timestamp
+    );
+    chain.stop(running).await;
+}
+
+/// The finality suites' epoch: the node's `safe` block trails its head by
+/// this many blocks, its `finalized` block by twice as many.
+const EPOCH: u64 = 4;
+
+/// The count rule commits a bind once it is `CONFIRMATIONS` deep, while the
+/// node's finalized block still trails it, and calls that same block final.
+#[tokio::test]
+async fn the_count_rule_commits_and_calls_final_at_the_confirmation_depth() {
+    let mut chain = Chain::start_on(43191, Node::spawn_with_epoch(43191, EPOCH)).await;
+    let running = chain.run(chain.config(1));
+    let holder = chain.accounts()[0];
+
+    let bound = chain.bind("countedbind", holder).await;
+    chain.mine(1).await;
+    let head = chain.head().await;
+    let state = chain.wait_for_catch_up(head, head - 1).await;
+
+    assert!(chain.tagged(BlockNumberOrTag::Finalized).await < bound);
+    assert_eq!(state.position().target, Some(bound));
+    assert_eq!(state.final_block(), Some(bound));
+    assert_eq!(chain.resolve("countedbind").await, Ok(holder));
+    chain.stop(running).await;
+}
+
+/// Under `finalized`, the loop still commits a bind once it is
+/// `CONFIRMATIONS` deep, and the chain's final block stays at the node's
+/// finalized block until the node finalizes the bind's.
+#[tokio::test]
+async fn the_finalized_rule_sets_the_final_block_and_commits_at_the_confirmation_depth() {
+    let mut chain = Chain::start_on(43192, Node::spawn_with_epoch(43192, EPOCH)).await;
+    let running = chain.run(IndexerConfig {
+        finality: Finality::Finalized,
+        ..chain.config(1)
+    });
+    let holder = chain.accounts()[0];
+
+    let bound = chain.bind("finalizedbind", holder).await;
+    chain.mine(2).await;
+    let (head, finalized) = (
+        chain.head().await,
+        chain.tagged(BlockNumberOrTag::Finalized).await,
+    );
+    assert!(finalized < bound, "the bind is not final yet");
+    let state = chain.wait_for_catch_up(head, head - 1).await;
+    assert_eq!(state.position().target, Some(head - 1));
+    // The head and the tag are two reads: a poll can see the last block's
+    // head with the tag before it, so wait for a poll that saw both.
+    ChainWatch::new(&chain.pool, chain.writer.store())
+        .await
+        .until(|state| state.final_block() == Some(finalized))
+        .await;
+    assert_eq!(chain.resolve("finalizedbind").await, Ok(holder));
+
+    chain.mine(2 * EPOCH + 1).await;
+    let finalized = chain.tagged(BlockNumberOrTag::Finalized).await;
+    assert!(finalized >= bound, "the bind is final");
+    ChainWatch::new(&chain.pool, chain.writer.store())
+        .await
+        .until(|state| state.final_block() == Some(finalized))
+        .await;
+    chain.stop(running).await;
+}
+
+/// A node whose finalized block stops moving while its head keeps going:
+/// once that block is older than `FINALITY_MAX_AGE`, the loop stores why and
+/// renews the report no more, so the chain reads stale rather than caught up
+/// at the frozen block. The head it records keeps moving.
+#[tokio::test]
+async fn a_tagged_block_older_than_its_limit_lets_the_report_expire() {
+    // An epoch longer than the test: the finalized block stays at genesis.
+    let chain = Chain::start_on(43193, Node::spawn_with_epoch(43193, 1_000_000)).await;
+    chain
+        .node
+        .provider
+        .anvil_set_interval_mining(1)
+        .await
+        .expect("interval mining");
+    let stale_after = Duration::from_secs(4);
+    let running = chain.run(IndexerConfig {
+        finality: Finality::Finalized,
+        finality_max_age: Duration::from_secs(2),
+        stale_after,
+        ..chain.config(1)
+    });
+
+    let stalled = ChainWatch::new(&chain.pool, chain.writer.store())
+        .await
+        .until(|state| {
+            state
+                .window_error
+                .as_deref()
+                .is_some_and(|error| error.contains("older than FINALITY_MAX_AGE"))
+        })
+        .await;
+    let head = chain.head().await;
+    tokio::time::sleep(stale_after + Duration::from_secs(2)).await;
+
+    assert!(chain.head().await > head, "the head kept moving");
+    let expired = chain.writer.store().state().await.expect("the chain's row");
+    assert!(
+        expired
+            .position()
+            .valid_for
+            .is_none_or(|left| left < TimeDelta::zero()),
+        "{expired:?}"
+    );
+    assert_eq!(expired.window_error, stalled.window_error);
+    assert!(
+        expired
+            .head
+            .is_some_and(|recorded| recorded > i64::try_from(head).unwrap()),
+        "the recorded head moved past {head}: {expired:?}"
     );
     chain.stop(running).await;
 }

@@ -1,6 +1,6 @@
 -- Every row an indexer wrote for one chain into the read model, for a replay
 -- from the deployment block: the journal, the projections, the escrow's books,
--- the referrals and the histories, in one statement. Its stats rollups go
+-- the referrals, the histories and the kept block hashes, in one statement. Its stats rollups go
 -- beside it (stats_clear.sql).
 WITH events AS (DELETE FROM names.events WHERE chain_id = $1),
      ids AS (DELETE FROM names.ids WHERE chain_id = $1),
@@ -10,5 +10,6 @@ WITH events AS (DELETE FROM names.events WHERE chain_id = $1),
      escrow_refundable AS (DELETE FROM names.escrow_refundable WHERE chain_id = $1),
      address_events AS (DELETE FROM names.address_events WHERE chain_id = $1),
      handle_nodes AS (DELETE FROM names.handle_nodes WHERE chain_id = $1),
-     referrals AS (DELETE FROM names.referrals WHERE chain_id = $1)
+     referrals AS (DELETE FROM names.referrals WHERE chain_id = $1),
+     blocks AS (DELETE FROM names.blocks WHERE chain_id = $1)
 SELECT 1
