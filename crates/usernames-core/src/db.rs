@@ -361,14 +361,21 @@ impl Store {
 
 /// The migrations this crate owns, embedded at compile time, applied in order:
 /// a schema change is the next migration, which a database built by the
-/// earlier ones takes in place. A database that applied a migration this
-/// build lacks, or another version of one it has, is refused.
+/// earlier ones takes in place. A database that applied another version of a
+/// migration this build has is refused. One that applied a migration this
+/// build lacks is taken: a newer indexer on another chain applied it, and
+/// every migration leaves the tables an older writer can still write, so
+/// chains upgrade one at a time.
 ///
 /// Exposed because `sqlx::migrate!` resolves its path against the crate that
 /// invokes it, so anything outside this crate — a test in either binary —
 /// would have to spell a relative path back to here and would break the day
 /// the layout moves.
-pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
+pub static MIGRATOR: LazyLock<Migrator> = LazyLock::new(|| {
+    let mut migrator = sqlx::migrate!("./migrations");
+    migrator.set_ignore_missing(true);
+    migrator
+});
 
 /// Why the store could not be opened.
 #[derive(Debug, thiserror::Error)]
@@ -688,6 +695,27 @@ impl ChainStore {
             && known.escrow == contracts.escrow
             && known.referral_splitter == contracts.referral_splitter
         {
+            // A 0.17 writer still running when 002 applied left out or kept
+            // the block of the handles it wrote, and never sets a final
+            // block, which every claim clears until the writer's first poll.
+            // A chain whose row holds one was last written past a poll by a
+            // writer that sets blocks: only a handle with none needs filling.
+            let fill = match known.final_block {
+                None => sql::FILL_HANDLE_BLOCKS,
+                Some(_) => sql::FILL_NULL_HANDLE_BLOCKS,
+            };
+            let filled = sqlx::query(fill)
+                .bind(self.chain_id)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+            if filled > 0 {
+                tracing::info!(
+                    chain_id = self.chain_id,
+                    filled,
+                    "set the block of handles an older writer wrote"
+                );
+            }
             let writer = sqlx::query_scalar(sql::CLAIM_CHAIN)
                 .bind(self.chain_id)
                 .fetch_one(&mut *tx)

@@ -267,7 +267,9 @@ pub struct HandleBinding {
     pub handle: Option<String>,
     /// The block of the last bind at this node, a re-proof by the same holder
     /// included; under `?view=final`, at or below the chain's `finalBlock`.
-    pub block: i64,
+    /// `null` on a binding an older indexer wrote that its chain's indexer has
+    /// not filled yet, which `?view=final` withholds.
+    pub block: Option<i64>,
 }
 
 /// `GET /v1/resolve/handle/{platform}/{handle}` and
