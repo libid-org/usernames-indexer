@@ -5676,7 +5676,7 @@ checksum = "daf8dba3b7eb870caf1ddeed7bc9d2a049f3cfdfae7cb521b087cc33ae4c49da"
 
 [[package]]
 name = "usernames-api"
-version = "0.18.1"
+version = "0.19.0"
 dependencies = [
  "alloy",
  "anyhow",
@@ -5708,7 +5708,7 @@ dependencies = [
 
 [[package]]
 name = "usernames-core"
-version = "0.18.1"
+version = "0.19.0"
 dependencies = [
  "alloy",
  "alloy-primitives",
@@ -5744,7 +5744,7 @@ dependencies = [
 
 [[package]]
 name = "usernames-fixtures"
-version = "0.18.1"
+version = "0.19.0"
 dependencies = [
  "alloy",
  "axum",
@@ -5765,7 +5765,7 @@ dependencies = [
 
 [[package]]
 name = "usernames-indexer"
-version = "0.18.1"
+version = "0.19.0"
 dependencies = [
  "alloy",
  "anyhow",
