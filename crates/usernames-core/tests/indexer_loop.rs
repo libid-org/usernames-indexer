@@ -34,6 +34,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use usernames_core::{
     api::model::{
+        ErrorCode,
         HandleHistory,
         HandleResolution,
         Stats,
@@ -68,6 +69,7 @@ use usernames_fixtures::{
     relay::Relay,
     ChainWatch,
     Reads,
+    Reply,
     Seed,
     Sessions,
     PATIENCE,
@@ -258,6 +260,16 @@ impl Chain {
         }
     }
 
+    /// `handle` on X under `?view=final`, as this chain answers it.
+    async fn final_read(&self, handle: &str) -> Reply<HandleResolution> {
+        self.pool
+            .get_on(
+                self.writer.store().chain_id(),
+                &format!("/v1/resolve/handle/x/{handle}?view=final"),
+            )
+            .await
+    }
+
     /// Stop the indexer and give the writer lease back.
     async fn stop(self, running: Running) {
         running.cancel.cancel();
@@ -270,10 +282,10 @@ impl Chain {
     }
 }
 
-/// A poll records the chain's final block with each window, capped at the
-/// window's last block, so a final read while a later window is open answers
-/// from the last commit: the chain is never named as behind its final block
-/// between a poll's start and its last commit (lead-2, arch-1).
+/// A steady poll records the chain's final block with its one window, so a
+/// final read while that window is open answers from the last commit: the
+/// chain is never named as behind its final block between a poll's start and
+/// its commit (lead-2).
 #[tokio::test]
 async fn a_final_read_during_a_poll_answers_from_the_last_commit() {
     const CHAIN_ID: u64 = 43223;
@@ -285,35 +297,42 @@ async fn a_final_read_during_a_poll_answers_from_the_last_commit() {
 
     // The chain's users total is held, so a window that folds a bind waits
     // on it with the window open.
-    const HOLD: &str = "hold of the chain's users total";
-    let holding = chain.pool.named(HOLD).await;
-    let mut hold = holding.begin().await.expect("a transaction");
-    sqlx::query(include_str!("sql/hold_chain_users.sql"))
-        .bind(CHAIN_ID as i64)
-        .fetch_one(&mut *hold)
-        .await
-        .expect("the chain's users total is held");
+    let hold = Hold::of_users(&chain, CHAIN_ID).await;
+    let second = chain.bind("bob", bob).await;
+    hold.waited_on(&chain, CHAIN_ID).await;
+
+    let reply = chain.final_read("alice").await;
+    hold.end().await;
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    assert_eq!(reply.answer().bindings[0].owner, alice);
+    chain.wait_for_index(second).await;
+    chain.stop(running).await;
+}
+
+/// A catch-up of several windows records the final block with each, ahead of
+/// the cursor until the last commits: a final read in between withholds the
+/// chain rather than answer from a partial index (arch-1, rev-1).
+#[tokio::test]
+async fn a_final_read_during_a_catch_up_withholds_the_chain() {
+    const CHAIN_ID: u64 = 43225;
+    let mut chain = Chain::start(CHAIN_ID).await;
+    let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
+    let first = chain.bind("alice", alice).await;
+    let running = chain.run(chain.config(0));
+    chain.wait_for_index(first).await;
+
     // Bob binds past a window of empty blocks: the poll's first window
     // commits, and its second, with bob's bind, waits on the hold.
+    let hold = Hold::of_users(&chain, CHAIN_ID).await;
     chain.relay.pin_latest(Some(chain.head().await));
     chain.mine(6).await;
     let second = chain.bind("bob", bob).await;
     chain.relay.pin_latest(None);
-    chain
-        .pool
-        .waits_on(&Chain::indexer_session(CHAIN_ID), HOLD)
-        .await;
+    hold.waited_on(&chain, CHAIN_ID).await;
 
-    let reply = chain
-        .pool
-        .get_on::<HandleResolution>(
-            CHAIN_ID as i64,
-            "/v1/resolve/handle/x/alice?view=final",
-        )
-        .await;
-    hold.rollback().await.expect("the hold ends");
-    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
-    assert_eq!(reply.answer().bindings[0].owner, alice);
+    let reply = chain.final_read("alice").await;
+    hold.end().await;
+    assert_eq!(reply.refusal().1, ErrorCode::HandleNotFinal);
     chain.wait_for_index(second).await;
     chain.stop(running).await;
 }
@@ -338,18 +357,47 @@ async fn a_final_read_after_a_failed_window_answers_from_the_last_commit() {
     chain.relay.pin_latest(None);
     watch.until(|state| state.window_error.is_some()).await;
 
-    let reply = chain
-        .pool
-        .get_on::<HandleResolution>(
-            CHAIN_ID as i64,
-            "/v1/resolve/handle/x/alice?view=final",
-        )
-        .await;
+    let reply = chain.final_read("alice").await;
     chain.relay.fork_logs(None);
     assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
     assert_eq!(reply.answer().bindings[0].owner, alice);
     chain.wait_for_index(second).await;
     chain.stop(running).await;
+}
+
+/// A session holding a chain's users total, as a fold writing it does until
+/// it commits: the next window that folds a bind waits on it, open.
+struct Hold {
+    tx: sqlx::Transaction<'static, sqlx::Postgres>,
+}
+
+impl Hold {
+    const SESSION: &str = "hold of the chain's users total";
+
+    /// Chain `chain_id`'s users total, held.
+    async fn of_users(chain: &Chain, chain_id: u64) -> Self {
+        let holding = chain.pool.named(Self::SESSION).await;
+        let mut tx = holding.begin().await.expect("a transaction");
+        sqlx::query(include_str!("sql/hold_chain_users.sql"))
+            .bind(chain_id as i64)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("the chain's users total is held");
+        Self { tx }
+    }
+
+    /// Return once the indexer of chain `chain_id` waits on the hold.
+    async fn waited_on(&self, chain: &Chain, chain_id: u64) {
+        chain
+            .pool
+            .waits_on(&Chain::indexer_session(chain_id), Self::SESSION)
+            .await;
+    }
+
+    /// Let the waiting window go on.
+    async fn end(self) {
+        self.tx.rollback().await.expect("the hold ends");
+    }
 }
 
 /// Each of `times` comes at least most of `interval` after the one before:

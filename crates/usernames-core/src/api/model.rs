@@ -62,7 +62,8 @@ pub enum ErrorCode {
     /// No chain in scope binds the handle.
     HandleNotBound,
     /// Under `?view=final`: no final binding answers, and a chain in scope
-    /// holds a newer bind or retirement of the handle that is not final yet.
+    /// is withheld: its newer bind or retirement of the handle is not final
+    /// yet, or its index has not reached its final block.
     HandleNotFinal,
     /// The handle was bound and retired: it no longer resolves.
     HandleRetired,
@@ -144,10 +145,11 @@ pub struct ChainStatus {
     pub last_indexed_block: Option<u64>,
     /// The chain head as the indexer last saw it.
     pub chain_head_block: Option<u64>,
-    /// The newest block the chain's `FINALITY` rule called final at the
-    /// indexer's last look: `CONFIRMATIONS` behind the head under `count`,
-    /// and no further than the node's `safe` or `finalized` block under a
-    /// tag. Absent before the first cycle.
+    /// The newest block the chain's `FINALITY` rule called final, as of the
+    /// last committed window, or the last poll that had no window to commit:
+    /// `CONFIRMATIONS` behind the head under `count`, and no further than the
+    /// node's `safe` or `finalized` block under a tag. Absent after the
+    /// indexer starts until its first window commits.
     pub final_block: Option<u64>,
     /// Blocks the cursor trails the target, the block the indexer last set
     /// out to reach, `CONFIRMATIONS` behind the head it saw; the number
@@ -284,8 +286,10 @@ pub struct HandleResolution {
     pub handle_node: B256,
     /// One per chain, in chain order; never empty.
     pub bindings: Vec<HandleBinding>,
-    /// Under `?view=final`: the chains left out because their newest bind
-    /// or retirement at the node is not final yet, in chain order. A holder
+    /// Under `?view=final`: the chains left out, in chain order: those whose
+    /// newest bind or retirement at the node is not final yet, and those
+    /// whose index has not reached their final block, or that have none, as
+    /// after the indexer starts until its first window commits. A holder
     /// read across chains is complete only while this is empty.
     #[serde(default)]
     pub withheld: Vec<i64>,
