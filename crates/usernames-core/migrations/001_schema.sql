@@ -30,9 +30,6 @@ CREATE TABLE names.chains (
     cursor            BIGINT CHECK (cursor >= 0),
     head              BIGINT CHECK (head >= 0),
     target            BIGINT CHECK (target >= 0),
-    -- The newest block the chain's `FINALITY` rule calls final, as of the
-    -- last cycle: readers that must not move on a reorg stop here.
-    final_block       BIGINT CHECK (final_block >= 0),
     reported_at       BIGINT CHECK (reported_at >= 0),    -- unix seconds, by the database's clock
     valid_until       BIGINT CHECK (valid_until >= 0),    -- unix seconds, by the database's clock
     window_error      TEXT,
@@ -71,16 +68,6 @@ $$;
 CREATE TRIGGER chains_announced
     AFTER INSERT OR UPDATE ON names.chains
     FOR EACH ROW EXECUTE FUNCTION names.announce_chain();
-
--- The hash of the last block of each committed window, down to the newest at
--- or below the chain's final block: what a cycle compares with the chain to
--- see a reorg, and walks back to find where it forked.
-CREATE TABLE names.blocks (
-    chain_id     BIGINT NOT NULL,
-    block_number BIGINT NOT NULL CHECK (block_number >= 0),
-    block_hash   BYTEA  NOT NULL,
-    PRIMARY KEY (chain_id, block_number)
-);
 
 -- Append-only journal of every decoded contract event, in chain order. The
 -- projections below are derived state; this is the audit trail that says why

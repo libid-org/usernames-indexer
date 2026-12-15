@@ -61,6 +61,9 @@ pub struct ErrorBody {
 pub enum ErrorCode {
     /// No chain in scope binds the handle.
     HandleNotBound,
+    /// Under `?view=final`: no final binding answers, and a chain in scope
+    /// holds a newer bind or retirement of the handle that is not final yet.
+    HandleNotFinal,
     /// The handle was bound and retired: it no longer resolves.
     HandleRetired,
     /// No chain in scope binds the account.
@@ -262,6 +265,9 @@ pub struct HandleBinding {
     pub id_node: B256,
     /// The handle's text, once this chain disclosed it.
     pub handle: Option<String>,
+    /// The block of the last bind at this node, a re-proof by the same holder
+    /// included; under `?view=final`, at or below the chain's `finalBlock`.
+    pub block: i64,
 }
 
 /// `GET /v1/resolve/handle/{platform}/{handle}` and
@@ -278,6 +284,11 @@ pub struct HandleResolution {
     pub handle_node: B256,
     /// One per chain, in chain order; never empty.
     pub bindings: Vec<HandleBinding>,
+    /// Under `?view=final`: the chains left out because their newest bind
+    /// or retirement at the node is not final yet, in chain order. A holder
+    /// read across chains is complete only while this is empty.
+    #[serde(default)]
+    pub withheld: Vec<i64>,
 }
 
 /// One chain's answer to `resolveId`.

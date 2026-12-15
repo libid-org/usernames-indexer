@@ -74,10 +74,14 @@ const SHORT_CHAIN: u64 = 43185;
 const GAP_CHAIN: u64 = 43186;
 const BESIDE_DEEP_CHAIN: u64 = 43187;
 const RESTART_CHAIN: u64 = 43188;
-const MISANSWER_CHAIN: u64 = 43189;
-const TWO_FORKS_CHAIN: u64 = 43190;
-const MID_REPLAY_CHAIN: u64 = 43194;
-const AGREED_CHAIN: u64 = 43195;
+const UPGRADED_CHAIN: u64 = 43189;
+const UNVOUCHED_CHAIN: u64 = 43190;
+const BEHIND_CHAIN: u64 = 43194;
+const COUNTED_CHAIN: u64 = 43195;
+const MISANSWER_CHAIN: u64 = 43196;
+const TWO_FORKS_CHAIN: u64 = 43197;
+const MID_REPLAY_CHAIN: u64 = 43198;
+const AGREED_CHAIN: u64 = 43199;
 
 /// Anvil's `finalized` tag trails its head by 64 blocks, so under it every
 /// block of a short test can still be replaced.
@@ -1012,6 +1016,266 @@ async fn a_shorter_fork_is_rolled_back() {
     assert_eq!(state.window_error, None);
     let (status, _) = reorged
         .get::<HandleResolution>("/v1/resolve/handle/x/reorg_short")
+        .await
+        .refusal();
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// A chain an earlier release indexed, as migration 002 leaves it, whose
+/// blocks above the final one a reorg replaced while no indexer ran: they are
+/// indexed again from the final block, so a bind the reorg removed is gone.
+#[tokio::test]
+async fn an_upgraded_chain_indexes_its_unvouched_blocks_again() {
+    let mut reorged = Reorged::start(UNVOUCHED_CHAIN).await;
+    let accounts = reorged.chain.node.accounts();
+    reorged
+        .chain
+        .libid
+        .bind(
+            accounts[1],
+            proof(Handle(KnownPlatform::X, "reorg_vouched"), "893"),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    let orphaned = reorged
+        .chain
+        .libid
+        .bind(
+            accounts[2],
+            proof(Handle(KnownPlatform::X, "reorg_orphaned"), "894"),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    reorged.index().await;
+    let indexed = reorged.cursor().await;
+    sqlx::query(include_str!("sql/as_upgraded.sql"))
+        .bind(reorged.chain.store.chain_id())
+        .execute(&reorged.pool)
+        .await
+        .expect("the chain as 002 leaves it");
+
+    // While no indexer runs, the second bind's block goes; the final block
+    // trails the head by 64, below both binds.
+    reorged.replace_from(orphaned).await;
+    let mut following = reorged.chain.follow(&reorged.pool, REVERSIBLE).await;
+    let state = following
+        .watch
+        .until(|state| {
+            let position = state.position();
+            state.window_error.is_some()
+                || (position.cursor > Some(indexed) && position.cursor == position.target)
+        })
+        .await;
+    following.stop().await;
+
+    assert_eq!(state.window_error, None);
+    let kept: HandleResolution = reorged
+        .get("/v1/resolve/handle/x/reorg_vouched")
+        .await
+        .answer();
+    assert_eq!(kept.bindings.len(), 1, "{kept:?}");
+    let (status, _) = reorged
+        .get::<HandleResolution>("/v1/resolve/handle/x/reorg_orphaned")
+        .await
+        .refusal();
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// A chain an earlier release indexed, as migration 002 leaves it with no
+/// kept hash and no final block: before its first window the indexer keeps
+/// the hash of a block it indexed earlier, so a reorg that replaces that
+/// first window too rolls back, with no replay.
+#[tokio::test]
+async fn an_upgraded_chain_rolls_back_past_its_first_window() {
+    let mut reorged = Reorged::start(UPGRADED_CHAIN).await;
+    let accounts = reorged.chain.node.accounts();
+    reorged
+        .chain
+        .libid
+        .bind(
+            accounts[1],
+            proof(Handle(KnownPlatform::X, "reorg_kept"), "891"),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    reorged.index().await;
+    sqlx::query(include_str!("sql/as_upgraded.sql"))
+        .bind(reorged.chain.store.chain_id())
+        .execute(&reorged.pool)
+        .await
+        .expect("the chain as 002 leaves it");
+    let provider = &reorged.chain.node.provider;
+    provider.anvil_mine(Some(2), None).await.expect("mine");
+    reorged.index().await;
+    let first = reorged.cursor().await;
+    reorged
+        .chain
+        .libid
+        .bind(
+            accounts[2],
+            proof(Handle(KnownPlatform::X, "reorg_upgraded"), "892"),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    reorged.index().await;
+    let indexed = reorged.cursor().await;
+
+    // The first window's block goes too: only the hash kept before it holds.
+    reorged.replace_from(first).await;
+    let mut following = reorged.chain.follow(&reorged.pool, REVERSIBLE).await;
+    let state = following
+        .watch
+        .until(|state| {
+            let position = state.position();
+            state.window_error.is_some()
+                || (position.cursor > Some(indexed) && position.cursor == position.target)
+        })
+        .await;
+    following.stop().await;
+
+    assert_eq!(state.window_error, None);
+    let kept: HandleResolution = reorged
+        .get("/v1/resolve/handle/x/reorg_kept")
+        .await
+        .answer();
+    assert_eq!(kept.bindings.len(), 1, "{kept:?}");
+    let (status, _) = reorged
+        .get::<HandleResolution>("/v1/resolve/handle/x/reorg_upgraded")
+        .await
+        .refusal();
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// An upgraded chain whose node answers a head behind its cursor rolls
+/// nothing back: under `count` its final block is then below the cursor, and
+/// says nothing of the blocks above it.
+#[tokio::test]
+async fn an_upgraded_chain_behind_its_node_keeps_its_binds() {
+    let mut reorged = Reorged::start(BEHIND_CHAIN).await;
+    let alice = reorged.chain.node.accounts()[1];
+    let bound = reorged
+        .chain
+        .libid
+        .bind(
+            alice,
+            proof(Handle(KnownPlatform::X, "reorg_lag_up"), "899"),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    let provider = &reorged.chain.node.provider;
+    provider.anvil_mine(Some(6), None).await.expect("mine");
+    reorged.index().await;
+    let indexed = reorged.cursor().await;
+    sqlx::query(include_str!("sql/as_upgraded.sql"))
+        .bind(reorged.chain.store.chain_id())
+        .execute(&reorged.pool)
+        .await
+        .expect("the chain as 002 leaves it");
+
+    let relay = Relay::start(reorged.chain.node.rpc()).await;
+    relay.pin_latest(Some(bound - 1));
+    let calls = relay.count("eth_getBlockByNumber");
+    let mut following = reorged
+        .chain
+        .follow_over(&reorged.pool, Finality::Count, relay.url())
+        .await;
+    relay.called("eth_getBlockByNumber", calls + 9).await;
+    let state = following.watch.until(|_| true).await;
+    following.stop().await;
+
+    assert_eq!(state.window_error, None);
+    assert_eq!(state.position().cursor, Some(indexed));
+    let resolved: HandleResolution = reorged
+        .get("/v1/resolve/handle/x/reorg_lag_up")
+        .await
+        .answer();
+    assert_eq!(resolved.bindings.len(), 1, "{resolved:?}");
+}
+
+/// An upgraded chain under `count`, as every mainnet chain runs: its final
+/// block is the target, so the anchor keeps the cursor's hash and rolls
+/// nothing back, and blocks a reorg replaced above it are indexed from the
+/// chain as it is now. The next window's hash then replaces the anchor's.
+#[tokio::test]
+async fn an_upgraded_chain_under_count_keeps_its_cursors_hash() {
+    let mut reorged = Reorged::start(COUNTED_CHAIN).await;
+    let accounts = reorged.chain.node.accounts();
+    reorged
+        .chain
+        .libid
+        .bind(
+            accounts[1],
+            proof(Handle(KnownPlatform::X, "reorg_counted"), "895"),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    reorged.index().await;
+    let upgraded = reorged.cursor().await;
+    sqlx::query(include_str!("sql/as_upgraded.sql"))
+        .bind(reorged.chain.store.chain_id())
+        .execute(&reorged.pool)
+        .await
+        .expect("the chain as 002 leaves it");
+    let read = reorged.chain.store.state().await.expect("the chain's row");
+
+    let mut following = reorged.chain.follow(&reorged.pool, Finality::Count).await;
+    let state = following
+        .watch
+        .until(|state| state.final_block().is_some())
+        .await;
+    // The cycle under way ends before the loop does: its anchor is committed.
+    following.stop().await;
+    let anchored = reorged.chain.store.state().await.expect("the chain's row");
+    let kept: Vec<i64> = sqlx::query_scalar(include_str!("sql/kept_block_numbers.sql"))
+        .bind(reorged.chain.store.chain_id())
+        .fetch_all(&reorged.pool)
+        .await
+        .expect("the kept blocks");
+    assert_eq!(state.window_error, None);
+    assert_eq!(anchored.position().cursor, Some(upgraded));
+    assert_eq!(kept, [i64::try_from(upgraded).expect("a block number")]);
+    // A rollback withdraws the protocol values; the anchor at the cursor
+    // leaves them as read.
+    assert_eq!(anchored.protocol_block, read.protocol_block);
+    assert!(anchored.protocol_block.is_some());
+
+    reorged
+        .chain
+        .libid
+        .bind(
+            accounts[2],
+            proof(Handle(KnownPlatform::X, "reorg_counted_after"), "896"),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    reorged.replace_from(upgraded + 1).await;
+    let mut following = reorged.chain.follow(&reorged.pool, Finality::Count).await;
+    let state = following
+        .watch
+        .until(|state| {
+            let position = state.position();
+            state.window_error.is_some()
+                || (position.cursor > Some(upgraded)
+                    && position.cursor == position.target)
+        })
+        .await;
+    following.stop().await;
+
+    assert_eq!(state.window_error, None);
+    let counted: HandleResolution = reorged
+        .get("/v1/resolve/handle/x/reorg_counted")
+        .await
+        .answer();
+    assert_eq!(counted.bindings.len(), 1, "{counted:?}");
+    let (status, _) = reorged
+        .get::<HandleResolution>("/v1/resolve/handle/x/reorg_counted_after")
         .await
         .refusal();
     assert_eq!(status, StatusCode::NOT_FOUND);

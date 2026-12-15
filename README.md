@@ -120,7 +120,7 @@ moves.
 
 | Endpoint | Answers |
 |---|---|
-| `GET /v1/resolve/handle/{platform}/{handle}` | The wallet a handle resolves to (`resolveHandle`) on each chain it is bound on, each with the id node it pairs with. The handle is hashed here into its node |
+| `GET /v1/resolve/handle/{platform}/{handle}` | The wallet a handle resolves to (`resolveHandle`) on each chain it is bound on, each with the id node it pairs with and the `block` of its last bind, a re-proof included. The handle is hashed here into its node. `?view=final` answers only from chains whose newest binding is at or below their `finalBlock`; a chain with a newer binding, or no final block yet, answers nothing, and names each such chain in `withheld`; a holder read across chains is complete only while `withheld` is empty. When no final binding answers while such a chain exists, the refusal is `handle_not_final` |
 | `GET /v1/resolve/handle-node/{handleNode}` | The same, by node |
 | `GET /v1/resolve/id-node/{idNode}` | The wallet an id node resolves to (`resolveId`) on each chain it is bound on, each with the handle node that account holds now. The client hashes the id (`libid-identity`, or `idNode` in `@libid/contracts`) and sends its node |
 | `GET /v1/resolve/address/{address}` | Every identity a wallet proved on every chain, by id node, with `resolves`, and `published` on the one whose handle is the wallet's name (`primaryHandleOf`) |
@@ -226,7 +226,9 @@ the chain does.
 Errors share one envelope — `{ "error": { "code", "message" } }`. The `code`
 is stable and machine-readable; the prose is for humans and may be reworded.
 Resolution 404s distinguish `handle_not_bound` (on a known platform, whether
-or not anything was ever bound on it), `handle_retired`, `id_not_bound` and
+or not anything was ever bound on it), `handle_not_final` (under `?view=final`,
+a chain's newest bind or retirement there is not final yet, or the chain has
+no final block yet, as for one poll after an indexer restarts), `handle_retired`, `id_not_bound` and
 `handle_impossible` (text no circuit hashes); a referral code is `code_not_issued` (404) or
 `code_ambiguous` (409); `not_synced` is the 503 before the first window,
 and `stale` the 503 of a request for one chain (`?chain=`, or the chain in
@@ -627,9 +629,11 @@ interleaving.
 Bump `SHAPE_VERSION` (in `db.rs`) when what the indexer writes changes but
 the tables do not, such as a fold rule or a new value in an existing column:
 the next start clears that chain's rows — co-tenant chains untouched — and
-replays it from the deployment block. A change to the tables is a change to
-migration `001`, which needs no bump: it starts a new database (see
-**Database** under Deploying). The stored version
+replays it from the deployment block. A change to the tables is a new
+migration after the last one, which the running database takes in place at
+the next start and which needs no bump (see **Database** under Deploying).
+A replay is only for data the index lacks; the change that needs one names
+that data and the replay's cost. The stored version
 also lists every `KnownPlatform`, so a build that learns a platform replays
 too, and keeps that platform's disclosed text. Changing
 `IDENTITY_REGISTRY_ADDRESS`, `HANDLE_ESCROW_ADDRESS` or
@@ -652,12 +656,22 @@ without pushing so packaging cannot rot:
 `HandleEscrow` of the libid-contracts release `Cargo.toml` pins, from the
 registry's deployment block or from `START_BLOCK`. It refuses a registry
 whose `nodeKeyed()` does not answer true, and a database whose applied
-migrations differ from its own. The whole schema is one migration,
-`crates/usernames-core/migrations/001_schema.sql`: a release that changes it
-edits `001` and runs on a new empty database, where every chain replays from
-its deployment block. To reuse a refused database instead, stop every process
-on it and run `DROP SCHEMA names CASCADE; DROP TABLE _sqlx_migrations;`
-first; that keeps `pg_trgm`, which a least-privilege role cannot create.
+migrations differ from its own. The schema is the migrations in
+`crates/usernames-core/migrations/`, applied in order at every start: a
+release that changes the tables adds the next one, and the database takes it
+in place, with no replay. An applied migration never changes, and once a
+database applied one, an image without it refuses that database: the way
+back from a bad migration is a release that fixes forward. Every older
+indexer on a database stops before the first one of such a release starts:
+an older indexer leaves the new columns out, so a statement that inserts a
+row (a bind's upsert too) fails on a column the migration made required,
+while a plain update (a retirement) lands and leaves those columns stale,
+which the new release then serves as current. The release's API starts
+after its indexer migrated the database: it reads the new columns. `001`'s
+opening comment predates this rule; its bytes stay as released databases
+applied them. To reuse a refused database instead, stop every process on it
+and run `DROP SCHEMA names CASCADE; DROP TABLE _sqlx_migrations;` first; that
+keeps `pg_trgm`, which a least-privilege role cannot create.
 
 Probes belong to the API: `GET /health` for liveness; for readiness gate on
 the status code of `GET /v1/status`, which is 200 whenever the database
@@ -681,8 +695,13 @@ compose Postgres — set `RPC_URL` and `IDENTITY_REGISTRY_ADDRESS` in
 - **Reorgs**: the loop commits nothing above `CONFIRMATIONS` blocks behind
   the head. It keeps the hash of each committed window's last block, down to
   the newest at or below the final block, and each poll compares the newest
-  with the chain. On a difference it walks back to the newest kept block the
-  chain still holds and, in one transaction, deletes the journal above it,
+  with the chain. A chain with a cursor and no kept hash, as an upgrade from
+  a release before `names.blocks` leaves it, first keeps the hash of its
+  cursor, or of its final block when that is lower, and then indexes the
+  blocks above that one again: under a `FINALITY` tag, once per chain, a
+  rollback that replays its journal. On a difference it walks back to the
+  newest kept block the chain still holds and, in one transaction, deletes
+  the journal above it,
   rebuilds every projection and the stats rollups from the journal that
   remains, and withdraws the protocol values until the next read. A reorg
   that also replaced the kept block at or below the final block fails that

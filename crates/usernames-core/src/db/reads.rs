@@ -2,7 +2,10 @@
 //! caller names, each row saying which chain it came from; and the ENS
 //! gateway's answer on one chain.
 
-use std::fmt;
+use std::{
+    fmt,
+    str::FromStr,
+};
 
 use alloy::primitives::{
     Address,
@@ -56,6 +59,65 @@ pub struct HandleRow {
     pub id_node: B256,
     /// The handle's text, once the chain disclosed it.
     pub handle: Option<String>,
+    /// The block of the last bind or retirement at this node, a re-proof by
+    /// the same holder included.
+    pub block: i64,
+    /// Whether `block` is at or below the chain's `final_block`.
+    pub is_final: bool,
+}
+
+/// Which bindings a handle read answers from: each chain's newest, or only
+/// those at or below that chain's `final_block`, which no reorg undoes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum View {
+    /// Each chain's binding as the index holds it now.
+    #[default]
+    Latest,
+    /// Each chain's binding only when its block is at or below the chain's
+    /// `final_block`; a chain whose newest binding is above it, or with no
+    /// final block yet, answers nothing.
+    Final,
+}
+
+impl View {
+    /// The rows this view answers from, and the chains it leaves out because
+    /// their newest write at the node is not final yet, both in chain order.
+    pub fn split(self, rows: Vec<HandleRow>) -> (Vec<HandleRow>, Vec<i64>) {
+        match self {
+            Self::Latest => (rows, Vec::new()),
+            Self::Final => {
+                let (answered, withheld): (Vec<_>, Vec<_>) =
+                    rows.into_iter().partition(|row| row.is_final);
+                (answered, withheld.iter().map(|row| row.chain_id).collect())
+            }
+        }
+    }
+}
+
+/// A `view` that is neither `latest` nor `final`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0:?} is not a view: latest or final")]
+pub struct UnknownView(pub String);
+
+impl FromStr for View {
+    type Err = UnknownView;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw {
+            "latest" => Ok(Self::Latest),
+            "final" => Ok(Self::Final),
+            _ => Err(UnknownView(raw.to_string())),
+        }
+    }
+}
+
+impl fmt::Display for View {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Latest => "latest",
+            Self::Final => "final",
+        })
+    }
 }
 
 /// One `names.ids` row joined with the handle node it points at and the

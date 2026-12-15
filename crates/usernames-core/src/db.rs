@@ -106,6 +106,8 @@ pub use self::{
         HandleNodeRow,
         HandleRow,
         IdentityRow,
+        UnknownView,
+        View,
     },
     referral::{
         CodeOwner,
@@ -156,7 +158,8 @@ use self::{
 use crate::events::ShareMove;
 
 /// Bump when what the indexer writes changes but the tables do not; a change
-/// to the tables is a change to migration 001, which starts a new database.
+/// to the tables is a new migration, which the running database takes in
+/// place with no replay.
 pub const SHAPE_VERSION: &str = "2";
 
 /// The version a chain's rows are stamped with: the written shape, and every
@@ -364,10 +367,10 @@ impl Store {
     }
 }
 
-/// The migrations this crate owns, embedded at compile time: the whole schema
-/// in `001`. A database that applied other migrations, or another `001`, is
-/// refused, so a schema change starts a new database where every chain
-/// replays.
+/// The migrations this crate owns, embedded at compile time, applied in order:
+/// a schema change is the next migration, which a database built by the
+/// earlier ones takes in place. A database that applied a migration this
+/// build lacks, or another version of one it has, is refused.
 ///
 /// Exposed because `sqlx::migrate!` resolves its path against the crate that
 /// invokes it, so anything outside this crate — a test in either binary —
@@ -381,8 +384,9 @@ pub enum ConnectError {
     /// The database refused the connection.
     #[error("connecting to the database")]
     Connect(#[from] sqlx::Error),
-    /// The schema could not be built, or the database applied other
-    /// migrations: point `DATABASE_URL` at a new empty database.
+    /// A migration failed, or the database applied one this build lacks or
+    /// holds with other bytes: deploy a release that carries every applied
+    /// migration, or one that fixes forward.
     #[error("migrating the schema")]
     Migrate(#[from] MigrateError),
 }
@@ -402,7 +406,8 @@ pub const DEFAULT_API_CONNECTIONS: u32 = 10;
 /// connection before a request waiting on it gives up.
 pub const DEFAULT_API_STATEMENT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Connect and build the schema on an empty database, or check the one there.
+/// Connect and apply the migrations the database lacks, or refuse one that
+/// applied migrations this build does not carry.
 pub async fn connect_and_migrate(database_url: &str) -> Result<PgPool, ConnectError> {
     let pool = PgPoolOptions::new()
         .max_connections(INDEXER_CONNECTIONS)
@@ -1419,6 +1424,7 @@ impl Window {
                     .bind(observed)
                     .bind(i64::from(*ceremony_version))
                     .bind(id_node)
+                    .bind(at.block)
                     .execute(&mut *self.tx)
                     .await?;
             }
@@ -1453,6 +1459,7 @@ impl Window {
                 sqlx::query(sql::RETIRE_HANDLE)
                     .bind(chain_id)
                     .bind(handle_node)
+                    .bind(at.block)
                     .execute(&mut *self.tx)
                     .await?;
             }
