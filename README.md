@@ -663,10 +663,13 @@ in place, with no replay. An applied migration never changes, and once a
 database applied one, an image without it refuses that database: the way
 back from a bad migration is a release that fixes forward. Every older
 indexer on a database stops before the first one of such a release starts:
-an older indexer leaves the new columns out, and only its inserts fail on a
-column the migration made required: its updates land and leave those
-columns stale, which the new release then serves as current. `001`'s opening comment predates this
-rule; its bytes stay as released databases applied them. To reuse a refused
+an older indexer leaves the new columns out, so a statement that inserts a
+row (a bind's upsert too) fails on a column the migration made required,
+while a plain update (a retirement) lands and leaves those columns stale,
+which the new release then serves as current. The release's API starts
+after its indexer migrated the database: it reads the new columns. `001`'s
+opening comment predates this rule; its bytes stay as released databases
+applied them. To reuse a refused
 database instead, stop every process on it and run
 `DROP SCHEMA names CASCADE; DROP TABLE _sqlx_migrations;` first; that keeps
 `pg_trgm`, which a least-privilege role cannot create.
