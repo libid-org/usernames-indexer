@@ -62,6 +62,7 @@ const GAP_CHAIN: u64 = 43186;
 const RESTART_CHAIN: u64 = 43188;
 const UPGRADED_CHAIN: u64 = 43189;
 const UNVOUCHED_CHAIN: u64 = 43190;
+const BEHIND_CHAIN: u64 = 43194;
 
 /// Anvil's `finalized` tag trails its head by 64 blocks, so under it every
 /// block of a short test can still be replaced.
@@ -899,4 +900,51 @@ async fn an_upgraded_chain_rolls_back_past_its_first_window() {
         .await
         .refusal();
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// An upgraded chain whose node answers a head behind its cursor rolls
+/// nothing back: under `count` its final block is then below the cursor, and
+/// says nothing of the blocks above it.
+#[tokio::test]
+async fn an_upgraded_chain_behind_its_node_keeps_its_binds() {
+    let mut reorged = Reorged::start(BEHIND_CHAIN).await;
+    let alice = reorged.chain.node.accounts()[1];
+    let bound = reorged
+        .chain
+        .libid
+        .bind(
+            alice,
+            proof(Handle(KnownPlatform::X, "reorg_lag_up"), "899"),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    let provider = &reorged.chain.node.provider;
+    provider.anvil_mine(Some(6), None).await.expect("mine");
+    reorged.index().await;
+    let indexed = reorged.cursor().await;
+    sqlx::query(include_str!("sql/as_upgraded.sql"))
+        .bind(reorged.chain.store.chain_id())
+        .execute(&reorged.pool)
+        .await
+        .expect("the chain as 002 leaves it");
+
+    let relay = Relay::start(reorged.chain.node.rpc()).await;
+    relay.pin_latest(Some(bound - 1));
+    let calls = relay.count("eth_getBlockByNumber");
+    let mut following = reorged
+        .chain
+        .follow_over(&reorged.pool, Finality::Count, relay.url())
+        .await;
+    relay.called("eth_getBlockByNumber", calls + 9).await;
+    let state = following.watch.until(|_| true).await;
+    following.stop().await;
+
+    assert_eq!(state.window_error, None);
+    assert_eq!(state.position().cursor, Some(indexed));
+    let resolved: HandleResolution = reorged
+        .get("/v1/resolve/handle/x/reorg_lag_up")
+        .await
+        .answer();
+    assert_eq!(resolved.bindings.len(), 1, "{resolved:?}");
 }

@@ -371,13 +371,16 @@ impl<'a> Session<'a> {
             .transpose()?;
         let final_block = config.final_block(head.number, tagged);
         indexer.writer.set_chain_final(final_block).await;
-        if !self.anchored {
+        let target = config.target(head.number);
+        // A node behind the cursor answers a final block below it that says
+        // nothing of the blocks above: the anchor waits for one that has
+        // caught up, as `fork` compares nothing above such a head.
+        if !self.anchored && target >= from.saturating_sub(1) {
             if let Some(anchor) = self.anchor(&head, final_block).await? {
                 from = anchor + 1;
             }
             self.anchored = true;
         }
-        let target = config.target(head.number);
         // Compared before the first window commits anything on top of the
         // newest kept block; a first window that keeps a hash compares right
         // after reading it instead, which a reorg between the two reads
@@ -518,16 +521,16 @@ impl<'a> Session<'a> {
         let hash = self.held_hash(head, block).await?;
         let mut window = writer.begin_window().await?;
         window.record_block(block, hash).await?;
-        tracing::info!(
-            block,
-            cursor,
-            "kept a hash on a chain indexed without block hashes; it indexes again from that block"
-        );
         if block == cursor {
             window.commit(cursor).await?;
             return Ok(None);
         }
         window.roll_back(block).await?;
+        tracing::info!(
+            block,
+            cursor,
+            "a chain indexed without block hashes kept its final block's and indexes again from it"
+        );
         // The rollback withdrew the protocol values: the window that reaches
         // the target reads them again.
         self.stale = true;
