@@ -151,7 +151,9 @@ pub struct ChainStatus {
     /// last committed window, or the last poll that had no window to commit:
     /// `CONFIRMATIONS` behind the head under `count`, and no further than the
     /// node's `safe` or `finalized` block under a tag. Absent after the
-    /// indexer starts until its first window commits.
+    /// indexer starts until its first poll stores it: by a window, by a poll
+    /// with none, or before the first window when the cursor stands at it or
+    /// past it on a block the chain still holds.
     pub final_block: Option<u64>,
     /// Blocks the cursor trails the target, the block the indexer last set
     /// out to reach, `CONFIRMATIONS` behind the head it saw; the number
@@ -291,7 +293,7 @@ pub struct HandleResolution {
     /// Under `?view=final`: the chains left out, in chain order: those whose
     /// newest bind or retirement at the node is not final yet, and those
     /// whose index has not reached their final block, or that have none, as
-    /// after the indexer starts until its first window commits. A holder
+    /// after the indexer starts until its first poll stores one. A holder
     /// read across chains is complete only while this is empty.
     #[serde(default)]
     pub withheld: Vec<i64>,

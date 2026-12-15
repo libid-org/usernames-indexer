@@ -316,6 +316,9 @@ struct Session<'a> {
     /// Whether this session has made sure the chain keeps a block hash to
     /// roll back to: see [`Session::anchor`].
     anchored: bool,
+    /// Whether this session has stored the chain's final block, by a window,
+    /// a poll with none, or [`Session::restore_final`].
+    final_stored: bool,
 }
 
 impl<'a> Session<'a> {
@@ -329,6 +332,7 @@ impl<'a> Session<'a> {
             outdated: false,
             stale: true,
             anchored: false,
+            final_stored: false,
         }
     }
 
@@ -415,8 +419,18 @@ impl<'a> Session<'a> {
         let mut total = 0usize;
         if from > target {
             // No window this poll: the cursor stands at the target or past
-            // it, and so at the final block or past it.
+            // it, and so at the final block or past it. A chain with no
+            // cursor yet starts past the target, and reads as final nowhere
+            // until a window commits one.
             indexer.writer.set_chain_final(final_block).await;
+            self.final_stored = true;
+        } else if !self.final_stored {
+            match self.restore_final(&head, final_block).await {
+                Ok(()) => self.final_stored = true,
+                Err(error) => {
+                    tracing::warn!(%error, "the final block before the first window unchecked; the window stores it")
+                }
+            }
         }
         while from <= target && !cancel.is_cancelled() {
             let to = config.window_end(from, target);
@@ -436,6 +450,7 @@ impl<'a> Session<'a> {
                 Fetched::Committed(events) => {
                     total += events;
                     from = to + 1;
+                    self.final_stored = true;
                 }
                 Fetched::RolledBack(fork) => from = fork + 1,
             }
@@ -518,6 +533,29 @@ impl<'a> Session<'a> {
             self.outdated = false;
         }
         Ok(Fetched::Committed(applied))
+    }
+
+    /// Store the final block before this session's first window when the
+    /// cursor stands at it or past it and the cursor's kept hash is still
+    /// the chain's: the index then holds every block through it, and a first
+    /// window that keeps failing leaves the chain read as final. A cursor
+    /// below it, without a kept hash, or on a block the chain replaced
+    /// stores nothing, and the chain stays withheld until a window commits.
+    async fn restore_final(&self, head: &Head, final_block: u64) -> anyhow::Result<()> {
+        let writer = &self.indexer.writer;
+        let (cursor, kept) =
+            tokio::try_join!(writer.store().cursor(), writer.kept_blocks())
+                .context("reading the cursor and the kept block hashes")?;
+        let Some(cursor) = cursor.filter(|cursor| final_block <= *cursor) else {
+            return Ok(());
+        };
+        let Some(kept) = kept.iter().find(|kept| kept.number() == Ok(cursor)) else {
+            return Ok(());
+        };
+        if self.hash_of(head, cursor).await? == Some(kept.block_hash) {
+            writer.set_chain_final(final_block).await;
+        }
+        Ok(())
     }
 
     /// Keep a hash to roll back to on a chain with a cursor and no kept hash,

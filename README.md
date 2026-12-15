@@ -231,8 +231,10 @@ is stable and machine-readable; the prose is for humans and may be reworded.
 Resolution 404s distinguish `handle_not_bound` (on a known platform, whether
 or not anything was ever bound on it), `handle_not_final` (under `?view=final`,
 a chain's newest bind or retirement there is not final yet, the chain's index
-is behind its final block, or the chain has no final block yet, as after an
-indexer restarts until its first window commits), `handle_retired`, `id_not_bound` and
+is behind its final block, or the chain has no final block yet: after an
+indexer restarts, until a window commits, unless its first poll finds the
+cursor at or past the final block on a block the chain still holds),
+`handle_retired`, `id_not_bound` and
 `handle_impossible` (text no circuit hashes); a referral code is `code_not_issued` (404) or
 `code_ambiguous` (409); `not_synced` is the 503 before the first window,
 and `stale` the 503 of a request for one chain (`?chain=`, or the chain in

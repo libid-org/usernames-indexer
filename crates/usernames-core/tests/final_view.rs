@@ -342,10 +342,10 @@ async fn a_final_view_withholds_a_chain_whose_index_is_behind_its_final_block() 
 
 /// A final read's rows and its withheld chains come from one snapshot: a
 /// fold that moves the cursor past the final block while the rows are read
-/// leaves the chain answered or withheld, never both or neither (aud-1).
+/// leaves the chain answered or withheld, never both or neither.
 /// Breaks: read the two concurrently, and the chain is answered and withheld;
 /// read them one after the other on the pool, and the rows read waits in a
-/// transaction of its own, which a fold can commit after (rel-1).
+/// transaction of its own, which a fold can commit after.
 #[tokio::test]
 async fn a_final_read_takes_its_rows_and_its_lagging_chains_from_one_snapshot() {
     const HOLD: &str = "hold of the handles";

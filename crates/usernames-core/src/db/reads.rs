@@ -68,7 +68,8 @@ pub struct HandleRow {
 }
 
 /// Which bindings a handle read answers from: each chain's newest, or only
-/// those at or below that chain's `final_block`, which no reorg undoes.
+/// those of chains indexed through their `final_block` and at or below it,
+/// which no reorg undoes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum View {
     /// Each chain's binding as the index holds it now.
