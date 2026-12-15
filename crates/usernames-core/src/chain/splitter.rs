@@ -126,12 +126,6 @@ impl Splitters {
         self.0.is_empty()
     }
 
-    /// The splitter listed last: the one that names the bind fee once its
-    /// start is behind.
-    pub fn newest(&self) -> Option<Address> {
-        self.0.last().map(|splitter| splitter.address)
-    }
-
     /// Whether `address` is a listed splitter, at any block.
     pub fn lists(&self, address: Address) -> bool {
         self.0.iter().any(|splitter| splitter.address == address)
