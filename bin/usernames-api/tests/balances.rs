@@ -1402,8 +1402,9 @@ async fn each_page_is_charged_to_the_clients_share() {
     chains.close().await;
 }
 
-/// A joiner whose own share is spent keeps the read it joined: its re-read
-/// is refused, and the chains the cut read found stay in its answer.
+/// A request that joins a read is served that read as it ended, cut short by
+/// the starter's share or not: the chains it found stay in the answer, which
+/// is not held.
 #[tokio::test]
 async fn a_joiner_whose_share_is_spent_keeps_the_cut_read() {
     let chains = Chains::open().await;
