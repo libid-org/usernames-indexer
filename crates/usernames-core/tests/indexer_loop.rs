@@ -56,8 +56,6 @@ use usernames_core::{
     nodes::KnownPlatform,
 };
 
-mod relay;
-use relay::Relay;
 use usernames_fixtures::{
     database_url,
     libid::{
@@ -67,6 +65,7 @@ use usernames_fixtures::{
         Node,
         Proof,
     },
+    relay::Relay,
     ChainWatch,
     Reads,
     Sessions,

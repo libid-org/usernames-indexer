@@ -104,7 +104,8 @@ use crate::{
 pub const CALLS_PER_MONTH: u32 = 125_000;
 /// The calls one process may make back to back, by default.
 pub const BURST: u32 = 15;
-/// The answers one client may have read in an hour, by default.
+/// The paid calls one client may cause in an hour, each page counted, by
+/// default.
 pub const CLIENT_CALLS_PER_HOUR: u32 = 5;
 /// The pages one answer may read, by default.
 pub const MAX_PAGES: u32 = 3;
@@ -120,7 +121,8 @@ pub struct Limits {
     pub calls_per_month: u32,
     /// The calls it may make back to back.
     pub burst: u32,
-    /// The answers one client may have read in an hour, back to back.
+    /// The paid calls one client may cause in an hour, each page counted,
+    /// back to back.
     pub client_calls_per_hour: u32,
     /// The pages one answer may read.
     pub max_pages: u32,
@@ -222,23 +224,27 @@ enum Failure {
     Shape,
     /// A page's request URL was not built.
     Url,
-    /// A configured network a page reported it could not read.
+    /// A network a page reported it could not read.
     Partial,
-    /// A balance that did not parse.
+    /// A balance that did not parse, or a token two rows gave different
+    /// balances.
     Balance,
+    /// A row or a page error labelled with a network no configured one has.
+    Label,
     /// A read task that ended without an answer.
     Stopped,
 }
 
 impl Failure {
     /// Every kind, each listed at 0 before its first count.
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Http,
         Self::TooLarge,
         Self::Shape,
         Self::Url,
         Self::Partial,
         Self::Balance,
+        Self::Label,
         Self::Stopped,
     ];
 
@@ -251,6 +257,7 @@ impl Failure {
             Self::Url => "url",
             Self::Partial => "partial",
             Self::Balance => "balance",
+            Self::Label => "label",
             Self::Stopped => "stopped",
         }
     }
@@ -378,7 +385,7 @@ impl Balances {
         );
         registry.register(
             "balances_failures",
-            "Balance reads that met each kind of failure, once per read: a failed page, an unread network or balance, a stopped read",
+            "Balance reads that met each kind of failure, once per read: a failed page, an unread network or balance, a row or error under an unconfigured network, a stopped read",
             self.metrics.failures.clone(),
         );
     }
@@ -435,7 +442,7 @@ impl Balances {
         let charged = match (&self.alchemy, ask.covered.is_empty()) {
             (_, true) => Err(BalanceStatus::NotCovered),
             (None, false) => Err(BalanceStatus::Unavailable),
-            (Some(alchemy), false) => match self.budget().answer(client, now) {
+            (Some(alchemy), false) => match self.budget().charge(client, now) {
                 Ok(()) => Ok(alchemy.clone()),
                 Err(spent) => {
                     self.metrics.refused(spent);
@@ -453,7 +460,7 @@ impl Balances {
         let failed = unread(BalanceStatus::Failed);
         let reader = Arc::clone(self);
         let task = tokio::spawn(async move {
-            let answer = reader.fetch(&alchemy, &ask).await;
+            let answer = reader.fetch(&alchemy, &ask, client).await;
             reader.settle(address, &answer);
             answer
         });
@@ -476,9 +483,9 @@ impl Balances {
         Err(reading)
     }
 
-    /// Reads `ask` on its covered networks, page by page while the budget
-    /// and the time allow.
-    async fn fetch(&self, alchemy: &Alchemy, ask: &Ask) -> Answered {
+    /// Reads `ask` on its covered networks, page by page while `client`'s
+    /// share, the shared budget and the time allow.
+    async fn fetch(&self, alchemy: &Alchemy, ask: &Ask, client: Client) -> Answered {
         let deadline = Instant::now() + self.limits.timeout;
         let mut read = Read::default();
         let mut page_key: Option<String> = None;
@@ -488,7 +495,7 @@ impl Balances {
                 break;
             }
             if page > 0 {
-                if let Err(spent) = self.budget().page(Instant::now()) {
+                if let Err(spent) = self.budget().charge(client, Instant::now()) {
                     self.metrics.refused(spent);
                     break;
                 }
@@ -499,7 +506,9 @@ impl Balances {
                 .await
             {
                 Ok(answered) => {
-                    match read.add(answered, &self.networks, &ask.kept, &self.metrics) {
+                    match read.add(answered, &self.networks, ask, &self.metrics) {
+                        // Every covered network failed: later pages buy nothing.
+                        Some(_) if read.fails_all(&self.networks, ask) => break,
                         Some(next) => {
                             read.capped = page + 1 == self.limits.max_pages;
                             page_key = Some(next);
@@ -524,6 +533,7 @@ impl Balances {
                 }
             }
         }
+        read.unlabelled(&self.networks, ask);
         let whole = read.complete || read.capped;
         Answered::of(AddressBalances::of(ask, &self.networks, read), whole)
     }
@@ -570,12 +580,13 @@ impl Balances {
 }
 
 /// What an answer's pages read: the kept balances by chain, the chains that
-/// failed, whether the last page was read, and whether the page limit
-/// stopped the reading.
+/// failed, the chains any row named, whether the last page was read, and
+/// whether the page limit stopped the reading.
 #[derive(Debug, Default)]
 struct Read {
     tokens: BTreeMap<i64, BTreeMap<Address, U256>>,
     failed: BTreeSet<i64>,
+    rowed: BTreeSet<i64>,
     // Each kind of failure the read met, counted once per read: the alert on
     // `balances_failures_total` is sized in failed reads.
     met: BTreeSet<Failure>,
@@ -584,50 +595,104 @@ struct Read {
 }
 
 impl Read {
-    /// Counts `kind` in `metrics` the first time this read meets it.
-    fn meet(&mut self, kind: Failure, metrics: &Metrics) {
-        if self.met.insert(kind) {
+    /// Counts `kind` in `metrics` the first time this read meets it, and
+    /// says whether it was the first.
+    fn meet(&mut self, kind: Failure, metrics: &Metrics) -> bool {
+        let first = self.met.insert(kind);
+        if first {
             metrics.failed(kind);
         }
+        first
     }
 
-    /// Adds `page`'s coins and `kept` tokens with a balance, and the
-    /// networks it failed, each kind of failure counted once per read; the
-    /// key to the next page, when there is one.
+    /// Whether every network `ask` covers has failed.
+    fn fails_all(&self, networks: &Networks, ask: &Ask) -> bool {
+        ask.covered
+            .iter()
+            .filter_map(|slug| networks.chain(slug))
+            .all(|chain_id| self.failed.contains(&chain_id))
+    }
+
+    /// After a row or a page error labelled with no configured network, fails
+    /// each covered network no row named: its rows may be the ones under that
+    /// label.
+    fn unlabelled(&mut self, networks: &Networks, ask: &Ask) {
+        if !self.met.contains(&Failure::Label) {
+            return;
+        }
+        let unrowed = ask
+            .covered
+            .iter()
+            .filter_map(|slug| networks.chain(slug))
+            .filter(|chain_id| !self.rowed.contains(chain_id));
+        self.failed.extend(unrowed);
+    }
+
+    /// Adds `page`'s coins and `ask`'s kept tokens, and the networks it
+    /// failed, each kind of failure counted once per read; the key to the
+    /// next page, when there is one. A page error naming no network `ask`
+    /// covers fails every covered network; a token two rows give different
+    /// balances fails its network.
     fn add(
         &mut self,
         page: Page,
         networks: &Networks,
-        kept: &HashSet<ListedAddress>,
+        ask: &Ask,
         metrics: &Metrics,
     ) -> Option<String> {
-        let failures = page.error.map(|error| error.partial_errors);
-        for failure in failures.unwrap_or_default() {
-            if let Some(chain_id) = networks.chain(&failure.network) {
-                self.failed.insert(chain_id);
-                self.meet(Failure::Partial, metrics);
+        if let Some(error) = page.error {
+            let named: BTreeSet<i64> = error
+                .partial_errors
+                .iter()
+                .filter(|failure| ask.covered.contains(&failure.network))
+                .filter_map(|failure| networks.chain(&failure.network))
+                .collect();
+            match named.is_empty() {
+                true => self
+                    .failed
+                    .extend(ask.covered.iter().filter_map(|slug| networks.chain(slug))),
+                false => self.failed.extend(named),
+            }
+            self.meet(Failure::Partial, metrics);
+            for failure in &error.partial_errors {
+                if networks.chain(&failure.network).is_none()
+                    && self.meet(Failure::Label, metrics)
+                {
+                    tracing::warn!(
+                        network = %failure.network,
+                        "a balances page error names no configured network"
+                    );
+                }
             }
         }
         for holding in page.data.tokens {
-            let (Some(chain_id), Some(token)) =
-                (networks.chain(&holding.network), holding.token())
-            else {
+            let Some(chain_id) = networks.chain(&holding.network) else {
+                if self.meet(Failure::Label, metrics) {
+                    tracing::warn!(
+                        network = %holding.network,
+                        "a balances row names no configured network"
+                    );
+                }
+                continue;
+            };
+            self.rowed.insert(chain_id);
+            let Some(token) = holding.token() else {
                 continue;
             };
             let listed = ListedAddress {
                 chain_id,
                 address: token,
             };
-            if token != NATIVE_COIN && !kept.contains(&listed) {
+            if token != NATIVE_COIN && !ask.kept.contains(&listed) {
                 continue;
             }
             match holding.balance() {
-                Some(balance) if balance.is_zero() => {}
                 Some(balance) => {
-                    self.tokens
-                        .entry(chain_id)
-                        .or_default()
-                        .insert(token, balance);
+                    let held = self.tokens.entry(chain_id).or_default();
+                    if *held.entry(token).or_insert(balance) != balance {
+                        self.meet(Failure::Balance, metrics);
+                        self.failed.insert(chain_id);
+                    }
                 }
                 None => {
                     self.meet(Failure::Balance, metrics);
@@ -696,10 +761,12 @@ impl AddressBalances {
 }
 
 impl ChainBalances {
-    /// A chain read: its coin first, then by token, valued at `quotes`.
+    /// A chain read: its coin first, then by token, valued at `quotes`;
+    /// a zero balance is left out.
     fn read(chain_id: i64, tokens: BTreeMap<Address, U256>, quotes: &Quotes) -> Self {
         let mut tokens: Vec<TokenBalance> = tokens
             .into_iter()
+            .filter(|(_, balance)| !balance.is_zero())
             .map(|(token, balance)| {
                 TokenBalance::of(token, U512::from(balance), quotes.of(chain_id, token))
             })

@@ -12,6 +12,7 @@
 //! version-bump re-index — converges instead of counting an event twice.
 
 use std::{
+    num::TryFromIntError,
     str::FromStr,
     sync::LazyLock,
     time::Duration,
@@ -75,13 +76,6 @@ pub mod sql;
 pub mod stats;
 pub mod totals;
 
-use self::fold::{
-    Cleared,
-    Fold,
-    JournalPosition,
-    Rollups,
-    FOLD_PAGE,
-};
 pub use self::{
     escrow::{
         ContributionRow,
@@ -154,9 +148,22 @@ pub use self::{
     },
     totals::TotalsRow,
 };
+use self::{
+    fold::{
+        Cleared,
+        Fold,
+        JournalPosition,
+        Rollups,
+        FOLD_PAGE,
+    },
+    history::Involvement,
+    journal::JournalRow,
+};
+use crate::events::ShareMove;
 
 /// Bump when what the indexer writes changes but the tables do not; a change
-/// to the tables is a change to migration 001, which starts a new database.
+/// to the tables is a new migration, which the running database takes in
+/// place with no replay.
 pub const SHAPE_VERSION: &str = "2";
 
 /// The version a chain's rows are stamped with: the written shape, and every
@@ -356,10 +363,10 @@ impl Store {
     }
 }
 
-/// The migrations this crate owns, embedded at compile time: the whole schema
-/// in `001`. A database that applied other migrations, or another `001`, is
-/// refused, so a schema change starts a new database where every chain
-/// replays.
+/// The migrations this crate owns, embedded at compile time, applied in order:
+/// a schema change is the next migration, which a database built by the
+/// earlier ones takes in place. A database that applied a migration this
+/// build lacks, or another version of one it has, is refused.
 ///
 /// Exposed because `sqlx::migrate!` resolves its path against the crate that
 /// invokes it, so anything outside this crate — a test in either binary —
@@ -373,8 +380,9 @@ pub enum ConnectError {
     /// The database refused the connection.
     #[error("connecting to the database")]
     Connect(#[from] sqlx::Error),
-    /// The schema could not be built, or the database applied other
-    /// migrations: point `DATABASE_URL` at a new empty database.
+    /// A migration failed, or the database applied one this build lacks or
+    /// holds with other bytes: deploy a release that carries every applied
+    /// migration, or one that fixes forward.
     #[error("migrating the schema")]
     Migrate(#[from] MigrateError),
 }
@@ -423,7 +431,8 @@ pub const DEFAULT_API_CONNECTIONS: u32 = 10;
 /// connection before a request waiting on it gives up.
 pub const DEFAULT_API_STATEMENT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Connect and build the schema on an empty database, or check the one there.
+/// Connect and apply the migrations the database lacks, or refuse one that
+/// applied migrations this build does not carry.
 pub async fn connect_and_migrate(database_url: &str) -> Result<PgPool, ConnectError> {
     let pool = PgPoolOptions::new()
         .max_connections(INDEXER_CONNECTIONS)
@@ -488,6 +497,10 @@ pub enum ApplyError {
         /// The value itself.
         value: u64,
     },
+    /// A journal row a rollback rebuilds from does not decode back into its
+    /// event: the journal holds a row this build did not write.
+    #[error(transparent)]
+    Journal(#[from] JournalError),
     /// A paid referral without the splitter's deposit before it in its
     /// transaction, which the splitter never logs.
     #[error("a paid referral at block {block}, log {log_index}, without its deposit")]
@@ -1148,6 +1161,15 @@ impl ChainWriter {
         Ok(())
     }
 
+    /// The block hashes kept for this chain, newest first: the last block of
+    /// each committed window down to the newest at or below its final block.
+    pub async fn kept_blocks(&self) -> Result<Vec<KeptBlock>, sqlx::Error> {
+        sqlx::query_as(sql::KEPT_BLOCKS)
+            .bind(self.store.chain_id)
+            .fetch_all(&self.store.pool)
+            .await
+    }
+
     /// Open a window. Everything applied through it commits atomically
     /// with the cursor when [`Window::commit`] runs, or not at all.
     pub async fn begin_window(&self) -> Result<Window, WindowError> {
@@ -1176,6 +1198,22 @@ impl ChainWriter {
 /// `value` as the `i64` Postgres stores, refused when it does not fit.
 pub fn as_i64(value: u64, what: &'static str) -> Result<i64, ApplyError> {
     i64::try_from(value).map_err(|_| ApplyError::OutOfRange { what, value })
+}
+
+/// A block whose hash the store kept, as a window committed through it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::FromRow)]
+pub struct KeptBlock {
+    /// Its number.
+    pub block_number: i64,
+    /// Its hash, as the chain answered when the window committed.
+    pub block_hash: B256,
+}
+
+impl KeptBlock {
+    /// Its number as a block number, which the store keeps non-negative.
+    pub fn number(&self) -> Result<u64, TryFromIntError> {
+        u64::try_from(self.block_number)
+    }
 }
 
 /// Where a log sat, in the columns the store keeps it in.
@@ -1267,6 +1305,96 @@ impl Window {
         Ok(())
     }
 
+    /// Keep `hash` as block `number`'s, the last block this window commits
+    /// through, for the next cycle's comparison with the chain; older hashes
+    /// go but the newest at or below the chain's final block.
+    pub async fn record_block(
+        &mut self,
+        number: u64,
+        hash: B256,
+    ) -> Result<(), ApplyError> {
+        sqlx::query(sql::RECORD_BLOCK)
+            .bind(self.chain_id)
+            .bind(as_i64(number, "block")?)
+            .bind(hash)
+            .execute(&mut *self.tx)
+            .await?;
+        Ok(())
+    }
+
+    /// Roll the chain back to block `to` and commit: the journal and kept
+    /// hashes above it go, every projection and the stats rollups are rebuilt
+    /// from the journal that remains, the protocol values are withdrawn until
+    /// the next read, and the cursor moves to `to`. One transaction, so a
+    /// reader sees the index before the rollback or after it, never between.
+    pub async fn roll_back(mut self, to: u64) -> Result<(), ApplyError> {
+        let to = as_i64(to, "block")?;
+        sqlx::query(sql::ROLL_BACK_CHAIN)
+            .bind(self.chain_id)
+            .bind(to)
+            .execute(&mut *self.tx)
+            .await?;
+        sqlx::query(sql::CLEAR_PROTOCOL)
+            .bind(self.chain_id)
+            .execute(&mut *self.tx)
+            .await?;
+        let mut after = JournalPosition::START;
+        loop {
+            let rows: Vec<JournalRow> = sqlx::query_as(sql::JOURNAL_PAGE)
+                .bind(self.chain_id)
+                .bind(after.block_number)
+                .bind(after.log_index)
+                .bind(FOLD_PAGE)
+                .fetch_all(&mut *self.tx)
+                .await?;
+            let Some(last) = rows.last() else { break };
+            after = JournalPosition {
+                block_number: last.block_number,
+                log_index: last.log_index,
+            };
+            for row in &rows {
+                let event = NamesEvent::try_from(&row.event)?;
+                self.replay(&event, &row.position()).await?;
+            }
+        }
+        // After the replay, which touches no rollup: the clear's lock holds
+        // off every other chain's fold until this transaction commits.
+        self.tx.clear_rollups(self.chain_id, Cleared::Chain).await?;
+        let mut after = JournalPosition::START;
+        while let Some(through) =
+            self.tx.page_end(self.chain_id, after, FOLD_PAGE).await?
+        {
+            let page = Fold::Page { after, through };
+            self.tx.fold(self.chain_id, page, &Measure::ALL).await?;
+            after = through;
+        }
+        // The whole journal is folded now: a backfill that was under way
+        // would fold its rows a second time.
+        sqlx::query(sql::STATS_FOLDED)
+            .bind(self.chain_id)
+            .bind(true)
+            .execute(&mut *self.tx)
+            .await?;
+        sqlx::query(sql::SET_CURSOR)
+            .bind(self.chain_id)
+            .bind(to)
+            .execute(&mut *self.tx)
+            .await?;
+        Ok(self.tx.commit().await?)
+    }
+
+    /// Apply a journaled event's projection writes again, as a rollback
+    /// rebuilds them: everything [`Self::apply`] does but the journal row.
+    async fn replay(
+        &mut self,
+        event: &NamesEvent,
+        at: &Position,
+    ) -> Result<(), ApplyError> {
+        let involvement = self.involvement(event, at).await?;
+        let deposit = self.deposit(event, at)?;
+        self.project(event, at, involvement, deposit).await
+    }
+
     /// Apply one decoded event: journal row, projection writes in the order
     /// the contract wrote its own storage, and the rows that put the event in
     /// the histories of the addresses and the handle it involves. `Ok(false)`
@@ -1296,7 +1424,21 @@ impl Window {
         }
         self.fresh_blocks.push(at.block);
         self.fresh_logs.push(at.log_index);
+        self.project(event, &at, involvement, deposit).await?;
+        Ok(true)
+    }
 
+    /// The projection writes of `event` at `at`, in the order the contract
+    /// wrote its own storage, and the rows that put it in the histories of
+    /// the addresses and the handle it involves.
+    async fn project(
+        &mut self,
+        event: &NamesEvent,
+        at: &Position,
+        involvement: Involvement,
+        deposit: Option<ShareMove>,
+    ) -> Result<(), ApplyError> {
+        let chain_id = self.chain_id;
         match event {
             NamesEvent::IdentityBound {
                 holder,
@@ -1384,17 +1526,16 @@ impl Window {
             | NamesEvent::BindFeeSet { .. } => {}
 
             NamesEvent::Escrow(escrow) => {
-                self.book_escrow(escrow, &at).await?;
+                self.book_escrow(escrow, at).await?;
                 self.settle_referrals(escrow).await?;
             }
 
             NamesEvent::Referred { .. } => {
-                self.book_referral(event, deposit, &at).await?;
+                self.book_referral(event, deposit, at).await?;
             }
         }
 
-        self.record(involvement, &at).await?;
-        Ok(true)
+        self.record(involvement, at).await
     }
 }
 
