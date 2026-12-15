@@ -71,8 +71,8 @@ pub struct Config {
     #[arg(long, env = "HANDLE_ESCROW_ADDRESS")]
     pub handle_escrow_address: Option<Address>,
 
-    /// The ReferralSplitter, when the chain has one, read from the
-    /// registry's first block. It needs `HANDLE_ESCROW_ADDRESS`, and its
+    /// The ReferralSplitter, when the chain has one, read from block 0, as
+    /// `REFERRAL_SPLITTERS` reads a bare address. It needs `HANDLE_ESCROW_ADDRESS`, and its
     /// `REGISTRY()` and `ESCROW()` must be the two configured: a paid
     /// referral is read beside the escrow's deposit. Setting it replays the
     /// chain; changing or unsetting it does too beside a new registry or
