@@ -76,6 +76,9 @@ pub const CLEAR_CHAIN_NAMES: &str = include_str!("../../sql/clear_chain_names.sq
 pub const INSERT_CHAIN_NAME: &str = include_str!("../../sql/insert_chain_name.sql");
 pub const CHAIN_NAMED: &str = include_str!("../../sql/chain_named.sql");
 pub const SYNCED: &str = include_str!("../../sql/synced.sql");
+/// The chains a final read withholds whatever their rows: their index has not
+/// reached their final block. The caller narrows the chain and orders.
+pub const LAGGING_CHAINS: &str = include_str!("../../sql/lagging_chains.sql");
 pub const CHAIN_CURSOR: &str = include_str!("../../sql/chain_cursor.sql");
 /// The projection every `names.ids` read shares: the row itself, the
 /// handle it points at, and whether that pair is displayed. A caller

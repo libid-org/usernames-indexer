@@ -243,7 +243,7 @@ async fn two_first_starts_on_an_empty_database_build_it_once() {
     built_b.expect("the second start");
     MIGRATOR.run(&a).await.expect("a restart");
 
-    assert_eq!(a.applied().await, [1, 2]);
+    assert_eq!(a.applied().await, [1, 2, 4]);
     assert!(a.built().await);
     db.close().await;
 }
@@ -296,7 +296,7 @@ async fn a_database_v0_17_1_indexed_upgrades_to_a_fresh_index() {
     MIGRATOR.run(&fresh_pool).await.expect("a fresh database");
     fresh_pool.index_the_fixture_chain().await;
 
-    assert_eq!(upgraded_pool.applied().await, [1, 2]);
+    assert_eq!(upgraded_pool.applied().await, [1, 2, 4]);
     assert_eq!(upgraded_pool.contents().await, fresh_pool.contents().await);
     upgraded_pool.close().await;
     fresh_pool.close().await;

@@ -62,7 +62,8 @@ pub struct HandleRow {
     /// The block of the last bind or retirement at this node, a re-proof by
     /// the same holder included.
     pub block: i64,
-    /// Whether `block` is at or below the chain's `final_block`.
+    /// Whether the chain has indexed through its `final_block` and `block` is
+    /// at or below it.
     pub is_final: bool,
 }
 
@@ -73,22 +74,36 @@ pub enum View {
     /// Each chain's binding as the index holds it now.
     #[default]
     Latest,
-    /// Each chain's binding only when its block is at or below the chain's
-    /// `final_block`; a chain whose newest binding is above it, or with no
-    /// final block yet, answers nothing.
+    /// Each chain's binding only when the chain has indexed through its
+    /// `final_block` and the binding's block is at or below it; a chain whose
+    /// newest binding is above it, whose index has not reached it, or with
+    /// no final block yet, answers nothing.
     Final,
 }
 
 impl View {
-    /// The rows this view answers from, and the chains it leaves out because
-    /// their newest write at the node is not final yet, both in chain order.
-    pub fn split(self, rows: Vec<HandleRow>) -> (Vec<HandleRow>, Vec<i64>) {
+    /// The rows this view answers from, and the chains it leaves out, both in
+    /// chain order: those whose newest write at the node is not final yet,
+    /// and the `lagging` chains, whose index has not reached their final
+    /// block, row or no row.
+    pub fn split(
+        self,
+        rows: Vec<HandleRow>,
+        lagging: Vec<i64>,
+    ) -> (Vec<HandleRow>, Vec<i64>) {
         match self {
             Self::Latest => (rows, Vec::new()),
             Self::Final => {
-                let (answered, withheld): (Vec<_>, Vec<_>) =
+                let (answered, unfinal): (Vec<_>, Vec<_>) =
                     rows.into_iter().partition(|row| row.is_final);
-                (answered, withheld.iter().map(|row| row.chain_id).collect())
+                let mut withheld: Vec<i64> = unfinal
+                    .iter()
+                    .map(|row| row.chain_id)
+                    .chain(lagging)
+                    .collect();
+                withheld.sort_unstable();
+                withheld.dedup();
+                (answered, withheld)
             }
         }
     }
@@ -206,6 +221,37 @@ impl Store {
             .fetch_optional(&self.pool)
             .await?;
         Ok(found.is_some())
+    }
+
+    /// The rows `resolveHandle` answers in `view`, and the chains it
+    /// withholds, both in chain order.
+    pub async fn resolve_handle_in(
+        &self,
+        view: View,
+        chain: Option<i64>,
+        handle_node: B256,
+    ) -> Result<(Vec<HandleRow>, Vec<i64>), sqlx::Error> {
+        let (rows, lagging) = match view {
+            View::Latest => (self.resolve_handle(chain, handle_node).await?, Vec::new()),
+            View::Final => tokio::try_join!(
+                self.resolve_handle(chain, handle_node),
+                self.lagging_chains(chain)
+            )?,
+        };
+        Ok(view.split(rows, lagging))
+    }
+
+    /// The chains whose index has not reached their final block, on the chain
+    /// named or on every chain, in chain order.
+    pub async fn lagging_chains(
+        &self,
+        chain: Option<i64>,
+    ) -> Result<Vec<i64>, sqlx::Error> {
+        Scope(chain)
+            .lagging("")
+            .build_query_scalar()
+            .fetch_all(&self.pool)
+            .await
     }
 
     /// The rows `resolveHandle` answers from, one per chain the handle node
@@ -338,6 +384,15 @@ impl Scope {
         statement.push_bind(handle_node);
         statement.scoped("h.chain_id", self.0);
         statement.push(" ORDER BY h.chain_id");
+        statement
+    }
+
+    /// The chains whose index has not reached their final block, behind
+    /// `prefix`.
+    pub fn lagging(self, prefix: &str) -> Statement {
+        let mut statement = QueryBuilder::new(format!("{prefix}{}", sql::LAGGING_CHAINS));
+        statement.scoped("c.chain_id", self.0);
+        statement.push(" ORDER BY c.chain_id");
         statement
     }
 
