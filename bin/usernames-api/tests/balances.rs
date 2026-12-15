@@ -228,6 +228,17 @@ impl Page {
             ..self
         }
     }
+
+    /// The same page, with an error that names no network.
+    fn erring(self) -> Self {
+        Self {
+            error: Some(PageFailure {
+                message: "internal error".to_string(),
+                partial_errors: vec![],
+            }),
+            ..self
+        }
+    }
 }
 
 /// One wallet the route asked about.
@@ -907,6 +918,23 @@ async fn a_failed_network_is_failed_and_not_cached() {
     chains.close().await;
 }
 
+/// A page error that names no network fails every covered network: the
+/// answer is not cached, and the next request calls again.
+#[tokio::test]
+async fn a_page_error_naming_no_network_fails_every_covered_one() {
+    let chains = Chains::open().await;
+    let upstream = Upstream::start().await;
+    upstream.page(None, Page::last(vec![Holding::of(NATIVE, ETHER)]).erring());
+    let api = Api::keyed(&chains, &upstream, Limits::default());
+
+    let reply = api.of_wallet(wallet(0xAA)).await;
+    assert_eq!(reply.cache, "no-store");
+    assert_eq!(reply.chain().status, BalanceStatus::Failed);
+    api.of_wallet(wallet(0xAA)).await;
+    assert_eq!(upstream.calls().len(), 2);
+    chains.close().await;
+}
+
 /// A call that fails leaves the chain `failed`, still answered 200.
 #[tokio::test]
 async fn a_failed_call_is_failed() {
@@ -1195,6 +1223,40 @@ async fn each_client_spends_its_own_share() {
     assert_eq!(
         counters.of("balances_budget_refusals_total{bucket=\"client\"}"),
         3
+    );
+    chains.close().await;
+}
+
+/// Each page is a paid call on the client's share: a client with one call
+/// an hour reads one page of a three-page wallet, served incomplete, and
+/// the refusal is the client's bucket.
+#[tokio::test]
+async fn each_page_is_charged_to_the_clients_share() {
+    let chains = Chains::open().await;
+    let upstream = Upstream::start().await;
+    upstream.page(
+        None,
+        Page::last(vec![Holding::of(NATIVE, ETHER)]).then("page-1"),
+    );
+    upstream.page(
+        Some("page-1"),
+        Page::last(vec![Holding::of(USDT, 1_000_000)]).then("page-2"),
+    );
+    upstream.page(Some("page-2"), Page::last(vec![]));
+    let limits = Limits {
+        client_calls_per_hour: 1,
+        ..Limits::default()
+    };
+    let api = Api::keyed(&chains, &upstream, limits);
+
+    let reply = api.of_wallet(wallet(0xB8)).await;
+    assert_eq!(reply.cache, "no-store");
+    assert!(!reply.answer().complete);
+    assert_eq!(upstream.calls().len(), 1);
+    let counters = api.counters().await;
+    assert_eq!(
+        counters.of("balances_budget_refusals_total{bucket=\"client\"}"),
+        1
     );
     chains.close().await;
 }
