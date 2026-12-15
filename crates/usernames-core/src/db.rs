@@ -396,7 +396,7 @@ pub enum PrepareError {
         from_block: i64,
     },
     /// The configured splitters move the start of one the store already
-    /// indexed: a later start hides its earlier logs, as a drop does.
+    /// indexed later: the later start hides its earlier logs, as a drop does.
     #[error("the referral splitters move {address} to block {to}; this chain indexed it from block {from_block}")]
     MovedSplitter {
         /// The splitter the store holds.
@@ -725,7 +725,7 @@ impl ChainStore {
                         from_block,
                     })
                 }
-                Some(&(_, to)) if to != from_block => {
+                Some(&(_, to)) if to > from_block => {
                     return Err(PrepareError::MovedSplitter {
                         address,
                         from_block,

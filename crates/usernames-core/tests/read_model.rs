@@ -1840,6 +1840,40 @@ async fn a_list_dropping_or_moving_an_indexed_splitter_refuses_the_start() {
     chains.done();
 }
 
+/// An earlier start for an indexed splitter reads more of its logs and drops
+/// none, so it replays the chain.
+#[tokio::test]
+async fn an_earlier_start_for_an_indexed_splitter_replays_the_chain() {
+    let chains = Chains::open(2).await;
+    let mut lease = chains.store.acquire_writer().await.expect("lease");
+    let listing = |from_block: u64| Contracts {
+        registry: a_contract(),
+        escrow: None,
+        referral_splitters: Splitters::from(Splitter {
+            address: Address::repeat_byte(0x5A),
+            from_block,
+        }),
+    };
+    let writer = chains
+        .store
+        .prepare(&mut lease, &listing(10))
+        .await
+        .expect("listed late");
+    writer.seed().await;
+
+    chains
+        .store
+        .prepare(&mut lease, &listing(5))
+        .await
+        .expect("an earlier start");
+    assert!(
+        chains.store.cursor().await.unwrap().is_none(),
+        "an earlier start replays the chain"
+    );
+    lease.release().await.expect("the lease releases");
+    chains.done();
+}
+
 /// A replay names the splitter listed last before any protocol read, as the
 /// one configured splitter was named.
 #[tokio::test]

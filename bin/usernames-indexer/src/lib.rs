@@ -88,7 +88,7 @@ pub struct Config {
     /// `0x…@block` with the first block its logs count from; the newest one
     /// started by a block names the bind fee there. Each is checked as
     /// `REFERRAL_SPLITTER_ADDRESS` is. Adding one replays the chain; leaving
-    /// out or moving one the chain indexed refuses the start, unless the
+    /// out one the chain indexed, or moving its start later, refuses the start, unless the
     /// registry or escrow is new.
     #[arg(long, env = "REFERRAL_SPLITTERS", value_delimiter = ',')]
     pub referral_splitters: Vec<Splitter>,

@@ -195,6 +195,12 @@ fn a_splitter_list_parses_and_refuses_repeats() {
     );
     let bare: Splitter = SPLITTER.to_string().parse().expect("bare");
     assert_eq!(bare, Splitter::from(SPLITTER));
+    assert_eq!(
+        text.replace('@', " @ ")
+            .parse::<Splitter>()
+            .expect("spaced around @"),
+        NEXT_SPLITTER
+    );
     assert!("0x5d@eight".parse::<Splitter>().is_err());
     let moved = Splitter {
         from_block: 9,

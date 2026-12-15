@@ -58,7 +58,7 @@ impl FromStr for Splitter {
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let text = text.trim();
         let (address, from_block) = match text.split_once('@') {
-            Some((address, block)) => (address, block.parse()?),
+            Some((address, block)) => (address.trim_end(), block.trim_start().parse()?),
             None => (text, 0),
         };
         Ok(Self {
