@@ -233,25 +233,26 @@ impl Store {
     ) -> Result<(Vec<HandleRow>, Vec<i64>), sqlx::Error> {
         let (rows, lagging) = match view {
             View::Latest => (self.resolve_handle(chain, handle_node).await?, Vec::new()),
-            View::Final => tokio::try_join!(
-                self.resolve_handle(chain, handle_node),
-                self.lagging_chains(chain)
-            )?,
+            View::Final => {
+                // One snapshot for both: a fold committed between two reads
+                // could add a bind and move the cursor past it, and the chain
+                // would be in neither list.
+                let mut snapshot = self.pool.begin_with(sql::BEGIN_SNAPSHOT).await?;
+                let rows = Scope(chain)
+                    .handle_lookup("", handle_node)
+                    .build_query_as()
+                    .fetch_all(&mut *snapshot)
+                    .await?;
+                let lagging = Scope(chain)
+                    .lagging("")
+                    .build_query_scalar()
+                    .fetch_all(&mut *snapshot)
+                    .await?;
+                snapshot.commit().await?;
+                (rows, lagging)
+            }
         };
         Ok(view.split(rows, lagging))
-    }
-
-    /// The chains whose index has not reached their final block, on the chain
-    /// named or on every chain, in chain order.
-    pub async fn lagging_chains(
-        &self,
-        chain: Option<i64>,
-    ) -> Result<Vec<i64>, sqlx::Error> {
-        Scope(chain)
-            .lagging("")
-            .build_query_scalar()
-            .fetch_all(&self.pool)
-            .await
     }
 
     /// The rows `resolveHandle` answers from, one per chain the handle node

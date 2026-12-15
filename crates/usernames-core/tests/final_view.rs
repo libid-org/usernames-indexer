@@ -14,7 +14,7 @@ use usernames_core::{
         ErrorCode,
         HandleResolution,
     },
-    db::Store,
+    db::reads::Scope,
     events::NamesEvent,
     nodes::KnownPlatform,
 };
@@ -22,6 +22,7 @@ use usernames_fixtures::{
     Events,
     Reads,
     Reply,
+    Sessions,
     Suite,
 };
 
@@ -264,15 +265,17 @@ async fn a_view_that_is_neither_latest_nor_final_is_refused() {
 /// Whether the suite's chain is listed as lagging: its index has not reached
 /// its final block.
 trait Lagging {
-    /// Whether [`Store::lagging_chains`] names the suite's chain.
+    /// Whether a final read names the suite's chain as lagging.
     async fn lagging(&self) -> bool;
 }
 
 impl Lagging for Suite {
     async fn lagging(&self) -> bool {
         let chain = self.store().chain_id();
-        Store::new(self.pool.clone())
-            .lagging_chains(Some(chain))
+        Scope(Some(chain))
+            .lagging("")
+            .build_query_scalar::<i64>()
+            .fetch_all(&self.pool)
             .await
             .expect("lagging chains")
             == vec![chain]
@@ -334,5 +337,51 @@ async fn a_final_view_withholds_a_chain_whose_index_is_behind_its_final_block() 
         resolution.withheld
     );
     other.done();
+    suite.done();
+}
+
+/// A final read's rows and its withheld chains come from one snapshot: a
+/// fold that moves the cursor past the final block while the rows are read
+/// leaves the chain answered or withheld, never both or neither (aud-1).
+#[tokio::test]
+async fn a_final_read_takes_its_rows_and_its_lagging_chains_from_one_snapshot() {
+    const HOLD: &str = "hold of the handles";
+    const READER: &str = "final reader";
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    suite
+        .apply_tx(
+            1,
+            NamesEvent::bind(HOLDER, KnownPlatform::X, "992", "fin_snap", 1_000, true),
+        )
+        .await;
+    suite.writer.set_chain_final(2).await;
+
+    let holding = suite.pool.named(HOLD).await;
+    let mut hold = holding.begin().await.expect("a transaction");
+    sqlx::query(include_str!("sql/hold_handles.sql"))
+        .execute(&mut *hold)
+        .await
+        .expect("the handles held");
+    sqlx::query(include_str!("sql/move_cursor.sql"))
+        .bind(CHAIN)
+        .bind(2_i64)
+        .execute(&mut *hold)
+        .await
+        .expect("the cursor moved");
+    let reader = suite.pool.named(READER).await;
+    let path = "/v1/resolve/handle/x/fin_snap?view=final";
+    let (reply, ()) =
+        tokio::join!(reader.get_on::<HandleResolution>(CHAIN, path), async {
+            suite.pool.waits_on(READER, HOLD).await;
+            hold.commit().await.expect("the fold commits");
+        });
+
+    match reply.body {
+        Ok(resolution) => assert!(
+            !resolution.withheld.contains(&CHAIN),
+            "answered and withheld: {resolution:?}"
+        ),
+        Err(refusal) => assert_eq!(refusal.error.code, ErrorCode::HandleNotFinal),
+    }
     suite.done();
 }

@@ -79,6 +79,8 @@ pub const SYNCED: &str = include_str!("../../sql/synced.sql");
 /// The chains a final read withholds whatever their rows: their index has not
 /// reached their final block. The caller narrows the chain and orders.
 pub const LAGGING_CHAINS: &str = include_str!("../../sql/lagging_chains.sql");
+/// A read-only transaction whose statements all read one snapshot.
+pub const BEGIN_SNAPSHOT: &str = include_str!("../../sql/begin_snapshot.sql");
 pub const CHAIN_CURSOR: &str = include_str!("../../sql/chain_cursor.sql");
 /// The projection every `names.ids` read shares: the row itself, the
 /// handle it points at, and whether that pair is displayed. A caller
