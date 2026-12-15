@@ -40,6 +40,15 @@
 - Edit source files rather than generated output. If generated artifacts are
   tracked, regenerate them with the repository's documented workflow.
 
+## Schema changes
+
+- A change to the tables is a new migration after the last one in
+  `crates/usernames-core/migrations/`; the running database takes it in
+  place. Never edit an applied migration.
+- A replay (a `SHAPE_VERSION` bump or a new database) is only for data the
+  index lacks. The change that needs one names that data and the replay's
+  cost.
+
 ## Verification
 
 - Run the repository-documented formatting, linting, type checks, tests, and

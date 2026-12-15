@@ -1,6 +1,7 @@
-//! The schema on databases of their own: migration `001` builds an empty one,
-//! and a database that applied other migrations, or another `001`, is
-//! refused untouched.
+//! The schema on databases of their own: the migrations build an empty one,
+//! a database an earlier release built takes the later ones in place, and a
+//! database that applied other migrations, or another `001`, is refused
+//! untouched.
 //!
 //! Runs against the Postgres at `DATABASE_URL`, and fails without it; each
 //! test creates and drops its own database there.
@@ -10,6 +11,7 @@ use std::{
     str::FromStr,
 };
 
+use alloy::primitives::Address;
 use sqlx::{
     migrate::{
         MigrateError,
@@ -21,8 +23,25 @@ use sqlx::{
     Executor,
     PgPool,
 };
-use usernames_core::db::MIGRATOR;
-use usernames_fixtures::database_url;
+use usernames_core::{
+    db::{
+        ChainStore,
+        MIGRATOR,
+    },
+    events::NamesEvent,
+    nodes::KnownPlatform,
+};
+use usernames_fixtures::{
+    database_url,
+    Events,
+    Seed,
+    Writes,
+};
+
+/// One chain as v0.17.1's indexer left it on the schema of migration 001.
+const V0_17_1_INDEX: &str = include_str!("fixtures/v0_17_1_index.sql");
+/// The fixture's chain.
+const UPGRADED_CHAIN: i64 = 31390;
 
 /// A database of one test's own, created empty.
 struct Empty {
@@ -99,6 +118,21 @@ impl Release {
         })
     }
 
+    /// The first migration of this build alone: the schema v0.17.1 and
+    /// every release before the second migration built.
+    fn first_of_this_build() -> Self {
+        let first = MIGRATOR
+            .migrations
+            .iter()
+            .filter(|migration| migration.version == 1)
+            .cloned()
+            .collect::<Vec<_>>();
+        Self(Migrator {
+            migrations: Cow::Owned(first),
+            ..Migrator::DEFAULT
+        })
+    }
+
     /// The database as this release migrated it.
     async fn migrate(&self, pool: &PgPool) {
         self.0
@@ -114,6 +148,9 @@ trait Schema {
     async fn applied(&self) -> Vec<i64>;
     /// Whether this build's tables exist.
     async fn built(&self) -> bool;
+    /// Each table's name, then its rows, in an order that does not depend
+    /// on the order its columns were added in.
+    async fn contents(&self) -> Vec<String>;
 }
 
 impl Schema for PgPool {
@@ -130,6 +167,62 @@ impl Schema for PgPool {
             .await
             .expect("whether names.chains exists")
     }
+
+    async fn contents(&self) -> Vec<String> {
+        let mut contents = Vec::new();
+        let tables: Vec<String> =
+            sqlx::query_scalar(include_str!("sql/names_tables.sql"))
+                .fetch_all(self)
+                .await
+                .expect("the tables");
+        for table in tables {
+            let rows = include_str!("sql/table_rows.sql").replace("{table}", &table);
+            let rows: Vec<String> = sqlx::query_scalar(&rows)
+                .fetch_all(self)
+                .await
+                .expect("a table's rows");
+            contents.push(table);
+            contents.extend(rows);
+        }
+        contents
+    }
+}
+
+/// The writes of v0_17_1_index.sql's chain.
+trait FixtureChain {
+    /// The fixture's chain written fresh by this build, block by block as
+    /// the fixture's header lists it.
+    async fn index_the_fixture_chain(&self);
+}
+
+impl FixtureChain for PgPool {
+    async fn index_the_fixture_chain(&self) {
+        let store = ChainStore::new(self.clone(), UPGRADED_CHAIN);
+        let writer = store.writer().await;
+        let (x, github) = (KnownPlatform::X, KnownPlatform::GitHub);
+        let alice = Address::repeat_byte(0xA1);
+        let bob = Address::repeat_byte(0xB2);
+        let carol = Address::repeat_byte(0xC3);
+        let dave = Address::repeat_byte(0xD4);
+        let mut rename = vec![
+            NamesEvent::retire(x, "alice_1", alice),
+            NamesEvent::unpublish(alice),
+        ];
+        rename.extend(NamesEvent::bind(alice, x, "111", "alice_2", 2500, true));
+        let blocks = [
+            NamesEvent::bind(alice, x, "111", "alice_1", 1000, true),
+            NamesEvent::bind(bob, github, "9001", "bob_gh", 1000, false),
+            NamesEvent::bind(alice, x, "111", "alice_1", 1500, true),
+            NamesEvent::bind(carol, x, "333", "popular", 1000, false),
+            NamesEvent::bind(dave, x, "444", "popular", 2000, false),
+            rename,
+            vec![NamesEvent::retire(github, "bob_gh", bob)],
+            NamesEvent::bind(dave, x, "444", "popular", 3000, true),
+        ];
+        for (block, events) in (1u64..).zip(blocks) {
+            writer.apply_tx(block, events).await;
+        }
+    }
 }
 
 #[tokio::test]
@@ -142,7 +235,7 @@ async fn two_first_starts_on_an_empty_database_build_it_once() {
     built_b.expect("the second start");
     MIGRATOR.run(&a).await.expect("a restart");
 
-    assert_eq!(a.applied().await, [1]);
+    assert_eq!(a.applied().await, [1, 2]);
     assert!(a.built().await);
     db.close().await;
 }
@@ -174,4 +267,31 @@ async fn a_database_another_001_built_is_refused() {
     ));
     assert!(!pool.built().await);
     db.close().await;
+}
+
+/// A database v0.17.1 built and indexed takes the later migrations in place
+/// and holds what this build indexes fresh from the same blocks: each
+/// handle's block is its last bind's or retirement's, a re-proof included.
+#[tokio::test]
+async fn a_database_v0_17_1_indexed_upgrades_to_a_fresh_index() {
+    let upgraded = Empty::open("usernames_migrations_upgraded").await;
+    let upgraded_pool = upgraded.pool().await;
+    Release::first_of_this_build().migrate(&upgraded_pool).await;
+    sqlx::raw_sql(V0_17_1_INDEX)
+        .execute(&upgraded_pool)
+        .await
+        .expect("v0.17.1's index");
+    MIGRATOR.run(&upgraded_pool).await.expect("the upgrade");
+
+    let fresh = Empty::open("usernames_migrations_fresh").await;
+    let fresh_pool = fresh.pool().await;
+    MIGRATOR.run(&fresh_pool).await.expect("a fresh database");
+    fresh_pool.index_the_fixture_chain().await;
+
+    assert_eq!(upgraded_pool.applied().await, [1, 2]);
+    assert_eq!(upgraded_pool.contents().await, fresh_pool.contents().await);
+    upgraded_pool.close().await;
+    fresh_pool.close().await;
+    upgraded.close().await;
+    fresh.close().await;
 }
