@@ -986,11 +986,11 @@ async fn the_referral_splitter_is_no_user() {
     suite.done();
 }
 
-/// A splitter added to one chain's list is no user on any chain from then
-/// on: every chain's rollups count again, as a fresh fold of their journals
-/// counts them.
+/// A splitter added to one chain's list stays a user on another chain: its
+/// sends there are its own, and that chain's rollups read as a fresh fold of
+/// its journal reads them.
 #[tokio::test]
-async fn a_splitter_added_on_one_chain_recounts_every_chain() {
+async fn a_splitter_on_one_chain_is_a_user_on_another() {
     let suite = Suite::open(&SUITE, CHAIN).await;
     let other = ChainStore::new(suite.pool.clone(), OTHER_CHAIN);
     other.forget().await;
@@ -1008,8 +1008,8 @@ async fn a_splitter_added_on_one_chain_recounts_every_chain() {
         Splitters::try_from(vec![Splitter::from(SPLITTER), safe]).expect("two splitters");
     other.listing(added).await;
     let api = suite.api();
-    let refolded = api.stats().await.chain(CHAIN);
-    let refolded_days: Vec<DayActivity> = api.days(Some(CHAIN)).await;
+    let listed = api.stats().await.chain(CHAIN);
+    let listed_days: Vec<DayActivity> = api.days(Some(CHAIN)).await;
     suite.store().unfold().await;
     suite.store().writer().await;
     let api = suite.api();
@@ -1017,12 +1017,19 @@ async fn a_splitter_added_on_one_chain_recounts_every_chain() {
     let fresh_days: Vec<DayActivity> = api.days(Some(CHAIN)).await;
 
     assert_eq!(
-        (refolded.total.users, &refolded.total.escrow.deposits),
-        (0, &vec![flow(NATIVE, 1, 7, 0)].named()),
-        "the deposit counts, its sender is a splitter"
+        (listed.total.users, &listed.total.escrow.deposits),
+        (1, &vec![flow(NATIVE, 1, 7, 1)].named()),
+        "the deposit counts, and its sender is a user on this chain"
     );
-    assert_eq!(refolded, fresh);
-    assert_eq!(refolded_days, fresh_days);
+    assert_eq!(
+        listed_days
+            .iter()
+            .map(|day| day.activity.users)
+            .sum::<i64>(),
+        1
+    );
+    assert_eq!(listed, fresh);
+    assert_eq!(listed_days, fresh_days);
     other.forget().await;
     suite.store().forget().await;
     suite.done();

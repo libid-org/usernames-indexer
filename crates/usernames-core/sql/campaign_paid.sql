@@ -10,7 +10,7 @@
 --   its own after its claim and before $4.
 -- A forward to a wallet of the same entry, or a deposit whose round a wallet
 -- of the same entry claimed, is the person paying itself and counts
--- nowhere; a referral splitter's sends are paid referrals.
+-- nowhere; a referral splitter's sends on its own chain are paid referrals.
 --
 -- Each wallet seeks its own sends in the period. A deposit's round is
 -- claimed only by a holder, who bound the node after the deposit: each node
@@ -23,7 +23,7 @@ WITH e AS MATERIALIZED (
     SELECT DISTINCT entry, wallet
     FROM unnest($1::int[], $2::bytea[]) AS e (entry, wallet)
 ), splitters AS MATERIALIZED (
-    SELECT address AS wallet
+    SELECT chain_id, address
     FROM names.splitters
 ), pays AS MATERIALIZED (
     -- Materialized: the wallet's own sends drive the seeks below. Each step
@@ -46,7 +46,7 @@ WITH e AS MATERIALIZED (
           AND x.log_index = a.log_index
         OFFSET 0) x
     WHERE x.kind IN ('forwarded', 'deposited') AND x.sender = e.wallet
-      AND e.wallet NOT IN (SELECT wallet FROM splitters)
+      AND (x.chain_id, x.sender) NOT IN (SELECT chain_id, address FROM splitters)
 ), nodes AS MATERIALIZED (
     -- Each node deposited to, at its first deposit.
     SELECT DISTINCT ON (p.chain_id, p.handle_node)
