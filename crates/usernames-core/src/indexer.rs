@@ -372,7 +372,9 @@ impl<'a> Session<'a> {
         let final_block = config.final_block(head.number, tagged);
         indexer.writer.set_chain_final(final_block).await;
         if !self.anchored {
-            self.anchor(&head, final_block).await?;
+            if let Some(anchor) = self.anchor(&head, final_block).await? {
+                from = anchor + 1;
+            }
             self.anchored = true;
         }
         let target = config.target(head.number);
@@ -496,25 +498,41 @@ impl<'a> Session<'a> {
     /// `names.blocks`: its cursor's, or its final block's when that is lower,
     /// which no reorg below the finality rule replaces. A reorg of the blocks
     /// after it then rolls back to it, as on a chain indexed with hashes from
-    /// the start. Read once a session; a chain that keeps a hash reads no block.
-    async fn anchor(&self, head: &Head, final_block: u64) -> anyhow::Result<()> {
+    /// the start. Below the cursor, the chain is rolled back to that block, so
+    /// the blocks above it, which no kept hash vouches for, are indexed again
+    /// from the chain as it is now, and the block is returned. Read once a
+    /// session; a chain that keeps a hash reads no block.
+    async fn anchor(
+        &mut self,
+        head: &Head,
+        final_block: u64,
+    ) -> anyhow::Result<Option<u64>> {
         let writer = &self.indexer.writer;
         let (cursor, kept) =
             tokio::try_join!(writer.store().cursor(), writer.kept_blocks())
                 .context("reading the cursor and the kept block hashes")?;
         let Some(cursor) = cursor.filter(|_| kept.is_empty()) else {
-            return Ok(());
+            return Ok(None);
         };
         let block = cursor.min(final_block);
         let hash = self.held_hash(head, block).await?;
         let mut window = writer.begin_window().await?;
         window.record_block(block, hash).await?;
-        window.commit(cursor).await?;
         tracing::info!(
             block,
-            "kept the hash of a chain indexed without block hashes"
+            cursor,
+            "kept a hash on a chain indexed without block hashes; it indexes again from that block"
         );
-        Ok(())
+        if block == cursor {
+            window.commit(cursor).await?;
+            return Ok(None);
+        }
+        window.roll_back(block).await?;
+        // The rollback withdrew the protocol values: the window that reaches
+        // the target reads them again.
+        self.stale = true;
+        self.outdated = true;
+        Ok(Some(block))
     }
 
     /// Compare the newest kept hash with the chain, and on a difference walk

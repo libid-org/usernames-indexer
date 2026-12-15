@@ -61,6 +61,7 @@ const SHORT_CHAIN: u64 = 43185;
 const GAP_CHAIN: u64 = 43186;
 const RESTART_CHAIN: u64 = 43188;
 const UPGRADED_CHAIN: u64 = 43189;
+const UNVOUCHED_CHAIN: u64 = 43190;
 
 /// Anvil's `finalized` tag trails its head by 64 blocks, so under it every
 /// block of a short test can still be replaced.
@@ -766,6 +767,68 @@ async fn a_shorter_fork_is_rolled_back() {
     assert_eq!(state.window_error, None);
     let (status, _) = reorged
         .get::<HandleResolution>("/v1/resolve/handle/x/reorg_short")
+        .await
+        .refusal();
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// A chain an earlier release indexed, as migration 002 leaves it, whose
+/// blocks above the final one a reorg replaced while no indexer ran: they are
+/// indexed again from the final block, so a bind the reorg removed is gone.
+#[tokio::test]
+async fn an_upgraded_chain_indexes_its_unvouched_blocks_again() {
+    let mut reorged = Reorged::start(UNVOUCHED_CHAIN).await;
+    let accounts = reorged.chain.node.accounts();
+    reorged
+        .chain
+        .libid
+        .bind(
+            accounts[1],
+            proof(Handle(KnownPlatform::X, "reorg_vouched"), "893"),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    let orphaned = reorged
+        .chain
+        .libid
+        .bind(
+            accounts[2],
+            proof(Handle(KnownPlatform::X, "reorg_orphaned"), "894"),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    reorged.index().await;
+    let indexed = reorged.cursor().await;
+    sqlx::query(include_str!("sql/as_upgraded.sql"))
+        .bind(reorged.chain.store.chain_id())
+        .execute(&reorged.pool)
+        .await
+        .expect("the chain as 002 leaves it");
+
+    // While no indexer runs, the second bind's block goes; the final block
+    // trails the head by 64, below both binds.
+    reorged.replace_from(orphaned).await;
+    let mut following = reorged.chain.follow(&reorged.pool, REVERSIBLE).await;
+    let state = following
+        .watch
+        .until(|state| {
+            let position = state.position();
+            state.window_error.is_some()
+                || (position.cursor > Some(indexed) && position.cursor == position.target)
+        })
+        .await;
+    following.stop().await;
+
+    assert_eq!(state.window_error, None);
+    let kept: HandleResolution = reorged
+        .get("/v1/resolve/handle/x/reorg_vouched")
+        .await
+        .answer();
+    assert_eq!(kept.bindings.len(), 1, "{kept:?}");
+    let (status, _) = reorged
+        .get::<HandleResolution>("/v1/resolve/handle/x/reorg_orphaned")
         .await
         .refusal();
     assert_eq!(status, StatusCode::NOT_FOUND);
