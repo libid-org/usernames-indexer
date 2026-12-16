@@ -70,8 +70,8 @@ const REACH_B: u64 = 43222;
 const WALLET_HERE: u64 = 43228;
 const SPLITTER_THERE: u64 = 43229;
 const REFERRED_A: u64 = 43230;
-const REFERRED_B: u64 = 43241;
-const SELF_INVITE: u64 = 43242;
+const REFERRED_B: u64 = 43250;
+const SELF_INVITE: u64 = 43251;
 const BATCHED_A: u64 = 43248;
 const BATCHED_B: u64 = 43249;
 
