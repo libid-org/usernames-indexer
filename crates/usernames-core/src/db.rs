@@ -793,7 +793,7 @@ impl ChainStore {
         }
         // A list that keeps every indexed splitter at its start and adds
         // others keeps the rows: the writer backfills each added one's logs
-        // before its first window ([`ChainWriter::backfill`]).
+        // while the chain follows new blocks ([`ChainWriter::backfill`]).
         if known.indexer_version.as_deref() == Some(INDEXER_VERSION.as_str())
             && same_contracts
             && known_splitters
@@ -1126,8 +1126,8 @@ pub struct ChainWriter {
 }
 
 impl ChainWriter {
-    /// The splitters the list adds to an indexed chain, each of whose logs
-    /// up to the cursor [`Self::backfill`] takes in before the first window.
+    /// The splitters the list adds to an indexed chain, whose logs through
+    /// the cursor [`Self::backfill`] takes in once the indexer read them.
     pub fn added_splitters(&self) -> &[Splitter] {
         &self.added
     }

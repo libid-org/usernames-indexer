@@ -1,5 +1,5 @@
 -- A deep prefix group for the search plans, loaded after plan_volume.sql in
--- the same transaction: 20000 live handles on chain 1 that start with
+-- the same transaction: 20000 live handles on the first chain that start with
 -- 'deep', 'deep1' to 'deep20000', each held by its own wallet on the probes'
 -- platform, as anybody can bind them. A page 15000 hits into the group then
 -- shows what a deep page reads.

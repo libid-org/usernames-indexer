@@ -26,6 +26,7 @@ use std::{
             Ordering,
         },
         Mutex,
+        MutexGuard,
         PoisonError,
     },
     time::Duration,
@@ -207,6 +208,9 @@ pub struct Indexer {
     /// Why the last read of an added splitter's logs failed, while no read
     /// after it succeeded: each poll shows it as the window error.
     backfill_error: Mutex<Option<String>>,
+    /// The added splitters' logs read so far, until they are listed: a
+    /// session that ends resumes the reads where the last one stopped.
+    backfill: Mutex<Option<Backfill>>,
 }
 
 impl Indexer {
@@ -220,6 +224,7 @@ impl Indexer {
             clear_pending: AtomicBool::new(false),
             backfilled: AtomicBool::new(none_added),
             backfill_error: Mutex::new(None),
+            backfill: Mutex::new(None),
         }
     }
 
@@ -242,25 +247,22 @@ impl Indexer {
         windows
     }
 
-    /// The added splitters' logs from `deployed` through `through`, one
-    /// window at a time, each read again after a poll interval while it
-    /// fails: a range of thousands of reads keeps what it read.
-    async fn added_logs(
-        &self,
-        provider: RootProvider,
-        deployed: u64,
-        through: Option<u64>,
-    ) -> Vec<Log> {
-        let Some(through) = through else {
-            return Vec::new();
+    /// Read the added splitters' windows `backfill` has not read, one at a
+    /// time, each read again after a poll interval while it fails, keeping
+    /// each on the indexer as it lands: a range of thousands of reads keeps
+    /// what it read, across sessions too.
+    async fn read_added(&self, provider: RootProvider, backfill: Backfill) {
+        let Some(through) = backfill.through else {
+            return;
         };
         while let Some(error) = self.behind(&provider, through).await {
             self.show_unread(through, error).await;
             tokio::time::sleep(self.config.poll_interval).await;
         }
-        let windows = self.added_windows(deployed, through);
-        let mut logs = Vec::new();
-        for (splitter, blocks) in windows {
+        // The endpoint holds the cursor now: its lag is no longer shown.
+        self.set_backfill_error(None);
+        let windows = self.added_windows(backfill.deployed, through);
+        for (splitter, blocks) in windows.into_iter().skip(backfill.windows_read) {
             loop {
                 let read = self
                     .config
@@ -269,7 +271,7 @@ impl Indexer {
                     .await;
                 match read {
                     Ok(read) => {
-                        logs.extend(read);
+                        self.with_backfill(|backfill| backfill.add_window(read));
                         self.set_backfill_error(None);
                         break;
                     }
@@ -280,7 +282,36 @@ impl Indexer {
                 }
             }
         }
-        logs
+    }
+
+    /// The added splitters' reads, locked.
+    fn backfill(&self) -> MutexGuard<'_, Option<Backfill>> {
+        self.backfill.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The added splitters' reads, once every window through their cursor
+    /// is read.
+    fn backfill_read(&self) -> Option<Backfill> {
+        self.backfill()
+            .as_ref()
+            .filter(|backfill| backfill.is_read(self))
+            .cloned()
+    }
+
+    /// Change the added splitters' reads in place, if any run.
+    fn with_backfill(&self, change: impl FnOnce(&mut Backfill)) {
+        if let Some(backfill) = self.backfill().as_mut() {
+            change(backfill);
+        }
+    }
+
+    /// Note a rollback to `block` for the added splitters' reads: the logs
+    /// they read above it may be of the replaced blocks.
+    fn rolled_back(&self, block: u64) {
+        self.with_backfill(|backfill| {
+            backfill.rolled_back =
+                Some(backfill.rolled_back.map_or(block, |low| low.min(block)));
+        });
     }
 
     /// Why the endpoint cannot answer the added splitters' logs through
@@ -506,52 +537,88 @@ impl OneLine for anyhow::Error {
     }
 }
 
-/// The logs of the splitters the list added, read through the cursor a
-/// session started at.
-struct AddedLogs {
+/// The logs of the splitters the list added, read through the cursor the
+/// first session that read them started at.
+#[derive(Clone)]
+struct Backfill {
     logs: Vec<Log>,
     /// The registry's deployment block, or the configured start block: no
     /// log the chain indexes lies before it.
     deployed: u64,
-    /// The cursor the reads stopped at; `None` read nothing.
+    /// The cursor the reads stop at; `None` reads nothing.
     through: Option<u64>,
+    /// How many of the windows from `deployed` through `through` are read,
+    /// in [`Indexer::added_windows`]'s order.
+    windows_read: usize,
+    /// The lowest block a rollback reached since the reads started.
+    rolled_back: Option<u64>,
+}
+
+impl Backfill {
+    /// Keep one more window's logs.
+    fn add_window(&mut self, logs: Vec<Log>) {
+        self.logs.extend(logs);
+        self.windows_read += 1;
+    }
+
+    /// Whether every window through the cursor is read.
+    fn is_read(&self, indexer: &Indexer) -> bool {
+        self.through.is_none_or(|through| {
+            self.windows_read >= indexer.added_windows(self.deployed, through).len()
+        })
+    }
+
+    /// The block the read logs are kept through: the cursor they were read
+    /// to, or the lowest block a rollback reached, when lower.
+    fn kept_through(&self) -> Option<u64> {
+        match (self.through, self.rolled_back) {
+            (Some(through), Some(low)) => Some(through.min(low)),
+            (through, _) => through,
+        }
+    }
 }
 
 /// The reads of the added splitters' logs, run while the session follows
-/// the chain, and what they read once done.
+/// the chain.
 struct AddedReads<'a> {
-    reads: Pin<Box<dyn FusedFuture<Output = AddedLogs> + Send + 'a>>,
-    read: Option<AddedLogs>,
+    reads: Pin<Box<dyn FusedFuture<Output = ()> + Send + 'a>>,
 }
 
 impl<'a> AddedReads<'a> {
     /// The reads from the registry's deployment block through the cursor,
-    /// or none when every added splitter is listed.
+    /// resumed where an earlier session stopped, or none when every added
+    /// splitter is listed.
     async fn start(indexer: &'a Indexer, provider: RootProvider) -> anyhow::Result<Self> {
         if indexer.backfilled.load(Ordering::Relaxed) {
             return Ok(Self {
-                reads: Box::pin(Fuse::<Ready<AddedLogs>>::terminated()),
-                read: None,
+                reads: Box::pin(Fuse::<Ready<()>>::terminated()),
             });
         }
-        let store = indexer.writer.store();
-        let (deployed, through) = tokio::try_join!(
-            store.deploy_block(indexer.config.contracts.registry),
-            store.cursor()
-        )
-        .context("reading the deployment block and the cursor")?;
-        // A chain started at a set block reads from it, as its windows do.
-        let deployed = indexer.config.start_block.or(deployed).unwrap_or(0);
-        let reads = async move {
-            AddedLogs {
-                logs: indexer.added_logs(provider, deployed, through).await,
-                deployed,
-                through,
+        let kept = indexer.backfill().clone();
+        let backfill = match kept {
+            Some(backfill) => backfill,
+            None => {
+                let store = indexer.writer.store();
+                let (deployed, through) = tokio::try_join!(
+                    store.deploy_block(indexer.config.contracts.registry),
+                    store.cursor()
+                )
+                .context("reading the deployment block and the cursor")?;
+                let backfill = Backfill {
+                    logs: Vec::new(),
+                    // A chain started at a set block reads from it, as its
+                    // windows do.
+                    deployed: indexer.config.start_block.or(deployed).unwrap_or(0),
+                    through,
+                    windows_read: 0,
+                    rolled_back: None,
+                };
+                *indexer.backfill() = Some(backfill.clone());
+                backfill
             }
         };
         Ok(Self {
-            reads: Box::pin(reads.fuse()),
-            read: None,
+            reads: Box::pin(indexer.read_added(provider, backfill).fuse()),
         })
     }
 
@@ -561,7 +628,7 @@ impl<'a> AddedReads<'a> {
         while !self.reads.is_terminated() {
             tokio::select! {
                 out = &mut work => return out,
-                read = &mut self.reads => self.read = Some(read),
+                () = &mut self.reads => {}
             }
         }
         work.await
@@ -627,7 +694,7 @@ impl<'a> Session<'a> {
         loop {
             // Listed before the poll's windows, which read the protocol
             // values the backfill withdrew.
-            self.list_added(&mut reads.read).await?;
+            self.list_added().await?;
             reads.beside(self.catch_up(cancel)).await?;
             let wait = cancel.run_until_cancelled(tokio::time::sleep(interval));
             if reads.beside(wait).await.is_none() {
@@ -636,17 +703,18 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// List the splitters the list added to the indexed chain once `read`
-    /// holds their logs through the cursor this session started at: their
-    /// logs from there through the cursor now are read here, and
-    /// [`ChainWriter::backfill`] journals both and rebuilds the chain from
-    /// its journal at that cursor in one transaction. A failed read of
-    /// those few windows keeps `read` for the next poll. A failed commit
-    /// ends the session, and the next one reads them again; nothing was
+    /// List the splitters the list added to the indexed chain once the
+    /// reads hold their logs through the cursor they started at: their logs
+    /// from there, or from the lowest block a rollback reached since, through
+    /// the cursor now are read here, and [`ChainWriter::backfill`] journals
+    /// both and rebuilds the chain from its journal at that cursor in one
+    /// transaction. A failed read of those few windows keeps none of them,
+    /// and the next poll reads them all again. A failed commit ends the
+    /// session, and the next one lists the kept reads again; nothing was
     /// committed.
-    async fn list_added(&mut self, read: &mut Option<AddedLogs>) -> anyhow::Result<()> {
+    async fn list_added(&mut self) -> anyhow::Result<()> {
         let indexer = self.indexer;
-        let Some(added) = read.take() else {
+        let Some(added) = indexer.backfill_read() else {
             return Ok(());
         };
         let writer = &indexer.writer;
@@ -655,14 +723,19 @@ impl<'a> Session<'a> {
             .cursor()
             .await
             .context("reading the cursor")?;
+        // Logs above a rollback's block may be of the blocks it replaced.
+        let kept_through = added.kept_through();
         let mut logs = added.logs;
+        logs.retain(|log| {
+            log.block_number
+                .is_some_and(|block| kept_through.is_some_and(|kept| block <= kept))
+        });
         if let Some(through) = cursor {
             if let Some(error) = indexer.behind(&self.provider, through).await {
                 indexer.show_unread(through, error).await;
-                *read = Some(AddedLogs { logs, ..added });
                 return Ok(());
             }
-            let from = added.through.map_or(0, |read| read + 1);
+            let from = kept_through.map_or(0, |kept| kept + 1);
             for (splitter, blocks) in
                 indexer.added_windows(added.deployed.max(from), through)
             {
@@ -675,14 +748,13 @@ impl<'a> Session<'a> {
                     Ok(gap) => logs.extend(gap),
                     Err(error) => {
                         indexer.unread(&splitter, &blocks, error).await;
-                        *read = Some(AddedLogs { logs, ..added });
                         return Ok(());
                     }
                 }
             }
         }
-        // A rollback below the cursor the reads started at leaves logs of
-        // blocks the windows read again once the splitters are listed.
+        // A rollback during this poll's reads leaves logs of blocks the
+        // windows read again once the splitters are listed.
         logs.retain(|log| {
             log.block_number
                 .is_some_and(|block| cursor.is_some_and(|cursor| block <= cursor))
@@ -699,6 +771,7 @@ impl<'a> Session<'a> {
                     error => anyhow::Error::from(error),
                 })?;
         indexer.backfilled.store(true, Ordering::Relaxed);
+        *indexer.backfill() = None;
         indexer.set_backfill_error(None);
         if let Some(cursor) = cursor.filter(|_| withdrawn) {
             self.stale = true;
@@ -994,6 +1067,7 @@ impl<'a> Session<'a> {
             return Ok(None);
         }
         window.roll_back(block).await?;
+        self.indexer.rolled_back(block);
         tracing::info!(
             block,
             cursor,
@@ -1053,6 +1127,7 @@ impl<'a> Session<'a> {
             let block = kept.number().context("a kept block number is negative")?;
             if self.held_hash(head, block).await? == kept.block_hash {
                 writer.begin_window().await?.roll_back(block).await?;
+                self.indexer.rolled_back(block);
                 let depth = newest_kept - kept.block_number;
                 tracing::warn!(
                     block,

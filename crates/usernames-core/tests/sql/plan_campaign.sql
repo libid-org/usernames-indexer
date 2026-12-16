@@ -1,4 +1,4 @@
--- The campaign read's heavy keys on chain 1, loaded after plan_volume.sql in
+-- The campaign read's heavy keys on the first chain, loaded after plan_volume.sql in
 -- the same transaction, in blocks above the volume's:
 -- 0xca..ca sent 20000 coin forwards, one a block, to the volume's
 --   addresses; it bound 0x..'campaign referrer', which 10000 paid binds

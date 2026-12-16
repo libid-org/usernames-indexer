@@ -7,7 +7,7 @@
 -- anybody can batch them; the transaction probe names it. A probe's chain and platform then select little
 -- and its address or node select almost nothing, the way they do in
 -- production. The stats rollups hold 200 days on five chains, every day 20
--- tokens in each flow, the chain's coin 0xee..ee among them, and on chain 1
+-- tokens in each flow, the chain's coin 0xee..ee among them, and on the first chain
 -- 300 more tokens deposited every day, as anybody can write a token. The
 -- index-plan test loads it in a transaction that rolls back.
 --
@@ -131,7 +131,7 @@ SELECT pg_temp.chain(1), i, 3, i, sha256(('node' || i % 1000)::bytea),
             THEN substring(sha256(('token' || i % 5)::bytea) FROM 1 FOR 20) END,
        CASE WHEN i % 4 = 1 THEN 0 END
 FROM generate_series(1, 5000) i;
--- A holder of many handles, 0x4e..4e: the first 1000 nodes, on chains 2 and
+-- A holder of many handles, 0x4e..4e: the first 1000 nodes, on the second and
 -- 3, where nobody else holds them. Their referrals and their slots on chains
 -- 4 and 5 are its; a read over its handles that pairs them up grows with the
 -- square of their count.
@@ -143,7 +143,7 @@ SELECT chain, sha256(('node' || i)::bytea),
                   ELSE sha256(('platform' || i % 3)::bytea) END,
        decode(repeat('4e', 20), 'hex'), 1, 1, sha256(('id' || i)::bytea), i
 FROM generate_series(1, 1000) i, (SELECT pg_temp.chain(n) AS chain FROM generate_series(2, 3) n) c;
--- A holder of one handle on chain 1, 0x7a..7a, whose node holds 5000 spam
+-- A holder of one handle on the first chain, 0x7a..7a, whose node holds 5000 spam
 -- tokens, which anyone can deposit, beside the coin: a total that walked its slots would read them all.
 INSERT INTO names.handles
     (chain_id, handle_node, platform_id, owner,
@@ -198,7 +198,7 @@ ON CONFLICT DO NOTHING;
 -- The stats rollups: 200 days on five chains. Every day counts its users,
 -- each chain's share of the users across chains, links on three platforms,
 -- fees to two receivers and every receiver together, and each flow under
--- 20 tokens and every token together; on chain 1, 300 more tokens deposited
+-- 20 tokens and every token together; on the first chain, 300 more tokens deposited
 -- and 300 more receivers paid every day.
 INSERT INTO names.stats_counts
     (chain_id, measure, day, key, count, amount, wallets, new_wallets)
@@ -249,8 +249,8 @@ FROM (SELECT 0::bigint AS chain UNION ALL SELECT pg_temp.chain(n) FROM generate_
                                 ELSE 'users' END AS measure) m;
 ANALYZE names.stats_counts, names.stats_totals, names.stats_wallet_days,
         names.stats_firsts;
--- A lopsided sender, 0x6c..6c: its 10 oldest deposits on chain 1 and 5000
--- newer ones on chain 2, after the statistics, as an address outside them
+-- A lopsided sender, 0x6c..6c: its 10 oldest deposits on the first chain and 5000
+-- newer ones on the second, after the statistics, as an address outside them
 -- looks: the planner sizes it at a few rows on either index.
 INSERT INTO names.events
     (chain_id, block_number, log_index, tx_hash, block_time, kind, handle_node,

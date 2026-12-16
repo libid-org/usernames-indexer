@@ -77,6 +77,7 @@ use usernames_fixtures::{
     relay::Relay,
     ChainEntry,
     ChainId,
+    Following,
     IndexedChain,
     Reads,
     Seed,
@@ -120,6 +121,21 @@ const LAGGING_CHAIN: u64 = ChainId::AnvilReferralsLaggingChain.id();
 
 /// The chain indexed from a set start block.
 const STARTED_CHAIN: u64 = ChainId::AnvilReferralsStartedChain.id();
+
+/// The chain whose added splitter's backfill outlives a session's end.
+const ENDED_CHAIN: u64 = ChainId::AnvilReferralsEndedChain.id();
+
+/// The chain reorganised below the cursor an added splitter's backfill
+/// started at.
+const REORGED_CHAIN: u64 = ChainId::AnvilReferralsReorgedChain.id();
+
+/// The chain whose endpoint answers an added splitter's logs outside the
+/// window read.
+const MISPLACED_CHAIN: u64 = ChainId::AnvilReferralsMisplacedChain.id();
+
+/// The chain whose added splitter's backfill waits for an endpoint behind
+/// the cursor, then reads slowly.
+const CAUGHT_UP_CHAIN: u64 = ChainId::AnvilReferralsCaughtUpChain.id();
 
 /// The two chains where one address is a wallet on the first and a splitter
 /// on the second.
@@ -732,7 +748,8 @@ async fn an_added_splitter_keeps_the_rows_and_backfills_its_own_logs() {
     let mut following = chain
         .follow_over(&pool, indexer::Finality::Count, relay.url())
         .await;
-    // The head read before the logs, refused, is read again.
+    // Two head reads refused, the backfill's or the poll's: the indexer
+    // runs against the refusing endpoint and commits nothing.
     relay.called("eth_getBlockByNumber", 2).await;
     assert_eq!(chain.store.cursor().await.expect("the cursor"), cursor);
     assert_eq!(
@@ -794,9 +811,10 @@ async fn an_added_splitter_keeps_the_rows_and_backfills_its_own_logs() {
 }
 
 /// A process that stops part way through an added splitter's backfill, its
-/// first windows of logs read and none committed, leaves the chain as it
-/// was; the next start backfills from the splitter's start again and lists
-/// each row once, and a start after that backfills nothing.
+/// first windows of logs read, commits none of them and replays nothing,
+/// while the loop beside it follows the chain; the next start backfills from
+/// the splitter's start again and lists each row once, and a start after
+/// that backfills nothing.
 #[tokio::test]
 async fn a_backfill_stopped_part_way_runs_again_and_lists_each_row_once() {
     let pool = db::connect_and_migrate(&database_url())
@@ -849,8 +867,12 @@ async fn a_backfill_stopped_part_way_runs_again_and_lists_each_row_once() {
     chain
         .index_listing(&pool, indexer::Finality::Count, without_new)
         .await;
-    let cursor = chain.store.cursor().await.expect("the cursor");
-    let last = cursor.expect("an indexed chain has a cursor");
+    let last = chain
+        .store
+        .cursor()
+        .await
+        .expect("the cursor")
+        .expect("an indexed chain has a cursor");
 
     let referrals = |pool: PgPool| async move {
         let alices: AddressReferrals = pool
@@ -882,24 +904,40 @@ async fn a_backfill_stopped_part_way_runs_again_and_lists_each_row_once() {
 
     // The backfill's window holding the cursor is its last: held there, the
     // windows before it are read and nothing is committed. Refused, it waits
-    // to read again, and the stop ends it.
+    // to read again, and the stop ends it. The loop follows the chain beside
+    // the reads: they wait until it commits the block the start confirmed,
+    // which it could otherwise commit before or after the hold.
     let relay = Relay::start(chain.node.rpc()).await;
-    relay.hold_logs_of(last);
-    let following = chain
+    relay.slow_logs_of(Some((new, last)));
+    let mut following = chain
         .follow_over(&pool, indexer::Finality::Count, relay.url())
         .await;
-    relay.holding().await;
+    tokio::time::timeout(PATIENCE, relay.slowed(new))
+        .await
+        .expect("the backfill waits on its first window");
+    following.watch.cursor_at(last + 1).await;
+    relay.hold_logs_of(last);
+    relay.slow_logs_of(None);
+    tokio::time::timeout(PATIENCE, relay.holding())
+        .await
+        .expect("the backfill reaches the held window");
+    let backfill_reads = relay
+        .logs_from(new)
+        .into_iter()
+        .filter(|&from| from <= last)
+        .count();
+    // The held window is counted with those before it.
     assert!(
-        relay.count("eth_getLogs") >= 2,
-        "the backfill read windows before the held one"
+        backfill_reads >= 2,
+        "the backfill read a window before the held one"
     );
     relay.refuse(true);
     relay.release();
     following.stop().await;
     assert_eq!(
         chain.store.cursor().await.expect("the cursor"),
-        cursor,
-        "the chain is not replayed"
+        Some(last + 1),
+        "the held reads commit nothing and the chain is not replayed"
     );
     assert_eq!(
         referrals(pool.clone()).await,
@@ -1298,9 +1336,9 @@ async fn a_stop_during_a_backfill_read_ends_it_and_the_next_start_lists_once() {
     following.stop().await;
 }
 
-/// On a chain indexed from a set start block, which stores no deployment
-/// block, an added splitter's logs are read from that start block, not from
-/// the splitter's own earlier start.
+/// On a chain indexed from a set start block, an added splitter's logs are
+/// read from that start block, not from the splitter's own earlier start nor
+/// from a deployment block cached below it.
 #[tokio::test]
 async fn an_added_splitter_is_read_from_the_set_start_block() {
     let pool = db::connect_and_migrate(&database_url())
@@ -1348,8 +1386,19 @@ async fn an_added_splitter_is_read_from_the_set_start_block() {
     };
     chain.start_block = Some(start);
     chain
-        .index_listing(&pool, indexer::Finality::Count, without_new)
+        .index_listing(&pool, indexer::Finality::Count, without_new.clone())
         .await;
+    // As a former run without the start block left it.
+    let mut lease = chain.store.acquire_writer().await.expect("writer lease");
+    chain
+        .store
+        .prepare(&mut lease, &without_new)
+        .await
+        .expect("prepare")
+        .set_deploy_block(added.from_block)
+        .await
+        .expect("the deployment block cached");
+    lease.release().await.expect("the lease releases");
     let cursor = chain
         .store
         .cursor()
@@ -1921,5 +1970,322 @@ async fn an_added_splitter_waits_for_an_endpoint_behind_the_cursor() {
     })
     .await
     .expect("carol's referral is listed once the endpoint catches up");
+    following.stop().await;
+}
+
+/// A chain where alice referred bob through the first splitter and carol
+/// through a second one, indexed with only the first listed and twelve
+/// empty blocks past carol's bind: the second splitter's backfill reads
+/// several windows.
+struct AddedSplitter {
+    chain: IndexedChain,
+    pool: PgPool,
+    alice: Address,
+    bob: Address,
+    carol: Address,
+    /// The added splitter.
+    new: Address,
+    /// The first block the added splitter's logs are read from.
+    from: u64,
+    /// The block of carol's bind.
+    carol_bound: u64,
+    /// The cursor the backfill starts at.
+    start: u64,
+}
+
+impl AddedSplitter {
+    /// The chain `id`, indexed under `finality` without the added splitter.
+    async fn index(id: u64, finality: indexer::Finality) -> Self {
+        let pool = db::connect_and_migrate(&database_url())
+            .await
+            .expect("database");
+        let mut chain = IndexedChain::start(&pool, id).await;
+        let &[_, alice, bob, carol, ..] = chain.node.accounts() else {
+            panic!("anvil has fewer than four accounts");
+        };
+        let alice_r = Handle(KnownPlatform::X, "alice_added");
+        chain
+            .libid
+            .bind(
+                alice,
+                added_proof(alice_r, "111"),
+                Disclose::Name,
+                U256::ZERO,
+            )
+            .await;
+        chain
+            .libid
+            .bind_referred(
+                bob,
+                added_proof(Handle(KnownPlatform::X, "bob_added"), "222"),
+                alice_r,
+                U256::from(BIND_FEE),
+            )
+            .await;
+        chain.libid.replace_splitter().await;
+        let carol_bound = chain
+            .libid
+            .bind_referred(
+                carol,
+                added_proof(Handle(KnownPlatform::X, "carol_added"), "333"),
+                alice_r,
+                U256::from(BIND_FEE),
+            )
+            .await;
+        chain
+            .node
+            .provider
+            .anvil_mine(Some(12), None)
+            .await
+            .expect("mine");
+        let listed = chain.libid.contracts();
+        let (added, old) = listed
+            .referral_splitters
+            .all()
+            .split_last()
+            .expect("two splitters listed");
+        let without_new = Contracts {
+            referral_splitters: Splitters::try_from(old.to_vec()).expect("a list"),
+            ..listed.clone()
+        };
+        chain.index_listing(&pool, finality, without_new).await;
+        let start = chain
+            .store
+            .cursor()
+            .await
+            .expect("the cursor")
+            .expect("an indexed chain has a cursor");
+        Self {
+            new: added.address,
+            from: added.from_block,
+            chain,
+            pool,
+            alice,
+            bob,
+            carol,
+            carol_bound,
+            start,
+        }
+    }
+
+    /// The first block of the first backfill window starting at or above
+    /// `block`, the indexer reading three blocks a window.
+    fn window_from(&self, block: u64) -> u64 {
+        self.from + block.saturating_sub(self.from).div_ceil(3) * 3
+    }
+
+    /// Alice's referrals as the API lists them, newest first.
+    async fn referrals(&self) -> Vec<(Address, Outcome, Option<Delivery>)> {
+        let alices: AddressReferrals = self
+            .pool
+            .get_on(
+                self.chain.store.chain_id(),
+                &format!("/v1/referrals/address/{}", self.alice),
+            )
+            .await
+            .answer();
+        alices.outcomes()
+    }
+
+    /// Wait until alice's referrals are `listed`; with `cleanly`, no
+    /// window error may show on the way.
+    async fn until_listed(
+        &self,
+        following: &mut Following,
+        listed: &[(Address, Outcome, Option<Delivery>)],
+        cleanly: bool,
+    ) {
+        tokio::time::timeout(PATIENCE, async {
+            while self.referrals().await != listed {
+                let state = following.watch.next().await;
+                if cleanly {
+                    assert_eq!(state.window_error, None, "the backfill lists at once");
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("alice's referrals become {listed:?}"));
+    }
+}
+
+/// A proof of `handle` for the account behind platform id `id`.
+fn added_proof(handle: Handle, id: &'static str) -> Proof {
+    Proof {
+        handle,
+        id,
+        observed_at: 1000,
+    }
+}
+
+/// A session that ends while an added splitter's backfill reads, as a
+/// refused poll read ends it, leaves the windows it read: the next session
+/// reads on from the window it stopped at, and lists the referral once.
+#[tokio::test]
+async fn a_session_ended_during_a_backfill_resumes_its_reads() {
+    let added = AddedSplitter::index(ENDED_CHAIN, indexer::Finality::Count).await;
+    let held = added.window_from(added.carol_bound + 1);
+    assert!(held < added.start, "the backfill reads past carol's window");
+    let relay = Relay::start(added.chain.node.rpc()).await;
+    relay.slow_once_within(added.new, held..=added.start);
+    let mut following = added
+        .chain
+        .follow_over(&added.pool, indexer::Finality::Count, relay.url())
+        .await;
+    relay.slowed(added.new).await;
+
+    relay.refuse(true);
+    following
+        .watch
+        .until(|row| row.window_error.is_some())
+        .await;
+    relay.refuse(false);
+    relay.release_slow_once();
+    let listed = [
+        (added.carol, Outcome::Paid, Some(Delivery::Forwarded)),
+        (added.bob, Outcome::Paid, Some(Delivery::Forwarded)),
+    ];
+    added.until_listed(&mut following, &listed, false).await;
+    following.stop().await;
+
+    let read = relay.logs_from(added.new);
+    let before: Vec<u64> = read.iter().copied().filter(|from| *from < held).collect();
+    let windows: BTreeSet<u64> = before.iter().copied().collect();
+    assert_eq!(
+        before.len(),
+        windows.len(),
+        "no window before the held one is read twice: {read:?}"
+    );
+    assert!(windows.contains(&added.from), "{read:?}");
+}
+
+/// A reorg below the cursor an added splitter's backfill started at, read
+/// while the backfill waits and indexed past that cursor again, lists the
+/// new fork's referral and not the replaced one's, at once: a log of the
+/// replaced blocks kept would fail the commit, end the session and read
+/// every window again.
+#[tokio::test]
+async fn a_reorg_below_a_held_backfill_lists_the_new_fork_s_referral() {
+    let reversible = indexer::Finality::Finalized;
+    let mut added = AddedSplitter::index(REORGED_CHAIN, reversible).await;
+    let erin = added.chain.node.accounts()[5];
+    let held = added.window_from(added.carol_bound + 4);
+    assert!(held < added.start, "the backfill reads past carol's window");
+    let relay = Relay::start(added.chain.node.rpc()).await;
+    relay.slow_once_within(added.new, held..=added.start);
+    let mut following = added
+        .chain
+        .follow_over(&added.pool, reversible, relay.url())
+        .await;
+    relay.slowed(added.new).await;
+
+    let provider = &added.chain.node.provider;
+    let head = provider.get_block_number().await.expect("the head");
+    provider
+        .anvil_rollback(Some(head - added.carol_bound + 1))
+        .await
+        .expect("the rollback");
+    provider
+        .anvil_drop_all_transactions()
+        .await
+        .expect("carol's bind dropped");
+    let erin_bound = added
+        .chain
+        .libid
+        .bind_referred(
+            erin,
+            added_proof(Handle(KnownPlatform::X, "erin_added"), "555"),
+            Handle(KnownPlatform::X, "alice_added"),
+            U256::from(BIND_FEE),
+        )
+        .await;
+    assert!(
+        erin_bound < held,
+        "erin's bind lies in a window read before"
+    );
+    provider
+        .anvil_mine(Some(head - erin_bound + 3), None)
+        .await
+        .expect("a longer chain");
+    let head = provider.get_block_number().await.expect("the head");
+    following.watch.cursor_at(head - 1).await;
+    relay.release_slow_once();
+
+    let listed = [
+        (erin, Outcome::Paid, Some(Delivery::Forwarded)),
+        (added.bob, Outcome::Paid, Some(Delivery::Forwarded)),
+    ];
+    added.until_listed(&mut following, &listed, true).await;
+    following.stop().await;
+}
+
+/// An endpoint answering an added splitter's past logs outside the window
+/// read fails each read, which is read again, and lists nothing until it
+/// answers right.
+#[tokio::test]
+async fn a_backfill_read_answered_outside_its_window_is_read_again() {
+    let added = AddedSplitter::index(MISPLACED_CHAIN, indexer::Finality::Count).await;
+    let relay = Relay::start(added.chain.node.rpc()).await;
+    relay.misplace_logs_of(Some((added.new, added.start)));
+    let mut following = added
+        .chain
+        .follow_over(&added.pool, indexer::Finality::Count, relay.url())
+        .await;
+    following
+        .watch
+        .until(|row| {
+            row.window_error
+                .as_deref()
+                .is_some_and(|error| error.contains("outside the window"))
+        })
+        .await;
+    assert_eq!(
+        added.referrals().await,
+        [(added.bob, Outcome::Paid, Some(Delivery::Forwarded))],
+        "a misplaced read lists nothing"
+    );
+
+    relay.misplace_logs_of(None);
+    let listed = [
+        (added.carol, Outcome::Paid, Some(Delivery::Forwarded)),
+        (added.bob, Outcome::Paid, Some(Delivery::Forwarded)),
+    ];
+    added.until_listed(&mut following, &listed, false).await;
+    following.stop().await;
+}
+
+/// An endpoint behind the cursor shows its lag while an added splitter's
+/// backfill waits for it, and no longer once it holds the cursor, while the
+/// backfill reads.
+#[tokio::test]
+async fn an_endpoint_that_catches_up_clears_the_backfill_s_lag_error() {
+    let added = AddedSplitter::index(CAUGHT_UP_CHAIN, indexer::Finality::Count).await;
+    let relay = Relay::start(added.chain.node.rpc()).await;
+    relay.lag(Some(added.carol_bound - 1));
+    relay.slow_once_within(added.new, added.from..=added.start);
+    let mut following = added
+        .chain
+        .follow_over(&added.pool, indexer::Finality::Count, relay.url())
+        .await;
+    following
+        .watch
+        .until(|row| {
+            row.window_error
+                .as_deref()
+                .is_some_and(|error| error.contains("behind the cursor"))
+        })
+        .await;
+
+    relay.lag(None);
+    relay.slowed(added.new).await;
+    following
+        .watch
+        .until(|row| row.window_error.is_none())
+        .await;
+    relay.release_slow_once();
+    let listed = [
+        (added.carol, Outcome::Paid, Some(Delivery::Forwarded)),
+        (added.bob, Outcome::Paid, Some(Delivery::Forwarded)),
+    ];
+    added.until_listed(&mut following, &listed, true).await;
     following.stop().await;
 }

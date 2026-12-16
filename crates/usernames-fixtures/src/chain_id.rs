@@ -276,6 +276,18 @@ pub enum ChainId {
     CampaignReferredB = 43250,
     /// Campaign self invite.
     CampaignSelfInvite = 43251,
+    /// Anvil referrals: the chain whose added splitter's backfill outlives a
+    /// session's end.
+    AnvilReferralsEndedChain = 43252,
+    /// Anvil referrals: the chain reorganised below the cursor an added
+    /// splitter's backfill started at.
+    AnvilReferralsReorgedChain = 43253,
+    /// Anvil referrals: the chain whose endpoint answers an added splitter's
+    /// logs outside the window read.
+    AnvilReferralsMisplacedChain = 43254,
+    /// Anvil referrals: the chain whose added splitter's backfill waits for an
+    /// endpoint behind the cursor, then reads slowly.
+    AnvilReferralsCaughtUpChain = 43255,
     /// Anvil referrals chain.
     AnvilReferralsChain = 43300,
     /// Anvil reorg split chain.
