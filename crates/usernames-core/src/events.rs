@@ -156,8 +156,9 @@ pub enum NamesEvent {
 /// What became of a referrer's share, as the splitter logs it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, SerializeDisplay, DeserializeFromStr)]
 pub enum Outcome {
-    /// Deposited with the escrow, which forwarded it to the referrer's
-    /// holder or holds it for the node.
+    /// Paid to the referrer: a share above zero is deposited with the escrow,
+    /// which forwards it to the referrer's holder or holds it for the node;
+    /// a share of zero makes no deposit.
     Paid,
     /// The binder holds the referrer's node; the treasury took the share.
     SelfReferral,

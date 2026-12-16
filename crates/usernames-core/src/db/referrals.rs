@@ -28,8 +28,8 @@ use alloy::primitives::{
     U256,
 };
 
-/// The splitter's last deposit in a window: the paid share whose `Referred`
-/// comes after it in the same transaction.
+/// The splitter's last deposit in a window: the paid share above zero whose
+/// referral event comes after it in the same transaction.
 pub(crate) struct Deposit {
     tx_hash: B256,
     share: ShareMove,

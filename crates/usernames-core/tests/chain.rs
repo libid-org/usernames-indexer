@@ -41,7 +41,10 @@ use alloy::{
 use libid_contracts::bindings::{
     escrow::HandleEscrow,
     identity::IdentityRegistry,
-    referral::ReferralSplitter,
+    referral::{
+        ReferralSplitter,
+        ReferralSplitterV2,
+    },
 };
 use serde_json::value::to_raw_value;
 use usernames_core::{
@@ -254,7 +257,11 @@ fn an_unread_event_is_named_by_the_contract_that_declares_it() {
     );
 
     assert_eq!(contracts().unread(&mined(REGISTRY, share_set)), None);
-    assert_eq!(contracts().unread(&mined(SPLITTER, upgraded)), None);
+    // A V2 splitter is a proxy too.
+    assert_eq!(
+        contracts().unread(&mined(SPLITTER, upgraded)),
+        Some("Upgraded(address)")
+    );
     let undeclared =
         LogData::new_unchecked(vec![B256::repeat_byte(0x7E)], Default::default());
     assert_eq!(contracts().unread(&mined(REGISTRY, undeclared)), None);
@@ -276,6 +283,10 @@ fn every_declared_event_is_read_or_named_unread() {
         (
             SPLITTER,
             ReferralSplitter::ReferralSplitterEvents::SELECTORS,
+        ),
+        (
+            SPLITTER,
+            ReferralSplitterV2::ReferralSplitterV2Events::SELECTORS,
         ),
     ];
     for (emitter, selectors) in watched {
