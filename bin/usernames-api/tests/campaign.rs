@@ -611,6 +611,63 @@ async fn a_telegram_id_list_answers_a_row_per_id() {
     suite.done();
 }
 
+/// An account id with a leading zero, or zero, is malformed for its own row
+/// even where a bind sits under that padded id: the chain names another node
+/// by it than the account's own.
+#[tokio::test]
+async fn an_account_id_with_a_leading_zero_reaches_no_wallet() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let padded_x = format!("0{ALICE_X_ID}");
+    let padded_telegram = format!("0{ALICE_TELEGRAM_ID}");
+    let mut tx = NamesEvent::bind(CAROL, X, &padded_x, "campaign_padded_x", 1, false);
+    tx.extend(NamesEvent::bind(
+        CAROL,
+        KnownPlatform::Telegram,
+        &padded_telegram,
+        "campaign_padded_tg",
+        1,
+        false,
+    ));
+    tx.extend(NamesEvent::bind(
+        ALICE,
+        KnownPlatform::Telegram,
+        ALICE_TELEGRAM_ID,
+        ALICE_TELEGRAM_HANDLE,
+        1,
+        false,
+    ));
+    suite.apply_tx(IN, tx).await;
+    let campaign = Campaign::over(suite.pool.clone());
+    let by_x = |id: &str| Entry {
+        x_id: Some(id.into()),
+        ..Entry::default()
+    };
+    let by_telegram = |id: &str| Entry {
+        telegram_id: Some(id.into()),
+        ..Entry::default()
+    };
+    let ask = Ask::entries(vec![
+        by_x(&padded_x),
+        by_telegram(&padded_telegram),
+        by_x("0"),
+        by_telegram(ALICE_TELEGRAM_ID),
+    ]);
+
+    let answer = campaign.ask(&ask).await.answer();
+
+    let [padded_x_row, padded_telegram_row, zero_row, alices] = &answer.data[..] else {
+        panic!("four rows: {:?}", answer.data);
+    };
+    assert_eq!(*padded_x_row, not_found(by_x(&padded_x)));
+    assert_eq!(
+        *padded_telegram_row,
+        not_found(by_telegram(&padded_telegram))
+    );
+    assert_eq!(*zero_row, not_found(by_x("0")));
+    assert_eq!(alices.person_keys, vec![ALICE_KEY]);
+    suite.done();
+}
+
 /// With one batch slot, a second batch while the first reads is answered
 /// 503, and `/v1` still reads through the same pool.
 #[tokio::test]
@@ -837,35 +894,6 @@ async fn a_period_that_does_not_move_forward_is_refused() {
 
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(refused.error.code, ErrorCode::InvalidArgument);
-}
-
-/// A Telegram id with a leading zero, or zero itself, would name another
-/// node than the account's own: the request is refused, in a list or an
-/// entry.
-#[tokio::test]
-async fn a_telegram_id_with_a_leading_zero_is_refused() {
-    let campaign = Campaign::offline();
-    let padded = |id: &str| Entry {
-        telegram_id: Some(id.into()),
-        ..Entry::default()
-    };
-    let asks = [
-        Ask {
-            telegram_ids: Some(vec!["07051836294".into()]),
-            ..Ask::period()
-        },
-        Ask {
-            telegram_ids: Some(vec!["0".into()]),
-            ..Ask::period()
-        },
-        Ask::entries(vec![padded("07051836294")]),
-    ];
-    for ask in asks {
-        let (status, refused) = campaign.ask(&ask).await.refusal();
-
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert_eq!(refused.error.code, ErrorCode::InvalidArgument);
-    }
 }
 
 /// The campaign settings, on a command line that holds every other one.

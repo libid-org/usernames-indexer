@@ -93,9 +93,6 @@ pub(crate) enum Refused {
     TooMany,
     /// `from` is not before `to`.
     EmptyPeriod,
-    /// A Telegram id with a leading zero: the chain hashes the digits as
-    /// sent, so it would name another node than the account's own.
-    PaddedTelegramId,
 }
 
 impl Request {
@@ -149,9 +146,6 @@ impl Request {
         if entries.iter().map(Entry::count).sum::<usize>() > MAX_IDENTIFIERS {
             return Err(Refused::TooMany);
         }
-        if entries.iter().any(Entry::padded_telegram_id) {
-            return Err(Refused::PaddedTelegramId);
-        }
         Ok((entries, period))
     }
 }
@@ -171,14 +165,6 @@ impl Entry {
         .count()
     }
 
-    /// Whether its Telegram id starts with a zero, as no Telegram account's
-    /// id does.
-    fn padded_telegram_id(&self) -> bool {
-        self.telegram_id
-            .as_deref()
-            .is_some_and(|id| id.starts_with('0'))
-    }
-
     /// What the chain keys each well-formed identifier by. A malformed one
     /// costs only its own answer.
     pub(crate) fn identifiers(&self) -> Vec<Identifier> {
@@ -189,6 +175,7 @@ impl Entry {
                 .map(Identifier::Wallet),
             self.x_id
                 .as_deref()
+                .and_then(decimal)
                 .and_then(|id| PLATFORM_X.id_node(id).ok())
                 .map(|node| Identifier::IdNode(B256::from(node))),
             self.x_username
@@ -202,6 +189,7 @@ impl Entry {
                 .map(Identifier::HandleNode),
             self.telegram_id
                 .as_deref()
+                .and_then(decimal)
                 .and_then(|id| PLATFORM_TELEGRAM.id_node(id).ok())
                 .map(|node| Identifier::IdNode(B256::from(node))),
         ]
@@ -209,6 +197,13 @@ impl Entry {
         .flatten()
         .collect()
     }
+}
+
+/// An account id with no leading zero, as a platform writes it: the chain
+/// hashes the digits as sent, so `07051836294` would name another node than
+/// `7051836294`'s.
+fn decimal(id: &str) -> Option<&str> {
+    (!id.starts_with('0')).then_some(id)
 }
 
 /// A wallet as `0x` and 40 hex digits, any case.

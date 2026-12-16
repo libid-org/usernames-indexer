@@ -296,10 +296,10 @@ in `entries`, each entry is one person, by any of `wallet`, `x_id`,
 | Identifier | Well formed when | Reaches |
 |---|---|---|
 | `wallet` | `0x` and 40 hex digits, any case | The wallet itself, once it acted as a holder, sender or claimer: a wallet named only as a fee receiver or a recipient answers `null` |
-| `x_id` | 1 to 20 digits: the X account's numeric id | The wallet holding that X account on each chain |
+| `x_id` | 1 to 20 digits with no leading zero: the X account's numeric id | The wallet holding that X account on each chain |
 | `x_username` | An X username without `@`, any case | The wallet holding that username on each chain |
 | `email` | One `@`, and printable ASCII without `"` or `\` | The wallet holding the Google account of that address on each chain. The address is matched as typed, folding only `A`–`Z`: `a.b@gmail.com` and `ab@gmail.com` are two addresses |
-| `telegram_id` | 1 to 20 digits: the Telegram account's numeric id | The wallet holding that Telegram account on each chain |
+| `telegram_id` | 1 to 20 digits with no leading zero: the Telegram account's numeric id | The wallet holding that Telegram account on each chain |
 
 A malformed identifier costs only itself: its row answers from the
 row's other identifiers and still echoes it. A row is `null` when none of

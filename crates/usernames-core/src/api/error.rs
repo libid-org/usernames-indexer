@@ -165,14 +165,6 @@ impl ApiError {
         Self::bad_request(ErrorCode::InvalidArgument, "`from` must be before `to`")
     }
 
-    /// A Telegram id with a leading zero.
-    pub(crate) fn padded_telegram_id() -> Self {
-        Self::bad_request(
-            ErrorCode::InvalidArgument,
-            "a Telegram id is its decimal digits, with no leading zero",
-        )
-    }
-
     fn refusal(status: StatusCode, code: ErrorCode, message: &str) -> Self {
         Self {
             status,
