@@ -74,9 +74,19 @@ const V0_17_1_WRITES: &str = "tests/fixtures/v0_17_1_writes";
 /// v0.17.1's stats fold: either head, what the rows count, then the fold.
 const V0_17_1_FOLD_HEADS: [&str; 2] = ["stats_fold_window.sql", "stats_fold_page.sql"];
 const V0_17_1_FOLD_PARTS: [&str; 2] = ["stats_fold_facts.sql", "stats_fold.sql"];
-/// sqlx's checksum (SHA-384) of the migration 001 every release from v0.17.1
-/// to v0.18.1 applied: a database any of them built refuses another.
-const RELEASED_001_CHECKSUM: &str = "dde811d1b7e2bfcb38f06e655c8afdee9605b7bff43da36b0ab68ce8933d23f683af969ba2e7e17fbe88ddd1b2c7098c";
+/// sqlx's checksum (SHA-384) of each migration a released database applied:
+/// 001 from v0.17.1 on, 002 as v0.19.1 carries it. A build whose copy differs
+/// refuses that database, which `ignore_missing` does not cover.
+const RELEASED_CHECKSUMS: [(i64, &str); 2] = [
+    (
+        1,
+        "dde811d1b7e2bfcb38f06e655c8afdee9605b7bff43da36b0ab68ce8933d23f683af969ba2e7e17fbe88ddd1b2c7098c",
+    ),
+    (
+        2,
+        "9006893f3c9475d53f58ffd0bff3bd9caeaa326ad357cc9dc34a6cbd7f0fff25e18d6600e31762dcc5bed72ee03df026",
+    ),
+];
 
 /// A database of one test's own, created empty.
 struct Empty {
@@ -372,7 +382,7 @@ async fn v0_17_1_refuses_a_database_this_build_migrated() {
 /// Each of v0.17.1's writes still parses and plans against the migrated
 /// tables, so every column it names exists, and each insert names every
 /// column that has neither a default nor a NULL. Break: add a column
-/// v0.17.1 does not write as `NOT NULL` with no default (rev-1 on 134).
+/// v0.17.1 does not write as `NOT NULL` with no default.
 #[tokio::test]
 async fn every_v0_17_1_write_plans_on_the_migrated_tables() {
     let db = Empty::open("usernames_migrations_v0_17_1_writes").await;
@@ -408,18 +418,22 @@ async fn every_v0_17_1_write_plans_on_the_migrated_tables() {
         pool.describe(statement)
             .await
             .unwrap_or_else(|error| panic!("{name}: {error}"));
-        for (table, columns) in Insert::all(statement) {
+        for insert in Insert::all(statement) {
             let required: Vec<String> =
                 sqlx::query_scalar(include_str!("sql/required_columns.sql"))
-                    .bind(table)
+                    .bind(insert.table)
                     .fetch_all(&pool)
                     .await
                     .expect("the table's required columns");
             let missing: Vec<&String> = required
                 .iter()
-                .filter(|column| !columns.contains(&column.as_str()))
+                .filter(|column| !insert.columns.contains(&column.as_str()))
                 .collect();
-            assert!(missing.is_empty(), "{name} leaves out {table}.{missing:?}");
+            assert!(
+                missing.is_empty(),
+                "{name} leaves out {}.{missing:?}",
+                insert.table
+            );
             inserts += 1;
         }
     }
@@ -475,8 +489,8 @@ async fn handles_v0_17_1_added_after_002_take_their_blocks_at_the_chain_s_first_
 /// A v0.17.1 rebind after 002 updates the row and keeps its earlier block,
 /// so a final read would serve the new bind as final at the old block. The
 /// chain's next start on this build sets the block of the newest bind, also
-/// where a poll of this build had set the chain's final block before it
-/// (lead-2 on 134). Break: fill only the handles with no block, or choose the
+/// where a poll of this build had set the chain's final block before it.
+/// Break: fill only the handles with no block, or choose the
 /// fill by the final block.
 #[tokio::test]
 async fn a_rebind_v0_17_1_wrote_after_002_takes_its_block_at_the_chain_s_first_start() {
@@ -640,21 +654,32 @@ async fn a_database_with_one_splitter_keeps_its_chain_and_its_fees() {
 }
 
 #[test]
-fn migration_001_is_the_one_released_databases_applied() {
-    let first = MIGRATOR
-        .migrations
-        .iter()
-        .find(|migration| migration.version == 1)
-        .expect("migration 001");
-    assert_eq!(hex::encode(&first.checksum), RELEASED_001_CHECKSUM);
+fn each_released_migration_is_the_one_released_databases_applied() {
+    for (version, released) in RELEASED_CHECKSUMS {
+        let migration = MIGRATOR
+            .migrations
+            .iter()
+            .find(|migration| migration.version == version)
+            .unwrap_or_else(|| panic!("migration {version}"));
+        assert_eq!(
+            hex::encode(&migration.checksum),
+            released,
+            "migration {version}"
+        );
+    }
 }
 
-/// The table and column list of each `INSERT INTO names.<table> (...)` in a
-/// statement.
-struct Insert;
+/// One `INSERT INTO names.<table> (...)` of a statement.
+struct Insert<'a> {
+    /// The table it writes.
+    table: &'a str,
+    /// The columns it names.
+    columns: Vec<&'a str>,
+}
 
-impl Insert {
-    fn all(statement: &str) -> Vec<(&str, Vec<&str>)> {
+impl<'a> Insert<'a> {
+    /// Each insert in `statement`, in order.
+    fn all(statement: &'a str) -> Vec<Self> {
         statement
             .split("INSERT INTO names.")
             .skip(1)
@@ -668,7 +693,7 @@ impl Insert {
                     .and_then(|(_, list)| list.split_once(')'))
                     .map(|(list, _)| list.split(',').map(str::trim).collect())
                     .unwrap_or_default();
-                (table, columns)
+                Insert { table, columns }
             })
             .collect()
     }
