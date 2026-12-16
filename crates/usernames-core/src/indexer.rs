@@ -426,9 +426,17 @@ impl<'a> Session<'a> {
             .cursor()
             .await
             .context("reading the cursor")?;
+        // No log of the chain's contracts lies before the registry's
+        // deployment: a splitter listed at 0 is read from there.
+        let deployed = writer
+            .store()
+            .deploy_block(config.contracts.registry)
+            .await
+            .context("reading the deployment block")?
+            .unwrap_or(0);
         let mut logs = Vec::new();
         for splitter in writer.added_splitters() {
-            let mut from = splitter.from_block;
+            let mut from = splitter.from_block.max(deployed);
             while let Some(through) = cursor.filter(|cursor| from <= *cursor) {
                 let to = config.window_end(from, through);
                 let read = config
