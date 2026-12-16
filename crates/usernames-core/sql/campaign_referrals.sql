@@ -14,7 +14,8 @@
 -- then the node's referrals between that deposit and the claim by
 -- `referrals_referrer_idx`. A referral of platform $5 finds its bind's id
 -- node in its own transaction: its `referred` row by `events_pkey`, then the
--- bind by `events_binds_idx`; a share claimed later keeps that bind's node.
+-- bind of its handle nearest it by `events_binds_idx`; a share claimed later
+-- keeps that bind's node.
 WITH e AS MATERIALIZED (
     SELECT DISTINCT entry, wallet
     FROM unnest($1::int[], $2::bytea[]) AS e (entry, wallet)
@@ -103,7 +104,7 @@ LEFT JOIN LATERAL (
     WHERE p.platform_id = $5
       AND x.chain_id = p.chain_id AND x.block_number = p.block_number
       AND x.log_index = p.log_index
-    ORDER BY b.log_index DESC
+    ORDER BY abs(b.log_index - p.log_index)
     LIMIT 1) b ON true
 GROUP BY p.entry
 ORDER BY p.entry

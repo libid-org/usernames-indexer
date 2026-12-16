@@ -558,6 +558,27 @@ async fn the_journal_adds_up_per_chain_and_day() {
         },
         awaiting_claim: FeeSum::default(),
     };
+    // Other suites bind on other chains of the shared database, so the
+    // accounts over every chain hold at least this chain's: alice, bob, dave
+    // and eve on X, alice on GitHub.
+    let accounts = |platform: KnownPlatform| {
+        stats
+            .total
+            .accounts
+            .iter()
+            .find(|row| row.platform_id == platform.id())
+            .map(|row| (row.platform, row.accounts))
+    };
+    assert!(
+        matches!(accounts(X), Some((Some(X), n)) if n >= 4),
+        "{:?}",
+        accounts(X)
+    );
+    assert!(
+        matches!(accounts(GITHUB), Some((Some(GITHUB), n)) if n >= 1),
+        "{:?}",
+        accounts(GITHUB)
+    );
     assert_eq!(stats.chain(CHAIN), expected);
     assert_eq!(
         days,
