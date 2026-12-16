@@ -109,7 +109,11 @@ impl Window {
         else {
             return Ok(());
         };
-        if *outcome == Outcome::NoReferral {
+        // A waived bind on the zero node names nobody and moves no share;
+        // a paid one on it pays a share the escrow holds under that node.
+        if *outcome == Outcome::NoReferral
+            || (*outcome == Outcome::Waived && referrer_node.is_zero())
+        {
             return Ok(());
         }
         sqlx::query(sql::RECORD_REFERRAL)

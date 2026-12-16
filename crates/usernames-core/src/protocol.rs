@@ -89,7 +89,8 @@ pub struct Protocol {
     pub node_keyed: Option<bool>,
     /// The registry's `proofVerifier()`, unset as the zero address.
     pub proof_verifier: Option<Address>,
-    /// The splitter's `fee()`: what a bind through it pays, exactly.
+    /// The splitter's `fee()`: what a bind through it pays, but a fee a
+    /// `ReferralSplitterV2` waives, which pays one wei.
     pub bind_fee: Option<U256>,
     /// The splitter's `shareBps()`: the referrer's part of that fee.
     pub share_bps: Option<u16>,
