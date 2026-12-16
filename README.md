@@ -626,8 +626,10 @@ without pushing so packaging cannot rot:
 **Database.** The indexer indexes the node-keyed `IdentityRegistry` and
 `HandleEscrow` of the libid-contracts release `Cargo.toml` pins, from the
 registry's deployment block or from `START_BLOCK`. It refuses a registry
-whose `nodeKeyed()` does not answer true, and a database whose applied
-migrations differ from its own. The whole schema is one migration,
+whose `nodeKeyed()` does not answer true, and a database that applied
+another `001`. A database a later release migrated (0.19.1 and later apply
+`002` onward) is taken: 0.17.2 keeps indexing its chain on it, so chains
+move to the later release one at a time. The whole schema is one migration,
 `crates/usernames-core/migrations/001_schema.sql`: a release that changes it
 edits `001` and runs on a new empty database, where every chain replays from
 its deployment block. To reuse a refused database instead, stop every process

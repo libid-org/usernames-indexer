@@ -1,6 +1,6 @@
 //! The schema on databases of their own: migration `001` builds an empty one,
-//! and a database that applied other migrations, or another `001`, is
-//! refused untouched.
+//! a database that applied a later migration is taken, and one that applied
+//! another `001` is refused untouched.
 //!
 //! Runs against the Postgres at `DATABASE_URL`, and fails without it; each
 //! test creates and drops its own database there.
@@ -18,10 +18,14 @@ use sqlx::{
         Migrator,
     },
     postgres::PgConnectOptions,
+    ConnectOptions,
     Executor,
     PgPool,
 };
-use usernames_core::db::MIGRATOR;
+use usernames_core::db::{
+    connect_and_migrate,
+    MIGRATOR,
+};
 use usernames_fixtures::database_url;
 
 /// A database of one test's own, created empty.
@@ -147,18 +151,39 @@ async fn two_first_starts_on_an_empty_database_build_it_once() {
     db.close().await;
 }
 
+/// A later release on another chain applied a migration this build lacks:
+/// this build still migrates and starts. Break: run sqlx's default migrator,
+/// which refuses the database with `VersionMissing(99)`.
 #[tokio::test]
-async fn a_database_with_migrations_this_build_lacks_is_refused() {
-    let db = Empty::open("usernames_migrations_earlier").await;
+async fn a_database_a_later_release_migrated_still_starts_this_build() {
+    let db = Empty::open("usernames_migrations_later").await;
     let pool = db.pool().await;
-    Release::of(&[1, 3, 4, 5, 6, 7]).migrate(&pool).await;
-
-    assert!(matches!(
-        MIGRATOR.run(&pool).await,
-        Err(MigrateError::VersionMissing(3))
+    let mut later = MIGRATOR.migrations.to_vec();
+    later.push(Migration::new(
+        99,
+        Cow::Borrowed("a later release"),
+        MigrationType::Simple,
+        Cow::Borrowed("SELECT 1"),
+        false,
     ));
-    assert_eq!(pool.applied().await, [1, 3, 4, 5, 6, 7]);
-    assert!(!pool.built().await);
+    Release(Migrator {
+        migrations: Cow::Owned(later),
+        ..Migrator::DEFAULT
+    })
+    .migrate(&pool)
+    .await;
+
+    MIGRATOR.run(&pool).await.expect("this build's migrations");
+    let url = PgConnectOptions::from_str(&database_url())
+        .expect("DATABASE_URL")
+        .database(db.name);
+    let started = connect_and_migrate(url.to_url_lossy().as_ref())
+        .await
+        .expect("this build's start");
+
+    assert_eq!(pool.applied().await, [1, 99]);
+    started.close().await;
+    pool.close().await;
     db.close().await;
 }
 

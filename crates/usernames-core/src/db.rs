@@ -343,15 +343,20 @@ impl Store {
 }
 
 /// The migrations this crate owns, embedded at compile time: the whole schema
-/// in `001`. A database that applied other migrations, or another `001`, is
-/// refused, so a schema change starts a new database where every chain
-/// replays.
+/// in `001`. A database that applied another `001` is refused. One that
+/// applied a migration this build lacks is taken: a later release on another
+/// chain applied it, and every later migration leaves the tables this build
+/// writes, so chains upgrade one at a time.
 ///
 /// Exposed because `sqlx::migrate!` resolves its path against the crate that
 /// invokes it, so anything outside this crate — a test in either binary —
 /// would have to spell a relative path back to here and would break the day
 /// the layout moves.
-pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
+pub static MIGRATOR: LazyLock<Migrator> = LazyLock::new(|| {
+    let mut migrator = sqlx::migrate!("./migrations");
+    migrator.set_ignore_missing(true);
+    migrator
+});
 
 /// Why the store could not be opened.
 #[derive(Debug, thiserror::Error)]
@@ -359,8 +364,9 @@ pub enum ConnectError {
     /// The database refused the connection.
     #[error("connecting to the database")]
     Connect(#[from] sqlx::Error),
-    /// The schema could not be built, or the database applied other
-    /// migrations: point `DATABASE_URL` at a new empty database.
+    /// The schema could not be built, or the database applied another `001`:
+    /// point `DATABASE_URL` at a new empty database. A later migration the
+    /// database applied is no refusal.
     #[error("migrating the schema")]
     Migrate(#[from] MigrateError),
 }
