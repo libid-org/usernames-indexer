@@ -266,7 +266,7 @@ impl StatsPlans for PgConnection {
         // logged: 134 in names.handles.link's /v1/stats on 2026-12-16.
         let name = "the accounts per platform";
         let text = sqlx::raw_sql(&format!(
-            "SET LOCAL enable_seqscan = on; {}; SET LOCAL enable_seqscan = off",
+            "SAVEPOINT accounts; SET LOCAL enable_seqscan = on; {}; ROLLBACK TO SAVEPOINT accounts",
             explain(sql::STATS_ACCOUNTS)
         ))
         .fetch_all(&mut *self)

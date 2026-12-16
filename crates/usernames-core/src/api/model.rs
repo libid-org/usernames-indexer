@@ -1206,15 +1206,16 @@ pub struct Stats {
     /// Unix seconds of the oldest price the answer uses; absent when it
     /// uses none.
     pub priced_at: Option<i64>,
-    /// The wallets across every chain the store holds: one that used
-    /// several chains counts once.
+    /// The wallets and the accounts per platform across every chain the
+    /// store holds: one that used several chains counts once.
     pub total: AllChains,
     /// Every chain the store holds, by id; a chain with nothing recorded
     /// yet included.
     pub chains: Vec<ChainStats>,
 }
 
-/// The wallets across every chain the store holds.
+/// The wallets and the accounts per platform across every chain the store
+/// holds.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AllChains {
