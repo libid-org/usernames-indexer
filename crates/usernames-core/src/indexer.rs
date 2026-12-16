@@ -539,8 +539,8 @@ impl<'a> AddedReads<'a> {
             store.cursor()
         )
         .context("reading the deployment block and the cursor")?;
-        // A chain started at a set block stores no deployment block.
-        let deployed = deployed.or(indexer.config.start_block).unwrap_or(0);
+        // A chain started at a set block reads from it, as its windows do.
+        let deployed = indexer.config.start_block.or(deployed).unwrap_or(0);
         let reads = async move {
             AddedLogs {
                 logs: indexer.added_logs(provider, deployed, through).await,
@@ -886,6 +886,9 @@ impl<'a> Session<'a> {
             None => None,
         };
         let mut logs = self.fetch(from, to).await?;
+        // Before an added splitter's logs are set aside: its fee changes
+        // the protocol values all the same.
+        let changed = logs.iter().any(Protocol::changed_by);
         // An added splitter's logs are journaled with the rest of its
         // backfill, so a stop before it commits leaves none to list twice.
         if !self.indexer.backfilled.load(Ordering::Relaxed) {
@@ -903,7 +906,7 @@ impl<'a> Session<'a> {
             self.check_forks(&logs, head, to, hash).await?;
         }
         // A splitter starting in the window names the bind fee from then on.
-        if logs.iter().any(Protocol::changed_by)
+        if changed
             || self
                 .indexer
                 .config
