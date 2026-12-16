@@ -150,7 +150,7 @@ pub use self::{
 };
 
 /// Bump when what the indexer writes changes but the tables do not; a change
-/// to the tables is a change to migration 001, which starts a new database.
+/// to the tables is a new migration after 001.
 pub const SHAPE_VERSION: &str = "2";
 
 /// The version a chain's rows are stamped with: the written shape, and every
