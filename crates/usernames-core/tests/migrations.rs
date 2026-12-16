@@ -24,6 +24,7 @@ use sqlx::{
 };
 use usernames_core::db::{
     connect_and_migrate,
+    ConnectError,
     MIGRATOR,
 };
 use usernames_fixtures::database_url;
@@ -183,6 +184,28 @@ async fn a_database_a_later_release_migrated_still_starts_this_build() {
 
     assert_eq!(pool.applied().await, [1, 99]);
     started.close().await;
+    pool.close().await;
+    db.close().await;
+}
+
+/// A database that applied migrations but never this crate's `001` is
+/// another service's: refused untouched, as v0.17.1 refused it. Break: drop
+/// the check in `connect_and_migrate`, and `001` is built into it.
+#[tokio::test]
+async fn a_database_another_service_migrated_is_refused() {
+    let db = Empty::open("usernames_migrations_foreign").await;
+    let pool = db.pool().await;
+    Release::of(&[99]).migrate(&pool).await;
+    let url = PgConnectOptions::from_str(&database_url())
+        .expect("DATABASE_URL")
+        .database(db.name);
+
+    assert!(matches!(
+        connect_and_migrate(url.to_url_lossy().as_ref()).await,
+        Err(ConnectError::Migrate(MigrateError::VersionMissing(99)))
+    ));
+    assert_eq!(pool.applied().await, [99]);
+    assert!(!pool.built().await);
     pool.close().await;
     db.close().await;
 }

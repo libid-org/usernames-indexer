@@ -6,6 +6,7 @@
 pub const CHAIN_STATE: &str = include_str!("../../sql/chain_state.sql");
 pub const CHAIN_STATUSES: &str = include_str!("../../sql/chain_statuses.sql");
 pub const CHAINS: &str = include_str!("../../sql/chains.sql");
+pub const MIGRATIONS_TABLE: &str = include_str!("../../sql/migrations_table.sql");
 pub const LOCK_CHAIN: &str = include_str!("../../sql/lock_chain.sql");
 pub const CLAIM_CHAIN: &str = include_str!("../../sql/claim_chain.sql");
 pub const RESET_CHAIN: &str = include_str!("../../sql/reset_chain.sql");
