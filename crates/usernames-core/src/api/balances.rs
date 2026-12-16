@@ -509,6 +509,11 @@ impl Balances {
                     match read.add(answered, &self.networks, ask, &self.metrics) {
                         // Every covered network failed: later pages buy nothing.
                         Some(_) if read.fails_all(&self.networks, ask) => break,
+                        // Later pages hold only tokens the answer leaves out.
+                        Some(_) if read.names_every_kept(&self.networks, ask) => {
+                            read.complete = true;
+                            break;
+                        }
                         Some(next) => {
                             read.capped = page + 1 == self.limits.max_pages;
                             page_key = Some(next);
@@ -580,13 +585,15 @@ impl Balances {
 }
 
 /// What an answer's pages read: the kept balances by chain, the chains that
-/// failed, the chains any row named, whether the last page was read, and
-/// whether the page limit stopped the reading.
+/// failed, the chains any row named, the coins and kept tokens any row
+/// named, whether the reading has every kept token, and whether the page
+/// limit stopped the reading.
 #[derive(Debug, Default)]
 struct Read {
     tokens: BTreeMap<i64, BTreeMap<Address, U256>>,
     failed: BTreeSet<i64>,
     rowed: BTreeSet<i64>,
+    named: HashSet<ListedAddress>,
     // Each kind of failure the read met, counted once per read: the alert on
     // `balances_failures_total` is sized in failed reads.
     met: BTreeSet<Failure>,
@@ -611,6 +618,26 @@ impl Read {
             .iter()
             .filter_map(|slug| networks.chain(slug))
             .all(|chain_id| self.failed.contains(&chain_id))
+    }
+
+    /// Whether the rows named the coin of every network `ask` covers and
+    /// every token it keeps there, a zero balance included.
+    fn names_every_kept(&self, networks: &Networks, ask: &Ask) -> bool {
+        let covered: BTreeSet<i64> = ask
+            .covered
+            .iter()
+            .filter_map(|slug| networks.chain(slug))
+            .collect();
+        let coins = covered.iter().map(|&chain_id| ListedAddress {
+            chain_id,
+            address: NATIVE_COIN,
+        });
+        let tokens = ask
+            .kept
+            .iter()
+            .filter(|token| covered.contains(&token.chain_id))
+            .copied();
+        coins.chain(tokens).all(|token| self.named.contains(&token))
     }
 
     /// After a row or a page error labelled with no configured network, fails
@@ -686,6 +713,7 @@ impl Read {
             if token != NATIVE_COIN && !ask.kept.contains(&listed) {
                 continue;
             }
+            self.named.insert(listed);
             match holding.balance() {
                 Some(balance) => {
                     let held = self.tokens.entry(chain_id).or_default();

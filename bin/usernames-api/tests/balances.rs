@@ -1459,20 +1459,59 @@ async fn a_page_failing_every_network_stops_the_reading() {
     chains.close().await;
 }
 
-/// An answer reads pages while the server hands out a key, up to its
-/// limit: each call names the key the last page gave, and pages left
-/// unread mark the answer incomplete.
+/// A wallet of airdropped tokens: once the pages named the coin and every
+/// kept token, a zero balance included, no later page is bought and the
+/// answer is complete, though the server still hands out a key.
 #[tokio::test]
-async fn pages_are_read_up_to_their_limit() {
+async fn pages_stop_once_every_kept_token_is_named() {
     let chains = Chains::open().await;
     let upstream = Upstream::start().await;
     upstream.page(
         None,
-        Page::last(vec![Holding::of(NATIVE, ETHER)]).then("page-1"),
+        Page::last(vec![Holding::of(NATIVE, ETHER), Holding::of(SPAM, 7)]).then("page-1"),
     );
     upstream.page(
         Some("page-1"),
-        Page::last(vec![Holding::of(USDT, 1_000_000)]).then("page-2"),
+        Page::last(vec![Holding::of(SPAM, 7), Holding::of(USDT, 0)]).then("page-2"),
+    );
+    upstream.page(
+        Some("page-2"),
+        Page::last(vec![Holding::of(SPAM, 7)]).then("page-3"),
+    );
+    let api = Api::keyed(&chains, &upstream, Limits::default());
+
+    let reply = api.of_wallet(wallet(0xC4)).await;
+    assert_eq!(reply.cache, "public, max-age=60");
+    let answer = reply.answer();
+    assert!(answer.complete, "every kept token was named");
+    let keys: Vec<Option<String>> = upstream
+        .calls()
+        .into_iter()
+        .map(|call| call.asked.page_key)
+        .collect();
+    assert_eq!(keys, [None, Some("page-1".to_string())]);
+    let chain = answer
+        .chains
+        .into_iter()
+        .find(|chain| chain.chain_id == CHAIN)
+        .expect("the suite's chain");
+    assert_eq!(chain.status, BalanceStatus::Ok);
+    let held: Vec<Address> = chain.tokens.iter().map(|token| token.token).collect();
+    assert_eq!(held, [NATIVE], "a zero balance is left out");
+    chains.close().await;
+}
+
+/// An answer reads pages while the server hands out a key, up to its
+/// limit: each call names the key the last page gave, and pages left
+/// unread while a kept token is not yet named mark the answer incomplete.
+#[tokio::test]
+async fn pages_are_read_up_to_their_limit() {
+    let chains = Chains::open().await;
+    let upstream = Upstream::start().await;
+    upstream.page(None, Page::last(vec![Holding::of(SPAM, 7)]).then("page-1"));
+    upstream.page(
+        Some("page-1"),
+        Page::last(vec![Holding::of(NATIVE, ETHER)]).then("page-2"),
     );
     let limits = Limits {
         max_pages: 2,
@@ -1499,7 +1538,7 @@ async fn pages_are_read_up_to_their_limit() {
         .find(|chain| chain.chain_id == CHAIN)
         .expect("the suite's chain");
     let tokens: Vec<Address> = chain.tokens.iter().map(|token| token.token).collect();
-    assert_eq!(tokens, [NATIVE, USDT]);
+    assert_eq!(tokens, [NATIVE]);
 
     upstream.page(
         Some("page-1"),
