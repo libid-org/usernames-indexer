@@ -793,9 +793,10 @@ async fn an_added_splitter_keeps_the_rows_and_backfills_its_own_logs() {
 }
 
 /// A process that stops part way through an added splitter's backfill, its
-/// first windows of logs read and none committed, leaves the chain as it
-/// was; the next start backfills from the splitter's start again and lists
-/// each row once, and a start after that backfills nothing.
+/// first windows of logs read, commits none of them and replays nothing,
+/// while the loop beside it follows the chain; the next start backfills from
+/// the splitter's start again and lists each row once, and a start after
+/// that backfills nothing.
 #[tokio::test]
 async fn a_backfill_stopped_part_way_runs_again_and_lists_each_row_once() {
     let pool = db::connect_and_migrate(&database_url())
@@ -889,16 +890,21 @@ async fn a_backfill_stopped_part_way_runs_again_and_lists_each_row_once() {
     // the reads: they wait until it commits the block the start confirmed,
     // which it could otherwise commit before or after the hold.
     let relay = Relay::start(chain.node.rpc()).await;
-    relay.hold_logs_of(last);
     relay.slow_logs_of(Some((new, last)));
     let mut following = chain
         .follow_over(&pool, indexer::Finality::Count, relay.url())
         .await;
     following.watch.cursor_at(last + 1).await;
+    relay.hold_logs_of(last);
     relay.slow_logs_of(None);
     relay.holding().await;
+    let backfill_reads = relay
+        .logs_from(new)
+        .into_iter()
+        .filter(|&from| from <= last)
+        .count();
     assert!(
-        relay.count("eth_getLogs") >= 2,
+        backfill_reads >= 2,
         "the backfill read windows before the held one"
     );
     relay.refuse(true);
