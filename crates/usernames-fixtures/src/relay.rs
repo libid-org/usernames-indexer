@@ -6,7 +6,8 @@
 //! answers one block's logs with another fork's block hash,
 //! or holds the calls that follow the `eth_getLogs` answers of the window
 //! holding a given block, so the chain can move between that window's logs
-//! and the read after them.
+//! and the read after them, or holds the `eth_getLogs` request for a window
+//! holding a given block, so a run of windows stops part way.
 
 use std::{
     net::SocketAddr,
@@ -93,6 +94,8 @@ enum Hold {
     Armed(u64),
     /// Waiting for an `eth_getBlockByNumber` request for this block.
     BlockArmed(u64),
+    /// Waiting for an `eth_getLogs` request for a range holding this block.
+    LogsCallArmed(u64),
     /// An `eth_getLogs` answer went out: the next other call holds.
     LogsRead,
     /// Every call waits until the test releases it.
@@ -234,6 +237,12 @@ impl Relay {
         self.shared.hold.send_replace(Hold::BlockArmed(block));
     }
 
+    /// Hold the first `eth_getLogs` request for a range holding `block`, and
+    /// every call after it, until [`Relay::release`].
+    pub fn hold_logs_of(&self, block: u64) {
+        self.shared.hold.send_replace(Hold::LogsCallArmed(block));
+    }
+
     /// Return once the call a hold waits for came and is held.
     pub async fn holding(&self) {
         self.shared
@@ -327,7 +336,25 @@ impl Shared {
                     *hold = Hold::Holding;
                     true
                 }
-                Hold::Off | Hold::Armed(_) | Hold::BlockArmed(_) | Hold::Holding => false,
+                Hold::Off
+                | Hold::Armed(_)
+                | Hold::BlockArmed(_)
+                | Hold::LogsCallArmed(_)
+                | Hold::Holding => false,
+            });
+        }
+        if let Some(logs_call) = window.as_ref().filter(|_| logs) {
+            shared.hold.send_if_modified(|hold| match hold {
+                Hold::LogsCallArmed(block) if logs_call.spans(*block) => {
+                    *hold = Hold::Holding;
+                    true
+                }
+                Hold::Off
+                | Hold::Armed(_)
+                | Hold::BlockArmed(_)
+                | Hold::LogsCallArmed(_)
+                | Hold::LogsRead
+                | Hold::Holding => false,
             });
         }
         shared
@@ -386,6 +413,7 @@ impl Shared {
                 Hold::Off
                 | Hold::Armed(_)
                 | Hold::BlockArmed(_)
+                | Hold::LogsCallArmed(_)
                 | Hold::LogsRead
                 | Hold::Holding => false,
             });
