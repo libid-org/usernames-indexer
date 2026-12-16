@@ -150,8 +150,9 @@ pub struct ChainStatus {
     /// The highest block the chain's `FINALITY` rule called final that any
     /// poll stored since the indexer process started: `CONFIRMATIONS` behind
     /// the head under `count`, and no further than the node's `safe` or
-    /// `finalized` block under a tag. It can stand above the cursor after a
-    /// rollback until the cursor is back. Absent after the
+    /// `finalized` block under a tag. Stored with each window or by a poll
+    /// with none, it can stand above the cursor during a catch-up, and after
+    /// a rollback until the cursor is back. Absent after the
     /// indexer starts until its first poll stores it: by a window, by a poll
     /// with none, or before the first window when the cursor stands at it or
     /// past it on a block the chain still holds.
