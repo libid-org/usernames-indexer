@@ -1,18 +1,87 @@
 //! The stats rollups' own reads.
 
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    time::Duration,
+};
 
-use alloy::primitives::Address;
-use sqlx::PgPool;
+use alloy::primitives::{
+    keccak256,
+    Address,
+    B256,
+};
+use sqlx::{
+    PgConnection,
+    PgPool,
+};
 use usernames_fixtures::database_url;
 
 use usernames_core::{
     chain::NATIVE_COIN,
     db::{
+        self,
         sql,
         stats::*,
     },
+    nodes::KnownPlatform,
 };
+
+/// The accounts per platform as the stats read counts them, by platform id.
+async fn accounts(conn: &mut PgConnection) -> HashMap<B256, i64> {
+    sqlx::query_as::<_, AccountsRow>(sql::STATS_ACCOUNTS)
+        .fetch_all(conn)
+        .await
+        .expect("the accounts")
+        .into_iter()
+        .map(|row| (row.platform_id, row.accounts))
+        .collect()
+}
+
+/// An account bound on two chains is one account of its platform, and
+/// another platform's counts apart. The test reads and writes in one
+/// snapshot and rolls back, so the suites sharing the database stay out.
+#[tokio::test]
+async fn an_account_bound_on_two_chains_is_one() {
+    let pool = db::connect_and_migrate(&database_url())
+        .await
+        .expect("database");
+    let mut tx = pool.begin().await.expect("transaction");
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx)
+        .await
+        .expect("one snapshot");
+    let before = accounts(&mut tx).await;
+    let x = keccak256("stats_store: one X account");
+    let github = keccak256("stats_store: one GitHub account");
+    for (chain_id, id_node, platform) in [
+        (31901_i64, x, KnownPlatform::X),
+        (31902, x, KnownPlatform::X),
+        (31901, github, KnownPlatform::GitHub),
+    ] {
+        sqlx::query(
+            "INSERT INTO names.ids (chain_id, id_node, platform_id, owner, observed_at, \
+             ceremony_version, handle_node) VALUES ($1, $2, $3, $4, 1, 1, $5)",
+        )
+        .bind(chain_id)
+        .bind(id_node)
+        .bind(platform.id())
+        .bind(Address::repeat_byte(0x31))
+        .bind(B256::repeat_byte(0x31))
+        .execute(&mut *tx)
+        .await
+        .expect("an id bound");
+    }
+    let after = accounts(&mut tx).await;
+    let added = |platform: KnownPlatform| {
+        let id = platform.id();
+        after.get(&id).copied().unwrap_or(0) - before.get(&id).copied().unwrap_or(0)
+    };
+    assert_eq!(
+        (added(KnownPlatform::X), added(KnownPlatform::GitHub)),
+        (1, 1)
+    );
+    tx.rollback().await.expect("rollback");
+}
 
 /// A computation's statements share its deadline: the second gets only
 /// what the first left, and the database stops it there.

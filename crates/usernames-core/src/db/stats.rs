@@ -44,6 +44,9 @@ pub struct StatsSnapshot {
     pub chains: Vec<i64>,
     /// The handles that resolve now, per chain and platform.
     pub handles: Vec<HandlesRow>,
+    /// The accounts bound per platform over every chain; none on a page of
+    /// days.
+    pub accounts: Vec<AccountsRow>,
     /// The rollups, per chain, measure and key, over every day or per day.
     pub counts: Vec<CountRow>,
     /// The fee receivers the fees were read by.
@@ -64,6 +67,15 @@ pub struct HandlesRow {
     pub live: i64,
     /// Distinct wallets holding them.
     pub holders: i64,
+}
+
+/// The accounts one platform has bound over every chain.
+#[derive(sqlx::FromRow)]
+pub struct AccountsRow {
+    /// The platform.
+    pub platform_id: B256,
+    /// Distinct id nodes ever bound.
+    pub accounts: i64,
 }
 
 /// What one measure counted under one key on one chain, on one UTC day or
@@ -512,6 +524,9 @@ impl Store {
                 .await
         });
         let handles = handles?;
+        let accounts = sqlx::query_as(sql::STATS_ACCOUNTS)
+            .fetch_all(deadline.bound(&mut tx).await?)
+            .await?;
         let fee_receivers = FeeReceivers {
             listed: listing.fee_receivers.clone(),
             splitters: sqlx::query_as(sql::STATS_SPLITTERS)
@@ -538,6 +553,7 @@ impl Store {
             taken_at,
             chains,
             handles,
+            accounts,
             counts,
             fee_receivers,
             held_shares,
@@ -613,6 +629,7 @@ impl Store {
                 taken_at,
                 chains,
                 handles: Vec::new(),
+                accounts: Vec::new(),
                 counts,
                 fee_receivers,
                 held_shares: Vec::new(),

@@ -57,8 +57,15 @@ pub struct Record {
     pub received: Option<i64>,
     /// [`Activity::referrals`].
     pub referrals: Option<i64>,
+    /// [`Activity::referred_x_accounts`]. Distinct within the period: a
+    /// partner summing periods counts an account once in each period it was
+    /// bound in.
+    pub referred_x_accounts: Option<i64>,
     /// [`Activity::links`].
     pub links: Option<i64>,
+    /// [`Activity::x_accounts`]. Distinct within the period, like
+    /// `referredXAccounts`.
+    pub x_accounts: Option<i64>,
     /// [`Activity::published`].
     pub published: Option<i64>,
 }
@@ -75,7 +82,9 @@ impl Record {
             active: None,
             received: None,
             referrals: None,
+            referred_x_accounts: None,
             links: None,
+            x_accounts: None,
             published: None,
         }
     }
@@ -93,7 +102,9 @@ impl Record {
             active,
             received,
             referrals,
+            referred_x_accounts,
             links,
+            x_accounts,
             published,
         } = activity;
         Self {
@@ -105,7 +116,9 @@ impl Record {
             active: Some(active),
             received: Some(received),
             referrals: Some(referrals),
+            referred_x_accounts: Some(referred_x_accounts),
             links: Some(links),
+            x_accounts: Some(x_accounts),
             published: Some(published),
         }
     }

@@ -69,6 +69,8 @@ const REACH_A: u64 = 43221;
 const REACH_B: u64 = 43222;
 const WALLET_HERE: u64 = 43228;
 const SPLITTER_THERE: u64 = 43229;
+const REFERRED_A: u64 = 43230;
+const REFERRED_B: u64 = 43241;
 
 /// What a proof reports for `handle` under user id `id`, read at `observed_at`.
 fn proof(handle: Handle, id: &'static str, observed_at: u64) -> Proof {
@@ -236,7 +238,10 @@ async fn the_worked_example_counts_each_act_once() {
             // splitter's forward of the share is the referral below.
             received: 3,
             referrals: 1,
+            referred_x_accounts: 1,
+            // An X and a Google account, one of them X.
             links: 2,
+            x_accounts: 1,
             published: 1,
             ..Activity::default()
         }
@@ -246,6 +251,7 @@ async fn the_worked_example_counts_each_act_once() {
         Activity {
             transfers: 1,
             links: 1,
+            x_accounts: 1,
             published: 1,
             ..Activity::default()
         }
@@ -257,7 +263,9 @@ async fn the_worked_example_counts_each_act_once() {
             transfers: 1,
             received: 2,
             referrals: 1,
+            referred_x_accounts: 1,
             links: 3,
+            x_accounts: 2,
             published: 2,
             ..Activity::default()
         }
@@ -266,6 +274,7 @@ async fn the_worked_example_counts_each_act_once() {
         binder,
         Activity {
             links: 1,
+            x_accounts: 1,
             ..Activity::default()
         }
     );
@@ -350,6 +359,7 @@ async fn a_paid_handle_joins_and_turns_active() {
         active,
         // W2 bound Carol.
         links: 1,
+        x_accounts: 1,
         published: 1,
         ..Activity::default()
     };
@@ -396,11 +406,13 @@ async fn a_renamed_account_joins_once() {
     chain.libid.deposit(b, u1, 10).await;
     chain.index(&pool).await;
 
-    let [payer] = campaign
-        .so_far(&[vec![p]])
+    let [payer, renamed] = campaign
+        .so_far(&[vec![p], vec![b]])
         .await
         .try_into()
-        .expect("one entry");
+        .expect("two entries");
+    // Two handles bound, one X account.
+    assert_eq!(renamed.x_accounts, 1);
     assert_eq!(
         payer,
         Activity {
@@ -591,6 +603,7 @@ async fn a_self_payment_counts_nowhere() {
             new_people: 1,
             received: 1,
             links: 1,
+            x_accounts: 1,
             published: 2,
             ..Activity::default()
         }
@@ -768,6 +781,7 @@ async fn reach_answers_as_of_the_period_end() {
         linker,
         Activity {
             links: 1,
+            x_accounts: 1,
             published: 1,
             ..Activity::default()
         }
@@ -1013,6 +1027,8 @@ async fn a_held_share_counts_for_its_claimer_at_the_claim() {
         .try_into()
         .expect("one entry");
     assert_eq!(claimer.referrals, 1);
+    // The claim keeps the X account V bound when the share was held.
+    assert_eq!(claimer.referred_x_accounts, 1);
     // The share reached W through the splitter's deposit: a referral, not a
     // payment received.
     assert_eq!(claimer.received, 0);
@@ -1039,6 +1055,19 @@ async fn one_identity_on_two_chains_is_a_link_on_each() {
             .bind(w, proof(hx, "7701", 1000), Disclose::Name, U256::ZERO)
             .await;
     }
+    // A Google account is a link, and no X account.
+    a.libid
+        .bind(
+            w,
+            proof(
+                Handle(KnownPlatform::Google, "across.w@gmail.com"),
+                "100000000000000000770",
+                1000,
+            ),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
     a.libid.unpublish(w).await;
     a.libid
         .bind(w, proof(hx, "7701", 2000), Disclose::Name, U256::ZERO)
@@ -1057,7 +1086,68 @@ async fn one_identity_on_two_chains_is_a_link_on_each() {
         .expect("the activity")
         .try_into()
         .expect("one entry");
-    assert_eq!((activity.links, activity.published), (2, 2));
+    assert_eq!(
+        (activity.links, activity.published, activity.x_accounts),
+        (3, 3, 1)
+    );
+}
+
+/// One invitee's X account bound on two chains through one referrer is two
+/// referrals and one referred X account; a Google invitee is a referral and
+/// no X account.
+#[tokio::test]
+async fn one_invitee_on_two_chains_is_one_referred_x_account() {
+    let pool = db::connect_and_migrate(&database_url())
+        .await
+        .expect("database");
+    let mut a = IndexedChain::start_seeded(&pool, REFERRED_A, REFERRED_A).await;
+    let mut b = IndexedChain::start_seeded(&pool, REFERRED_B, REFERRED_A).await;
+    let &[_, w, v, g, ..] = a.node.accounts() else {
+        panic!("anvil has fewer than four accounts");
+    };
+    let hr = Handle(KnownPlatform::X, "referred_r");
+    for chain in [&mut a, &mut b] {
+        chain
+            .libid
+            .bind(w, proof(hr, "7801", 1000), Disclose::Name, U256::ZERO)
+            .await;
+        chain
+            .libid
+            .bind_referred(
+                v,
+                proof(Handle(KnownPlatform::X, "referred_v"), "7802", 1000),
+                hr,
+                U256::from(BIND_FEE),
+            )
+            .await;
+    }
+    a.libid
+        .bind_referred(
+            g,
+            proof(
+                Handle(KnownPlatform::Google, "referred.g@gmail.com"),
+                "100000000000000000780",
+                1000,
+            ),
+            hr,
+            U256::from(BIND_FEE),
+        )
+        .await;
+    a.index(&pool).await;
+    b.index(&pool).await;
+
+    let to = a.now().await.max(b.now().await) + 3600;
+    let [referrer] = Store::new(pool)
+        .activity(
+            &[vec![w]],
+            Period::new(0, to).expect("a period"),
+            &Deadline::after(CAMPAIGN_DEADLINE),
+        )
+        .await
+        .expect("the activity")
+        .try_into()
+        .expect("one entry");
+    assert_eq!((referrer.referrals, referrer.referred_x_accounts), (3, 1));
 }
 
 /// Reach reads each chain apart: a rename on one chain retires the username

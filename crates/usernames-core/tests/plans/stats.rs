@@ -11,7 +11,10 @@ use usernames_core::{
     db::sql,
 };
 
-use sqlx::PgConnection;
+use sqlx::{
+    PgConnection,
+    Row,
+};
 
 use usernames_core::db::{
     fold::{
@@ -256,6 +259,28 @@ impl StatsPlans for PgConnection {
                 text: text.join("\n"),
             }
             .searching_at_most("stats_counts_pkey", searches as i64),
+        );
+        // The accounts per platform read names.ids whole, once per stats
+        // period: the one read over a big table that scans it. Its rows are
+        // one per chain and id node ever bound, at most the binds every chain
+        // logged: 134 in names.handles.link's /v1/stats on 2026-12-16.
+        let name = "the accounts per platform";
+        let text = sqlx::raw_sql(&format!(
+            "SET LOCAL enable_seqscan = on; {}; SET LOCAL enable_seqscan = off",
+            explain(sql::STATS_ACCOUNTS)
+        ))
+        .fetch_all(&mut *self)
+        .await
+        .unwrap_or_else(|e| panic!("{name}: {e}"))
+        .iter()
+        .map(|row| row.get::<String, _>(0))
+        .collect::<Vec<_>>()
+        .join("\n");
+        let scans: Vec<&str> =
+            text.lines().filter(|line| line.contains("Scan")).collect();
+        assert!(
+            !scans.is_empty() && scans.iter().all(|line| line.contains(" on ids")),
+            "{name} reads a table besides names.ids:\n{text}"
         );
         plans
     }

@@ -407,8 +407,8 @@ fn claim(claimer: Address, handle: &str) -> NamesEvent {
     })
 }
 
-/// Alice asked by `asked`: three links, her name, and the sender's three
-/// forwards in the period.
+/// Alice asked by `asked`: three links, one of them an X account, her name,
+/// and the sender's three forwards in the period.
 fn alice(asked: Entry) -> Record {
     Record {
         asked,
@@ -419,7 +419,9 @@ fn alice(asked: Entry) -> Record {
         active: Some(0),
         received: Some(3),
         referrals: Some(0),
+        referred_x_accounts: Some(0),
         links: Some(3),
+        x_accounts: Some(1),
         published: Some(1),
     }
 }
@@ -436,7 +438,9 @@ fn sender(asked: Entry) -> Record {
         active: Some(1),
         received: Some(0),
         referrals: Some(0),
+        referred_x_accounts: Some(0),
         links: Some(0),
+        x_accounts: Some(0),
         published: Some(0),
     }
 }
@@ -452,7 +456,9 @@ fn not_found(asked: Entry) -> Record {
         active: None,
         received: None,
         referrals: None,
+        referred_x_accounts: None,
         links: None,
+        x_accounts: None,
         published: None,
     }
 }

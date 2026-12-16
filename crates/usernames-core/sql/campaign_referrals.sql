@@ -1,5 +1,5 @@
--- How many paid referrals each entry's wallets earned in [$3, $4), one row
--- per entry:
+-- How many paid referrals each entry's wallets earned in [$3, $4), and the
+-- distinct id nodes of platform $5 their binds bound, one row per entry:
 -- - a share the escrow forwarded at the bind, credited to the wallet whose
 --   bind of the referrer node was the last before the `Referred` on that
 --   chain, at the `Referred`;
@@ -12,7 +12,9 @@
 -- `events_binds_idx`. Held: each wallet seeks its claims in the period in its
 -- own history, then the round's first deposit by `events_first_deposit_idx`,
 -- then the node's referrals between that deposit and the claim by
--- `referrals_referrer_idx`.
+-- `referrals_referrer_idx`. A referral of platform $5 finds its bind's id
+-- node in its own transaction: its `referred` row by `events_pkey`, then the
+-- bind by `events_binds_idx`; a share claimed later keeps that bind's node.
 WITH e AS MATERIALIZED (
     SELECT DISTINCT entry, wallet
     FROM unnest($1::int[], $2::bytea[]) AS e (entry, wallet)
@@ -29,10 +31,12 @@ WITH e AS MATERIALIZED (
      AND x.log_index = a.log_index
      AND x.kind = 'identity_bound' AND x.holder = e.wallet
 ), forwarded AS (
-    SELECT n.entry
+    SELECT n.entry, r.chain_id, r.block_number, r.log_index, r.handle_node,
+           r.platform_id
     FROM nodes n
     CROSS JOIN LATERAL (
-        SELECT r.chain_id, r.block_number, r.log_index
+        SELECT r.chain_id, r.block_number, r.log_index, r.handle_node,
+               r.platform_id
         FROM names.referrals r
         WHERE r.referrer_node = n.handle_node
           AND r.block_time >= $3 AND r.block_time < $4
@@ -64,7 +68,8 @@ WITH e AS MATERIALIZED (
     -- A held share is deposited into the round it waits in, so it follows
     -- the round's first deposit; the claim settles every one of them. The
     -- round names it, not `delivery`, which the claim rewrites in place.
-    SELECT c.entry
+    SELECT c.entry, r.chain_id, r.block_number, r.log_index, r.handle_node,
+           r.platform_id
     FROM claims c
     CROSS JOIN LATERAL (
         SELECT f.block_time
@@ -74,18 +79,31 @@ WITH e AS MATERIALIZED (
         ORDER BY f.block_number, f.log_index
         LIMIT 1) f
     CROSS JOIN LATERAL (
-        SELECT 1
+        SELECT r.chain_id, r.block_number, r.log_index, r.handle_node,
+               r.platform_id
         FROM names.referrals r
         WHERE r.referrer_node = c.handle_node
           AND r.block_time >= f.block_time AND r.block_time <= c.block_time
           AND r.chain_id = c.chain_id AND r.token = c.token AND r.round = c.round
           AND r.outcome = 'paid') r
-)
-SELECT p.entry, count(*) AS count
-FROM (
-    SELECT entry FROM forwarded
+), paid AS (
+    SELECT * FROM forwarded
     UNION ALL
-    SELECT entry FROM held
-) p
+    SELECT * FROM held
+)
+SELECT p.entry, count(*) AS referrals, count(DISTINCT b.id_node) AS accounts
+FROM paid p
+LEFT JOIN LATERAL (
+    SELECT b.id_node
+    FROM names.events x
+    JOIN names.events b
+      ON b.handle_node = p.handle_node AND b.chain_id = p.chain_id
+     AND b.block_number = p.block_number AND b.kind = 'identity_bound'
+     AND b.tx_hash = x.tx_hash
+    WHERE p.platform_id = $5
+      AND x.chain_id = p.chain_id AND x.block_number = p.block_number
+      AND x.log_index = p.log_index
+    ORDER BY b.log_index DESC
+    LIMIT 1) b ON true
 GROUP BY p.entry
 ORDER BY p.entry

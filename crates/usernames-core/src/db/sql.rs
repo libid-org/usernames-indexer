@@ -149,6 +149,7 @@ pub const STATS_SNAPSHOT: &str = include_str!("../../sql/stats_snapshot.sql");
 pub const STATS_DEADLINE: &str = include_str!("../../sql/stats_deadline.sql");
 pub const STATS_TAKEN_AT: &str = include_str!("../../sql/stats_taken_at.sql");
 pub const STATS_HANDLES: &str = include_str!("../../sql/stats_handles.sql");
+pub const STATS_ACCOUNTS: &str = include_str!("../../sql/stats_accounts.sql");
 /// Every chain's totals, by measure and key.
 pub const STATS_TOTALS: &str = include_str!("../../sql/stats_totals.sql");
 /// The tokens worth a price, each with what it moved.
