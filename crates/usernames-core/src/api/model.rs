@@ -148,14 +148,15 @@ pub struct ChainStatus {
     /// The chain head as the indexer last saw it.
     pub chain_head_block: Option<u64>,
     /// The highest block the chain's `FINALITY` rule called final that any
-    /// poll stored since the indexer process started: `CONFIRMATIONS` behind
-    /// the head under `count`, and no further than the node's `safe` or
-    /// `finalized` block under a tag. Stored with each window or by a poll
-    /// with none, it can stand above the cursor during a catch-up. A rollback
-    /// below it, or a reorg that replaced every kept block and stops the
-    /// chain for a replay, clears it. Absent after the indexer starts until its first poll stores it: by a window, by a poll
-    /// with none, or before the first window when the cursor stands at it or
-    /// past it on a block the chain still holds.
+    /// poll stored since the last clear: `CONFIRMATIONS` behind the head under
+    /// `count`, and no further than the node's `safe` or `finalized` block
+    /// under a tag. A process start clears it, and so do a rollback below it
+    /// and a reorg that replaced every kept block and stops the chain for a
+    /// replay. Stored with each window, or by a poll with none over a cursor
+    /// whose newest kept hash the chain still holds, it can stand above the
+    /// cursor during a catch-up. Absent after a clear until a poll stores it:
+    /// by a window, by such a poll, or before the first window when the
+    /// cursor stands at it or past it on a block the chain still holds.
     pub final_block: Option<u64>,
     /// Blocks the cursor trails the target, the block the indexer last set
     /// out to reach, `CONFIRMATIONS` behind the head it saw; the number

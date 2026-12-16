@@ -619,6 +619,55 @@ async fn a_reorg_that_needs_a_replay_withdraws_the_final_block() {
     chain.stop(running).await;
 }
 
+/// After a stop for a replay, a poll whose endpoint answers a head below
+/// every kept block stores no final block: nothing vouches for the cursor,
+/// and the orphaned bind stays withheld. Break: store the final block in
+/// every poll with no window, and the lagging poll serves alice as final.
+#[tokio::test]
+async fn a_lagging_poll_after_a_replay_stop_stores_no_final_block() {
+    const CHAIN_ID: u64 = 43236;
+    let mut chain = Chain::start(CHAIN_ID).await;
+    let alice = chain.accounts()[0];
+    let running = chain.run(chain.config(0));
+    let bound = chain.bind("alice", alice).await;
+    chain.mine(2).await;
+    let head = chain.head().await;
+    chain.wait_for_catch_up(head, head).await;
+
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    let provider = &chain.node.provider;
+    provider
+        .anvil_rollback(Some(head - bound + 1))
+        .await
+        .expect("the rollback");
+    provider
+        .anvil_drop_all_transactions()
+        .await
+        .expect("the bind dropped");
+    provider
+        .anvil_mine(Some(head - bound + 1), None)
+        .await
+        .expect("the replacement blocks");
+    watch.until(|state| state.window_error.is_some()).await;
+
+    // Two polls behind every kept block in turn: once the second sets its
+    // target, the first has finished writing.
+    chain.relay.pin_latest(Some(bound));
+    watch
+        .until(|state| state.target == Some(bound as i64))
+        .await;
+    chain.relay.pin_latest(Some(bound - 1));
+    let state = watch
+        .until(|state| state.target == Some(bound as i64 - 1))
+        .await;
+    let reply = chain.final_read("alice").await;
+    chain.relay.pin_latest(None);
+
+    assert_eq!(reply.refusal().1, ErrorCode::HandleNotFinal);
+    assert_eq!(state.final_block(), None);
+    chain.stop(running).await;
+}
+
 /// A reorg below the stored final block, which a lagging `finalized` tag let
 /// through, rolls back and clears it: the window after the rollback stores
 /// the tag's block, and bob's bind on the new fork stays withheld. Break:
@@ -641,6 +690,10 @@ async fn a_rollback_below_the_final_block_clears_it() {
     // final block lands EPOCH above `kept`, the newest kept block at or below
     // it, room for the blocks bob's bind takes.
     chain.mine(3 * EPOCH).await;
+    let head = chain.head().await;
+    // Caught up to the head, no poll still holds a window it read the honest
+    // tag for, which the rollback below would fill with bob's bind.
+    chain.wait_for_catch_up(head, head).await;
     let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
     let stored = watch
         .until(|state| state.final_block().is_some_and(|block| block > kept))
@@ -649,7 +702,6 @@ async fn a_rollback_below_the_final_block_clears_it() {
         .expect("a final block");
 
     chain.relay.pin_tagged(Some(kept));
-    let head = chain.head().await;
     let provider = &chain.node.provider;
     provider
         .anvil_rollback(Some(head - kept))
