@@ -330,6 +330,17 @@ impl Contracts {
             .to_block(BlockNumberOrTag::Number(*blocks.end()))
             .address(splitter.address);
         let logs = provider.get_logs(&filter).await?;
+        // Every log has to sit in the window the backfill counts as read.
+        let window = from..=*blocks.end();
+        if !logs.iter().all(|log| {
+            log.block_number
+                .is_some_and(|block| window.contains(&block))
+        }) {
+            return Err(TransportErrorKind::custom_str(&format!(
+                "eth_getLogs {from}..{} answered a log outside the window",
+                blocks.end()
+            )));
+        }
         self.timed(provider, logs).await
     }
 
