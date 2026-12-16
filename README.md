@@ -603,8 +603,9 @@ Bump `SHAPE_VERSION` (in `db.rs`) when what the indexer writes changes but
 the tables do not, such as a fold rule or a new value in an existing column:
 the next start clears that chain's rows — co-tenant chains untouched — and
 replays it from the deployment block. A change to the tables is a new
-migration after `001`, which needs no bump (see **Database** under
-Deploying). The stored version
+migration after `001`; one that adds values only a replay can fill for rows
+already written bumps it too (see **Database** under Deploying). The stored
+version
 also lists every `KnownPlatform`, so a build that learns a platform replays
 too, and keeps that platform's disclosed text. Changing
 `IDENTITY_REGISTRY_ADDRESS`, `HANDLE_ESCROW_ADDRESS` or
