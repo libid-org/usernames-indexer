@@ -26,7 +26,7 @@ pub const FORGET_CURSOR: &str = include_str!("../../sql/forget_cursor.sql");
 pub const FORGET_CHAIN: &str = include_str!("../../sql/forget_chain.sql");
 /// The splitters a chain's rows were read from.
 pub const CHAIN_SPLITTERS: &str = include_str!("../../sql/chain_splitters.sql");
-/// A replay's splitters, beside its new chain row.
+/// Splitters listed beside a chain's rows, by a replay or a backfill.
 pub const SET_SPLITTERS: &str = include_str!("../../sql/set_splitters.sql");
 /// Every row an indexer wrote for one chain into the read model: what a
 /// replay clears.

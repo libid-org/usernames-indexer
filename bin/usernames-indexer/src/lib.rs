@@ -74,8 +74,9 @@ pub struct Config {
     /// The ReferralSplitter, when the chain has one, read from block 0, as
     /// `REFERRAL_SPLITTERS` reads a bare address. It needs `HANDLE_ESCROW_ADDRESS`, and its
     /// `REGISTRY()` and `ESCROW()` must be the two configured: a paid
-    /// referral is read beside the escrow's deposit. Setting it replays the
-    /// chain; changing or unsetting it does too beside a new registry or
+    /// referral is read beside the escrow's deposit. Setting it on a chain
+    /// indexed without one adds it as `REFERRAL_SPLITTERS` adds one;
+    /// changing or unsetting it replays the chain beside a new registry or
     /// escrow, and refuses the start for the same contracts.
     #[arg(
         long,
@@ -87,9 +88,10 @@ pub struct Config {
     /// Every ReferralSplitter the chain has had, comma-separated, each
     /// `0x…@block` with the first block its logs count from; the newest one
     /// started by a block names the bind fee there. Each is checked as
-    /// `REFERRAL_SPLITTER_ADDRESS` is. Adding one replays the chain; leaving
-    /// out one the chain indexed, or moving its start later, refuses the start, unless the
-    /// registry or escrow is new.
+    /// `REFERRAL_SPLITTER_ADDRESS` is. Adding one keeps the chain's rows and
+    /// reads its logs from its start to the cursor before the first window;
+    /// leaving out one the chain indexed, or moving its start later, refuses
+    /// the start, unless the registry or escrow is new.
     #[arg(long, env = "REFERRAL_SPLITTERS", value_delimiter = ',')]
     pub referral_splitters: Vec<Splitter>,
 
