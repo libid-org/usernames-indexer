@@ -169,6 +169,7 @@ impl CampaignState {
             Refused::NotOneList => ApiError::campaign_body(),
             Refused::TooMany => ApiError::too_many_identifiers(),
             Refused::EmptyPeriod => ApiError::empty_period(),
+            Refused::PaddedTelegramId => ApiError::padded_telegram_id(),
         })?;
         // Every read runs inside one of the batch slots, so a burst of
         // batches never takes the pool `/v1` and the ENS gateway read through.

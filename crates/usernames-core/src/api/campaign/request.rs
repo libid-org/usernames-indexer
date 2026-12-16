@@ -93,6 +93,9 @@ pub(crate) enum Refused {
     TooMany,
     /// `from` is not before `to`.
     EmptyPeriod,
+    /// A Telegram id with a leading zero: the chain hashes the digits as
+    /// sent, so it would name another node than the account's own.
+    PaddedTelegramId,
 }
 
 impl Request {
@@ -146,6 +149,9 @@ impl Request {
         if entries.iter().map(Entry::count).sum::<usize>() > MAX_IDENTIFIERS {
             return Err(Refused::TooMany);
         }
+        if entries.iter().any(Entry::padded_telegram_id) {
+            return Err(Refused::PaddedTelegramId);
+        }
         Ok((entries, period))
     }
 }
@@ -163,6 +169,14 @@ impl Entry {
         .into_iter()
         .flatten()
         .count()
+    }
+
+    /// Whether its Telegram id starts with a zero, as no Telegram account's
+    /// id does.
+    fn padded_telegram_id(&self) -> bool {
+        self.telegram_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with('0'))
     }
 
     /// What the chain keys each well-formed identifier by. A malformed one

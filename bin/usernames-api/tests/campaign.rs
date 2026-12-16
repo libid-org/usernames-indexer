@@ -845,6 +845,35 @@ async fn a_period_that_does_not_move_forward_is_refused() {
     assert_eq!(refused.error.code, ErrorCode::InvalidArgument);
 }
 
+/// A Telegram id with a leading zero, or zero itself, would name another
+/// node than the account's own: the request is refused, in a list or an
+/// entry.
+#[tokio::test]
+async fn a_telegram_id_with_a_leading_zero_is_refused() {
+    let campaign = Campaign::offline();
+    let padded = |id: &str| Entry {
+        telegram_id: Some(id.into()),
+        ..Entry::default()
+    };
+    let asks = [
+        Ask {
+            telegram_ids: Some(vec!["07051836294".into()]),
+            ..Ask::period()
+        },
+        Ask {
+            telegram_ids: Some(vec!["0".into()]),
+            ..Ask::period()
+        },
+        Ask::entries(vec![padded("07051836294")]),
+    ];
+    for ask in asks {
+        let (status, refused) = campaign.ask(&ask).await.refusal();
+
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(refused.error.code, ErrorCode::InvalidArgument);
+    }
+}
+
 /// The campaign settings, on a command line that holds every other one.
 fn config(extra: &[&str]) -> Config {
     let mut argv = vec![
