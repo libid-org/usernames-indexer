@@ -1095,7 +1095,8 @@ async fn one_identity_on_two_chains_is_a_link_on_each() {
 
 /// One invitee's X account bound on two chains through one referrer is two
 /// referrals and one referred X account; a Google invitee is a referral and
-/// no X account.
+/// no X account. Chain B refers through `ReferralSplitterV2`, whose `BindFee`
+/// finds its bind as `Referred` does: its own invitee is one more account.
 #[tokio::test]
 async fn one_invitee_on_two_chains_is_one_referred_x_account() {
     let pool = db::connect_and_migrate(&database_url())
@@ -1103,10 +1104,11 @@ async fn one_invitee_on_two_chains_is_one_referred_x_account() {
         .expect("database");
     let mut a = IndexedChain::start_seeded(&pool, REFERRED_A, REFERRED_A).await;
     let mut b = IndexedChain::start_seeded(&pool, REFERRED_B, REFERRED_A).await;
-    let &[_, w, v, g, ..] = a.node.accounts() else {
-        panic!("anvil has fewer than four accounts");
+    let &[_, w, v, g, u, ..] = a.node.accounts() else {
+        panic!("anvil has fewer than five accounts");
     };
     let hr = Handle(KnownPlatform::X, "referred_r");
+    b.libid.replace_splitter_with_v2().await;
     for chain in [&mut a, &mut b] {
         chain
             .libid
@@ -1134,6 +1136,14 @@ async fn one_invitee_on_two_chains_is_one_referred_x_account() {
             U256::from(BIND_FEE),
         )
         .await;
+    b.libid
+        .bind_referred(
+            u,
+            proof(Handle(KnownPlatform::X, "referred_u"), "7803", 1000),
+            hr,
+            U256::from(BIND_FEE),
+        )
+        .await;
     a.index(&pool).await;
     b.index(&pool).await;
 
@@ -1148,7 +1158,7 @@ async fn one_invitee_on_two_chains_is_one_referred_x_account() {
         .expect("the activity")
         .try_into()
         .expect("one entry");
-    assert_eq!((referrer.referrals, referrer.referred_x_accounts), (3, 1));
+    assert_eq!((referrer.referrals, referrer.referred_x_accounts), (4, 2));
 }
 
 /// An invite between two wallets of one entry counts nowhere, as a share the
