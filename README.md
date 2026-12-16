@@ -123,7 +123,7 @@ moves.
 
 | Endpoint | Answers |
 |---|---|
-| `GET /v1/resolve/handle/{platform}/{handle}` | The wallet a handle resolves to (`resolveHandle`) on each chain it is bound on, each with the id node it pairs with and the `block` of its last bind, a re-proof included. The handle is hashed here into its node. `?view=final` answers only from chains whose index has reached their `finalBlock` (`cursor` at or past it) and whose newest binding is at or below it; a chain with a newer binding, an index behind its final block, or no final block yet, answers nothing, and is named in `withheld` whether or not it holds a binding of the handle; a holder read across chains is complete only while `withheld` is empty. When no final binding answers while such a chain exists, the refusal is `handle_not_final` |
+| `GET /v1/resolve/handle/{platform}/{handle}` | The wallet a handle resolves to (`resolveHandle`) on each chain it is bound on, each with the id node it pairs with and the `block` of its last bind, a re-proof included, or `null` on a binding a 0.17 indexer added that its chain's indexer has not filled yet, which no final view serves; a binding a 0.17 indexer rebound or retired keeps its earlier block until then. The handle is hashed here into its node. `?view=final` answers only from chains whose index has reached their `finalBlock` (`cursor` at or past it) and whose newest binding is at or below it; a chain with a newer binding, an index behind its final block, or no final block yet, answers nothing, and is named in `withheld` whether or not it holds a binding of the handle; a holder read across chains is complete only while `withheld` is empty. When no final binding answers while such a chain exists, the refusal is `handle_not_final` |
 | `GET /v1/resolve/handle-node/{handleNode}` | The same, by node |
 | `GET /v1/resolve/id-node/{idNode}` | The wallet an id node resolves to (`resolveId`) on each chain it is bound on, each with the handle node that account holds now. The client hashes the id (`libid-identity`, or `idNode` in `@libid/contracts`) and sends its node |
 | `GET /v1/resolve/address/{address}` | Every identity a wallet proved on every chain, by id node, with `resolves`, and `published` on the one whose handle is the wallet's name (`primaryHandleOf`) |
@@ -675,18 +675,25 @@ without pushing so packaging cannot rot:
 **Database.** The indexer indexes the node-keyed `IdentityRegistry` and
 `HandleEscrow` of the libid-contracts release `Cargo.toml` pins, from the
 registry's deployment block or from `START_BLOCK`. It refuses a registry
-whose `nodeKeyed()` does not answer true, and a database whose applied
-migrations differ from its own. The schema is the migrations in
+whose `nodeKeyed()` does not answer true, and a database that applied
+another version of one of its migrations. The schema is the migrations in
 `crates/usernames-core/migrations/`, applied in order at every start: a
 release that changes the tables adds the next one, and the database takes it
-in place, with no replay. An applied migration never changes, and once a
-database applied one, an image without it refuses that database: the way
-back from a bad migration is a release that fixes forward. Every older
-indexer on a database stops before the first one of such a release starts:
-an older indexer leaves the new columns out, so a statement that inserts a
-row (a bind's upsert too) fails on a column the migration made required,
-while a plain update (a retirement) lands and leaves those columns stale,
-which the new release then serves as current. The release's API starts
+in place, with no replay. An applied migration never changes. Chains upgrade
+one at a time: a migration leaves tables the previous release's indexer can
+still write, and an indexer takes a database a later release migrated, so
+the first upgraded chain migrates the database while the others keep
+running. What an older indexer leaves out of a row it writes, every start of
+its chain on the new release sets: from 0.19.1, the `block` of each handle
+an indexer before 0.19.1 added or changed after `002`. From 0.20.0, a chain's
+first start on it folds the chain's stats again under this build's rule
+(`005`'s `stats_rule`), `splitter_fees` included, so fees an older indexer
+folded after `003` are counted. No chain's referral splitters change until
+every chain runs 0.20.0: an indexer before it never writes `names.splitters`. Images up to 0.18.1 refuse a
+database that applied a migration they lack, and 0.19.0 carries another
+`002`, so none of them starts on a database 0.19.1 migrated: the way back
+from a bad migration is a release that fixes forward, or the database
+restored from before it. The release's API starts
 after its indexer migrated the database: it reads the new columns. `001`'s
 opening comment predates this rule; its bytes stay as released databases
 applied them. To reuse a refused database instead, stop every process on it

@@ -45,9 +45,15 @@
 - A change to the tables is a new migration after the last one in
   `crates/usernames-core/migrations/`; the running database takes it in
   place. Never edit an applied migration.
-- Every older indexer on the database stops before the first one with the new
-  migration starts: an older indexer's updates still land and leave the new
-  columns stale. The new API starts after the new indexer migrated.
+- Chains upgrade one at a time, so a migration leaves tables the previous
+  release's indexer can still write: a new column is nullable or has a
+  default, and the new release's indexer sets, at its chain's start, what an
+  older one left out or left stale: handle blocks at every start, and the
+  stats, refolded at a chain's first start under a new fold rule
+  (`stats_rule`). An indexer takes a database a later release migrated. The
+  new API starts after the new indexer migrated. A chain's referral
+  splitters change only once every chain runs a release that writes
+  `names.splitters`.
 - A replay (a `SHAPE_VERSION` bump or a new database) is only for data the
   index lacks. The change that needs one names that data and the replay's
   cost.

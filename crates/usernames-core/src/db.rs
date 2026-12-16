@@ -373,14 +373,21 @@ impl Store {
 
 /// The migrations this crate owns, embedded at compile time, applied in order:
 /// a schema change is the next migration, which a database built by the
-/// earlier ones takes in place. A database that applied a migration this
-/// build lacks, or another version of one it has, is refused.
+/// earlier ones takes in place. A database that applied another version of a
+/// migration this build has is refused. One that applied a migration this
+/// build lacks is taken: a newer indexer on another chain applied it, and
+/// every migration leaves the tables an older writer can still write, so
+/// chains upgrade one at a time.
 ///
 /// Exposed because `sqlx::migrate!` resolves its path against the crate that
 /// invokes it, so anything outside this crate — a test in either binary —
 /// would have to spell a relative path back to here and would break the day
 /// the layout moves.
-pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
+pub static MIGRATOR: LazyLock<Migrator> = LazyLock::new(|| {
+    let mut migrator = sqlx::migrate!("./migrations");
+    migrator.set_ignore_missing(true);
+    migrator
+});
 
 /// Why the store could not be opened.
 #[derive(Debug, thiserror::Error)]
@@ -388,9 +395,9 @@ pub enum ConnectError {
     /// The database refused the connection.
     #[error("connecting to the database")]
     Connect(#[from] sqlx::Error),
-    /// A migration failed, or the database applied one this build lacks or
-    /// holds with other bytes: deploy a release that carries every applied
-    /// migration, or one that fixes forward.
+    /// A migration failed, or the database holds one this build carries with
+    /// other bytes: deploy a release that fixes forward. One the database
+    /// applied that this build lacks is no refusal.
     #[error("migrating the schema")]
     Migrate(#[from] MigrateError),
 }
@@ -440,7 +447,7 @@ pub const DEFAULT_API_CONNECTIONS: u32 = 10;
 pub const DEFAULT_API_STATEMENT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Connect and apply the migrations the database lacks, or refuse one that
-/// applied migrations this build does not carry.
+/// holds a migration of this build with other bytes, or a failed one.
 pub async fn connect_and_migrate(database_url: &str) -> Result<PgPool, ConnectError> {
     let pool = PgPoolOptions::new()
         .max_connections(INDEXER_CONNECTIONS)
@@ -761,6 +768,23 @@ impl ChainStore {
             && same_contracts
             && known_splitters == splitters
         {
+            // A writer of a release before 002, still running when 002
+            // applied, left out or kept the block of the handles it wrote,
+            // and a set final block does not rule it out: one that passed its
+            // migration check before 002 can take the lease after a poll of
+            // this build set it.
+            let filled = sqlx::query(sql::FILL_HANDLE_BLOCKS)
+                .bind(self.chain_id)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected();
+            if filled > 0 {
+                tracing::info!(
+                    chain_id = self.chain_id,
+                    filled,
+                    "set the block of handles an older writer wrote"
+                );
+            }
             let (writer, folded): (i64, bool) = sqlx::query_as(sql::CLAIM_CHAIN)
                 .bind(self.chain_id)
                 .bind(STATS_RULE)

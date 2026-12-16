@@ -69,6 +69,7 @@ pub const HISTORY_REFERRAL_LINKS: &str =
     include_str!("../../sql/history_referral_links.sql");
 pub const JOURNAL_EVENT: &str = include_str!("../../sql/journal_event.sql");
 pub const UPSERT_ID: &str = include_str!("../../sql/upsert_id.sql");
+pub const FILL_HANDLE_BLOCKS: &str = include_str!("../../sql/fill_handle_blocks.sql");
 pub const UPSERT_HANDLE: &str = include_str!("../../sql/upsert_handle.sql");
 pub const PUBLISH: &str = include_str!("../../sql/publish.sql");
 pub const WITHDRAW_NAME: &str = include_str!("../../sql/withdraw_name.sql");
