@@ -765,7 +765,8 @@ pub struct HistoryEntry {
     pub handle: Option<HandleRef>,
     /// The referral the event belongs to: on a `referred` entry, and on a
     /// deposit or forward one of the chain's referral splitters sent. A
-    /// `no_referral` entry, with its zero referrer node, has none.
+    /// `no_referral` entry, and a `waived` one, each with its zero referrer
+    /// node, have none.
     pub referral: Option<ReferralLink>,
     /// The event itself.
     pub event: HistoryEvent,

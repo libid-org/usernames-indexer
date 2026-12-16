@@ -148,8 +148,9 @@ pub enum NamesEvent {
         share: U256,
         outcome: Outcome,
     },
-    /// The referral splitter set what a bind through it pays: exactly `fee`,
-    /// with a referral or without.
+    /// The referral splitter set what a bind through it pays, `fee`, with a
+    /// referral or without; a `ReferralSplitterV2` also takes the one wei of
+    /// a waived fee.
     BindFeeSet { fee: U256 },
 }
 

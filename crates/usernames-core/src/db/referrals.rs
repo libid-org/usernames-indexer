@@ -109,8 +109,9 @@ impl Window {
         else {
             return Ok(());
         };
-        // A waived bind on the zero node names nobody and moves no share;
-        // a paid one on it pays a share the escrow holds under that node.
+        // A waived bind on the zero node names nobody and moves no share.
+        // Any other outcome on it keeps its row, as a share paid to that
+        // node waits in the escrow under it.
         if *outcome == Outcome::NoReferral
             || (*outcome == Outcome::Waived && referrer_node.is_zero())
         {

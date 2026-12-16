@@ -926,15 +926,17 @@ async fn a_v2_splitter_lists_paid_and_waived_binds_and_none_without_a_referrer()
 }
 
 /// A `ReferralSplitterV2` bind that pays the waived fee and names nobody logs
-/// `Waived` with the zero node; no node lists it.
+/// `Waived` with the zero node; no node lists it, and the binder's history
+/// shows it with no referral. Break: book every `Waived`, and the zero node
+/// lists carol's bind.
 #[tokio::test]
 async fn a_waived_bind_naming_nobody_is_listed_under_no_node() {
     let pool = db::connect_and_migrate(&database_url())
         .await
         .expect("database");
     let mut chain = IndexedChain::start(&pool, WAIVED_CHAIN).await;
-    let &[_, alice, carol, ..] = chain.node.accounts() else {
-        panic!("anvil has fewer than three accounts");
+    let &[_, carol, ..] = chain.node.accounts() else {
+        panic!("anvil has fewer than two accounts");
     };
     let x = KnownPlatform::X;
     let proof = |handle, id| Proof {
@@ -942,15 +944,6 @@ async fn a_waived_bind_naming_nobody_is_listed_under_no_node() {
         id,
         observed_at: 1000,
     };
-    chain
-        .libid
-        .bind(
-            alice,
-            proof(Handle(x, "alice_w"), "111"),
-            Disclose::Name,
-            U256::ZERO,
-        )
-        .await;
     chain.libid.replace_splitter_with_v2().await;
     chain
         .libid
@@ -965,6 +958,27 @@ async fn a_waived_bind_naming_nobody_is_listed_under_no_node() {
         .await
         .answer();
     assert_eq!(nobody.referrals, []);
+    let carols: AddressHistory = pool
+        .get_on(WAIVED_CHAIN as i64, &format!("/v1/history/address/{carol}"))
+        .await
+        .answer();
+    let referred: Vec<_> = carols
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.event {
+            HistoryEvent::Referred {
+                referrer_node,
+                paid,
+                outcome,
+                ..
+            } => Some((*referrer_node, *paid, *outcome, entry.referral.is_none())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        referred,
+        [(B256::ZERO, Some(U256::from(1u64)), Outcome::Waived, true)]
+    );
 }
 
 /// A full-fee bind naming a platform and the zero node pays its share into
