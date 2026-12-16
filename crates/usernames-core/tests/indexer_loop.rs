@@ -403,8 +403,10 @@ async fn a_final_read_during_a_catch_up_withholds_the_chain() {
     chain.relay.pin_latest(Some(chain.head().await));
     chain.mine(6).await;
     let second = chain.bind("bob", bob).await;
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
     chain.relay.pin_latest(None);
     hold.waited_on(&chain, CHAIN_ID).await;
+    watch.until(|state| state.final_block > state.cursor).await;
 
     let reply = chain.final_read("alice").await;
     hold.end().await;
@@ -479,6 +481,109 @@ async fn a_lagging_endpoint_leaves_the_final_block_where_it_was() {
     chain.relay.pin_latest(None);
     assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
     assert_eq!(reply.answer().bindings[0].owner, alice);
+    chain.stop(running).await;
+}
+
+/// A shorter fork whose head stands below the stored final block withdraws
+/// it on its first poll, though an older kept hash still matches: the bind
+/// it removed is withheld (red-1 goal 111). Break: keep the final block on a
+/// head below the newest kept block, and alice answers until a block at her
+/// height shows the changed hash.
+#[tokio::test]
+async fn a_shorter_fork_below_the_final_block_withdraws_it() {
+    const CHAIN_ID: u64 = 43239;
+    const CONFIRMATIONS: u64 = 5;
+    let mut chain = Chain::start(CHAIN_ID).await;
+    let alice = chain.accounts()[0];
+    let bound = chain.bind("alice", alice).await;
+    chain.mine(CONFIRMATIONS).await;
+    let head = chain.head().await;
+    let running = chain.run(chain.config(CONFIRMATIONS));
+    chain.wait_for_catch_up(head, bound).await;
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    watch
+        .until(|state| state.final_block() == Some(bound))
+        .await;
+
+    // The fork ends at the bind's parent; its poll sets the target after it
+    // withdrew the final block.
+    let provider = &chain.node.provider;
+    provider
+        .anvil_rollback(Some(head - bound + 1))
+        .await
+        .expect("the shorter fork");
+    provider
+        .anvil_drop_all_transactions()
+        .await
+        .expect("the bind dropped");
+    let state = watch
+        .until(|state| state.target == i64::try_from(bound - 1 - CONFIRMATIONS).ok())
+        .await;
+    let reply = chain.final_read("alice").await;
+
+    assert_eq!(reply.refusal().1, ErrorCode::HandleNotFinal);
+    assert_eq!(state.final_block(), None);
+    chain.stop(running).await;
+}
+
+/// Under a tag the final block stands between kept blocks: a shorter fork
+/// whose head stands at or past it, below the next kept block, matches only
+/// the kept block below it, and its first poll withdraws the final block
+/// (arch-1, lead-2 on E2f). Break: withdraw only past the head, and alice's
+/// removed bind stays final.
+#[tokio::test]
+async fn a_shorter_fork_past_a_tagged_final_block_withdraws_it() {
+    const CHAIN_ID: u64 = 43240;
+    let mut chain = Chain::start(CHAIN_ID).await;
+    let alice = chain.accounts()[0];
+    chain.mine(2).await;
+    let kept = chain.head().await;
+    chain.relay.pin_tagged(Some(kept));
+    let running = chain.run(IndexerConfig {
+        finality: Finality::Safe,
+        ..chain.config(0)
+    });
+    chain.wait_for_catch_up(kept, kept).await;
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    watch.until(|state| state.final_block() == Some(kept)).await;
+
+    // One window past the kept block keeps only its last block's hash; the
+    // tag stands one below it, past alice's bind.
+    chain.relay.pin_latest(Some(kept));
+    let bound = chain.bind("alice", alice).await;
+    let newest = kept + 5;
+    chain.mine(newest - chain.head().await).await;
+    let tagged = newest - 1;
+    assert!(bound <= tagged, "alice bound at {bound}");
+    chain.relay.pin_tagged(Some(tagged));
+    chain.relay.pin_latest(None);
+    watch
+        .until(|state| state.final_block() == Some(tagged))
+        .await;
+    assert_eq!(chain.final_read("alice").await.status, StatusCode::OK);
+
+    // The fork replaces every block past the kept one and ends at the tag:
+    // polls meanwhile find no latest block.
+    chain.relay.pin_latest(Some(newest));
+    let provider = &chain.node.provider;
+    provider
+        .anvil_rollback(Some(newest - kept))
+        .await
+        .expect("the shorter fork");
+    provider
+        .anvil_drop_all_transactions()
+        .await
+        .expect("the bind dropped");
+    chain.mine(tagged - kept).await;
+    chain.relay.pin_latest(None);
+    let state = watch
+        .until(|state| state.target == i64::try_from(tagged).ok())
+        .await;
+    let reply = chain.final_read("alice").await;
+    chain.relay.pin_tagged(None);
+
+    assert_eq!(reply.refusal().1, ErrorCode::HandleNotFinal);
+    assert_eq!(state.final_block(), None, "{state:?}");
     chain.stop(running).await;
 }
 
@@ -910,30 +1015,34 @@ async fn a_restart_on_a_replaced_cursor_block_withholds_the_chain() {
 /// A session holding the rollups, as a clear of them does until it commits:
 /// the next window that folds a bind waits on it, open. Held through the
 /// clear's lock rather than a rollup row, which another suite's start can
-/// clear meanwhile.
+/// clear meanwhile. Named by its chain: every suite's hold takes the same
+/// lock, and a wait on another suite's says nothing of this one.
 struct Hold {
     tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    session: String,
 }
 
 impl Hold {
-    const SESSION: &str = "hold of the rollups";
-
-    /// The rollups, held.
+    /// The rollups, held for the indexer of `chain`.
     async fn of_rollups(chain: &Chain) -> Self {
-        let holding = chain.pool.named(Self::SESSION).await;
+        let session = format!(
+            "hold of the rollups for chain {}",
+            chain.writer.store().chain_id()
+        );
+        let holding = chain.pool.named(&session).await;
         let mut tx = holding.begin().await.expect("a transaction");
         sqlx::query(sql::STATS_CLEAR_LOCK)
             .execute(&mut *tx)
             .await
             .expect("the rollups are held");
-        Self { tx }
+        Self { tx, session }
     }
 
     /// Return once the indexer of chain `chain_id` waits on the hold.
     async fn waited_on(&self, chain: &Chain, chain_id: u64) {
         chain
             .pool
-            .waits_on(&Chain::indexer_session(chain_id), Self::SESSION)
+            .waits_on(&Chain::indexer_session(chain_id), &self.session)
             .await;
     }
 

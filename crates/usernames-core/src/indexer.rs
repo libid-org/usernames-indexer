@@ -146,9 +146,10 @@ enum Fork {
     /// The newest kept block is still the chain's.
     Held,
     /// The head stands below the newest kept block, so that block went
-    /// uncompared: an older kept block matched, or none stands at or below
-    /// the head.
-    Behind,
+    /// uncompared: the blocks from `unchecked` on may be another fork's, as
+    /// a shorter fork's are. `unchecked` follows the newest kept block at or
+    /// below the head, which matched, or is 0 when none stands there.
+    Behind { unchecked: u64 },
     /// A reorg replaced kept blocks; the chain is rolled back to the newest
     /// one it still holds.
     RolledBack,
@@ -171,9 +172,9 @@ pub struct Indexer {
     writer: ChainWriter,
     rpc: RpcUrl,
     config: IndexerConfig,
-    /// A stop for a replay failed to withdraw the final block: each poll
-    /// tries again, as one whose head stands below every kept block never
-    /// reaches the stop.
+    /// A withdrawal of the final block from block 0 failed, by a stop for a
+    /// replay or a poll whose head stands below every kept block: each poll
+    /// tries again, as such a poll never reaches the stop.
     clear_pending: AtomicBool,
 }
 
@@ -188,15 +189,18 @@ impl Indexer {
         }
     }
 
-    /// Withdraw the final block of a chain that needs a replay; a failure
-    /// is logged and left pending for the next poll.
-    async fn withdraw_final(&self) {
-        let cleared = self.writer.clear_chain_final().await;
+    /// Withdraw the final block when it stands at `from` or above; a
+    /// failure is logged. One from block 0 that fails is left pending for
+    /// the next poll.
+    async fn withdraw_final(&self, from: u64) {
+        let cleared = self.writer.clear_chain_final(from).await;
         if let Err(error) = &cleared {
-            tracing::warn!(%error, "failed to withdraw the final block of a chain that needs a replay");
+            tracing::warn!(%error, from, "failed to withdraw the final block");
         }
-        self.clear_pending
-            .store(cleared.is_err(), Ordering::Relaxed);
+        if from == 0 {
+            self.clear_pending
+                .store(cleared.is_err(), Ordering::Relaxed);
+        }
     }
 
     /// Apply `logs` — every watched log past the cursor through block
@@ -401,7 +405,7 @@ impl<'a> Session<'a> {
         let indexer = self.indexer;
         let config = &indexer.config;
         if indexer.clear_pending.load(Ordering::Relaxed) {
-            indexer.withdraw_final().await;
+            indexer.withdraw_final(0).await;
         }
         let (head, tagged, mut from) = tokio::try_join!(
             Head::latest(&self.provider),
@@ -448,11 +452,19 @@ impl<'a> Session<'a> {
         // new fork's blocks below it as final. The next poll reads both
         // again.
         let mut vouched_cursor = true;
+        let mut rolled_back = false;
         if !first_keeps {
             match self.fork(&head).await? {
                 Fork::Held => {}
-                Fork::Behind => vouched_cursor = false,
-                Fork::RolledBack => return Ok(()),
+                Fork::Behind { unchecked } => {
+                    vouched_cursor = false;
+                    // A shorter fork may have replaced every block past the
+                    // matched kept block, the final one among them: nothing
+                    // vouches for a final block there. A failure is retried
+                    // by the next such poll.
+                    indexer.withdraw_final(unchecked).await;
+                }
+                Fork::RolledBack => rolled_back = true,
             }
         }
         // `head` is how far the chain has grown, `target` how far this loop
@@ -464,7 +476,10 @@ impl<'a> Session<'a> {
             .await;
 
         let mut total = 0usize;
-        if from > target {
+        if rolled_back {
+            // Nothing to store or fetch: the next poll reads head and tag
+            // again.
+        } else if from > target {
             // No window this poll: the cursor stands at the target or past
             // it, and so at the final block or past it. A chain with no
             // cursor yet starts past the target, and reads as final nowhere
@@ -481,7 +496,7 @@ impl<'a> Session<'a> {
                 }
             }
         }
-        while from <= target && !cancel.is_cancelled() {
+        while !rolled_back && from <= target && !cancel.is_cancelled() {
             let to = config.window_end(from, target);
             // Renewed before the fetch as well as after the commit: the fetch
             // is the slow part, and a report expiring during it would refuse
@@ -501,12 +516,12 @@ impl<'a> Session<'a> {
                     from = to + 1;
                     self.final_stored = true;
                 }
-                Fetched::RolledBack => break,
+                Fetched::RolledBack => rolled_back = true,
             }
         }
         indexer.writer.set_window_error(None).await;
         if total > 0 {
-            tracing::info!(events = total, through_block = target, "indexed");
+            tracing::info!(events = total, through_block = from - 1, "indexed");
         }
         Ok(())
     }
@@ -679,12 +694,18 @@ impl<'a> Session<'a> {
             return Ok(if kept.is_empty() {
                 Fork::Held
             } else {
-                Fork::Behind
+                Fork::Behind { unchecked: 0 }
             });
         };
         let newest_block = newest.number().context("a kept block number is negative")?;
         if self.held_hash(head, newest_block).await? == newest.block_hash {
-            return Ok(if below == 0 { Fork::Held } else { Fork::Behind });
+            return Ok(if below == 0 {
+                Fork::Held
+            } else {
+                Fork::Behind {
+                    unchecked: newest_block + 1,
+                }
+            });
         }
         for kept in older {
             let block = kept.number().context("a kept block number is negative")?;
@@ -706,7 +727,7 @@ impl<'a> Session<'a> {
         let oldest = kept[below..]
             .last()
             .map_or(newest.block_number, |kept| kept.block_number);
-        self.indexer.withdraw_final().await;
+        self.indexer.withdraw_final(0).await;
         anyhow::bail!(
             "a reorg replaced every kept block, {oldest} through {}, at least {} deep: below the final block, so the chain needs a replay",
             newest.block_number,
