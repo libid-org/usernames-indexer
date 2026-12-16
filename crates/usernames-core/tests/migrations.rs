@@ -323,8 +323,9 @@ async fn v0_17_1_refuses_a_database_this_build_migrated() {
 }
 
 /// Each of v0.17.1's writes still parses and plans against the migrated
-/// tables: every column it names exists, and a column it leaves out has a
-/// default. Break: add a column v0.17.1 does not write as `NOT NULL`.
+/// tables, so every column it names exists, and each insert names every
+/// column that has neither a default nor a NULL. Break: add a column
+/// v0.17.1 does not write as `NOT NULL` with no default (rev-1 on 134).
 #[tokio::test]
 async fn every_v0_17_1_write_plans_on_the_migrated_tables() {
     let db = Empty::open("usernames_migrations_v0_17_1_writes").await;
@@ -355,12 +356,28 @@ async fn every_v0_17_1_write_plans_on_the_migrated_tables() {
             statements.push((name.clone(), read(&name)));
         }
     }
+    let mut inserts = 0;
     for (name, statement) in &statements {
         pool.describe(statement)
             .await
             .unwrap_or_else(|error| panic!("{name}: {error}"));
+        for (table, columns) in Insert::all(statement) {
+            let required: Vec<String> =
+                sqlx::query_scalar(include_str!("sql/required_columns.sql"))
+                    .bind(table)
+                    .fetch_all(&pool)
+                    .await
+                    .expect("the table's required columns");
+            let missing: Vec<&String> = required
+                .iter()
+                .filter(|column| !columns.contains(&column.as_str()))
+                .collect();
+            assert!(missing.is_empty(), "{name} leaves out {table}.{missing:?}");
+            inserts += 1;
+        }
     }
     assert_eq!(statements.len(), 37);
+    assert_eq!(inserts, 19);
     pool.close().await;
     db.close().await;
 }
@@ -527,4 +544,29 @@ fn migration_001_is_the_one_released_databases_applied() {
         .find(|migration| migration.version == 1)
         .expect("migration 001");
     assert_eq!(hex::encode(&first.checksum), RELEASED_001_CHECKSUM);
+}
+
+/// The table and column list of each `INSERT INTO names.<table> (...)` in a
+/// statement.
+struct Insert;
+
+impl Insert {
+    fn all(statement: &str) -> Vec<(&str, Vec<&str>)> {
+        statement
+            .split("INSERT INTO names.")
+            .skip(1)
+            .map(|rest| {
+                let table = rest
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .next()
+                    .unwrap_or_default();
+                let columns = rest
+                    .split_once('(')
+                    .and_then(|(_, list)| list.split_once(')'))
+                    .map(|(list, _)| list.split(',').map(str::trim).collect())
+                    .unwrap_or_default();
+                (table, columns)
+            })
+            .collect()
+    }
 }
