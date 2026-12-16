@@ -113,6 +113,9 @@ const SLOW_CHAIN: u64 = 43244;
 /// The chain stopped while an added splitter's backfill read waits.
 const CANCELLED_CHAIN: u64 = 43245;
 
+/// The chain indexed from a set start block.
+const STARTED_CHAIN: u64 = 43246;
+
 /// The two chains where one address is a wallet on the first and a splitter
 /// on the second.
 const WALLET_CHAIN: u64 = 43148;
@@ -899,12 +902,20 @@ async fn a_backfill_stopped_part_way_runs_again_and_lists_each_row_once() {
     );
     assert_eq!(history(pool.clone()).await, before);
 
-    chain.index(&pool).await;
+    // The splitter is listed in the poll after its reads end.
     let resumed = [
         (carol, Outcome::Paid, Some(Delivery::Forwarded)),
         (bob, Outcome::Paid, Some(Delivery::Forwarded)),
     ];
-    assert_eq!(referrals(pool.clone()).await, resumed);
+    let mut following = chain.follow(&pool, indexer::Finality::Count).await;
+    tokio::time::timeout(PATIENCE, async {
+        while referrals(pool.clone()).await != resumed {
+            following.watch.next().await;
+        }
+    })
+    .await
+    .expect("the next start lists carol's referral");
+    following.stop().await;
     let after = history(pool.clone()).await;
     assert!(before.is_subset(&after), "every row stays");
     assert!(
@@ -1012,7 +1023,16 @@ async fn a_backfill_leaves_what_a_full_replay_of_the_same_list_leaves() {
     };
     let (unlisted, ..) = read(pool.clone()).await;
 
-    chain.index(&pool).await;
+    // The splitter is listed in the poll after its reads end.
+    let mut following = chain.follow(&pool, indexer::Finality::Count).await;
+    tokio::time::timeout(PATIENCE, async {
+        while read(pool.clone()).await.2.referrals.len() < 2 {
+            following.watch.next().await;
+        }
+    })
+    .await
+    .expect("the backfill lists carol's referral");
+    following.stop().await;
     let backfilled = read(pool.clone()).await;
     let collected = |stats: &ChainStats| stats.total.fee_income.collected.count;
     assert_eq!(
@@ -1269,6 +1289,80 @@ async fn a_stop_during_a_backfill_read_ends_it_and_the_next_start_lists_once() {
     })
     .await
     .expect("the next start lists carol's referral");
+    following.stop().await;
+}
+
+/// On a chain indexed from a set start block, which stores no deployment
+/// block, an added splitter's logs are read from that start block, not from
+/// the splitter's own earlier start.
+#[tokio::test]
+async fn an_added_splitter_is_read_from_the_set_start_block() {
+    let pool = db::connect_and_migrate(&database_url())
+        .await
+        .expect("database");
+    let mut chain = IndexedChain::start(&pool, STARTED_CHAIN).await;
+    let &[_, alice, bob, ..] = chain.node.accounts() else {
+        panic!("anvil has fewer than three accounts");
+    };
+    let x = KnownPlatform::X;
+    let fee = U256::from(BIND_FEE);
+    let proof = |handle, id| Proof {
+        handle,
+        id,
+        observed_at: 1000,
+    };
+    let alice_r = Handle(x, "alice_start");
+    chain
+        .libid
+        .bind(alice, proof(alice_r, "111"), Disclose::Name, U256::ZERO)
+        .await;
+    chain.libid.replace_splitter().await;
+    chain
+        .libid
+        .bind_referred(bob, proof(Handle(x, "bob_start"), "222"), alice_r, fee)
+        .await;
+    let new = *chain.libid.splitter.address();
+    let provider = &chain.node.provider;
+    provider.anvil_mine(Some(1), None).await.expect("mine");
+    let start = provider.get_block_number().await.expect("the head");
+    provider.anvil_mine(Some(6), None).await.expect("mine");
+    let listed = chain.libid.contracts();
+    let (added, old) = listed
+        .referral_splitters
+        .all()
+        .split_last()
+        .expect("two splitters listed");
+    assert!(
+        added.from_block < start,
+        "the splitter starts before the chain"
+    );
+    let without_new = Contracts {
+        referral_splitters: Splitters::try_from(old.to_vec()).expect("a list"),
+        ..listed.clone()
+    };
+    chain.start_block = Some(start);
+    chain
+        .index_listing(&pool, indexer::Finality::Count, without_new)
+        .await;
+    let cursor = chain
+        .store
+        .cursor()
+        .await
+        .expect("the cursor")
+        .expect("an indexed chain has a cursor");
+
+    let relay = Relay::start(chain.node.rpc()).await;
+    relay.slow_logs_of(Some((new, cursor)));
+    let following = chain
+        .follow_over(&pool, indexer::Finality::Count, relay.url())
+        .await;
+    relay.slowed(new).await;
+    assert_eq!(
+        relay.logs_from(new).into_iter().min(),
+        Some(start),
+        "the backfill's first read starts at the start block"
+    );
+    relay.slow_logs_of(None);
     following.stop().await;
 }
 

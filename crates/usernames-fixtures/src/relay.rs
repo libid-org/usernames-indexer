@@ -93,6 +93,8 @@ struct Shared {
     refused_logs: watch::Sender<Option<(Address, u64)>>,
     /// Each address an `eth_getLogs` request waited on.
     slowed: watch::Sender<Vec<Address>>,
+    /// The filter of every `eth_getLogs` request, in order.
+    filters: watch::Sender<Vec<LogsRange>>,
 }
 
 /// Where a hold the test armed stands: after a window's `eth_getLogs`
@@ -171,7 +173,7 @@ struct LogsCall {
 
 /// The blocks an `eth_getLogs` filter spans, inclusive, and the addresses
 /// it names.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LogsRange {
     from_block: U64,
@@ -181,7 +183,7 @@ struct LogsRange {
 }
 
 /// The addresses a filter names: one, or a list.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(untagged)]
 enum Emitters {
     One(Address),
@@ -238,6 +240,7 @@ impl Relay {
             slow: watch::Sender::new(None),
             slowed: watch::Sender::new(Vec::new()),
             refused_logs: watch::Sender::new(None),
+            filters: watch::Sender::new(Vec::new()),
         });
         let app = Router::new()
             .route("/", post(Shared::relay))
@@ -354,6 +357,23 @@ impl Relay {
         self.shared.forked.send_replace(block);
     }
 
+    /// The first block of each `eth_getLogs` request naming `address`, in
+    /// order.
+    pub fn logs_from(&self, address: Address) -> Vec<u64> {
+        self.shared
+            .filters
+            .borrow()
+            .iter()
+            .filter(|range| {
+                range
+                    .address
+                    .as_ref()
+                    .is_some_and(|emitters| emitters.name(address))
+            })
+            .map(|range| range.from_block.to::<u64>())
+            .collect()
+    }
+
     /// How many times the indexer has called `method` through the relay.
     pub fn count(&self, method: &str) -> usize {
         self.times(method).len()
@@ -416,6 +436,10 @@ impl Shared {
             });
         }
         if let Some(logs_call) = window.as_ref().filter(|_| logs) {
+            let (range,) = &logs_call.params;
+            shared
+                .filters
+                .send_modify(|filters| filters.push(range.clone()));
             shared.hold.send_if_modified(|hold| match hold {
                 Hold::LogsCallArmed(block) if logs_call.spans(*block) => {
                     *hold = Hold::Holding;
