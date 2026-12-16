@@ -18,20 +18,24 @@ use alloy::{
 };
 use sqlx::PgPool;
 use usernames_core::{
-    api::model::{
-        AddressAmounts,
-        AddressHistory,
-        AddressReferrals,
-        AddressTotals,
-        Delivery,
-        EscrowAmount,
-        HandleAmounts,
-        HandleHistory,
-        HistoryEntry,
-        HistoryEvent,
-        Outcome,
-        Status,
-        TokenValue,
+    api::{
+        model::{
+            AddressAmounts,
+            AddressHistory,
+            AddressReferrals,
+            AddressTotals,
+            DayActivity,
+            Delivery,
+            EscrowAmount,
+            HandleAmounts,
+            HandleHistory,
+            HistoryEntry,
+            HistoryEvent,
+            Outcome,
+            Status,
+            TokenValue,
+        },
+        AppState,
     },
     chain::{
         self,
@@ -42,6 +46,7 @@ use usernames_core::{
         self,
         ChainStore,
         PrepareError,
+        Store,
     },
     nodes::KnownPlatform,
 };
@@ -58,9 +63,11 @@ use usernames_fixtures::{
         SHARE_BPS,
         TREASURY,
     },
+    ChainEntry,
     IndexedChain,
     Reads,
     Seed,
+    StatsRoute,
 };
 
 /// The indexed chain, apart from every other suite's.
@@ -77,6 +84,11 @@ const CHAIN_B: u64 = 43146;
 
 /// The chain whose splitter is replaced.
 const REPLACED_CHAIN: u64 = 43147;
+
+/// The two chains where one address is a wallet on the first and a splitter
+/// on the second.
+const WALLET_CHAIN: u64 = 43148;
+const SPLITTER_CHAIN: u64 = 43149;
 
 /// The share of [`BIND_FEE`] at the splitter's rate.
 fn share() -> U256 {
@@ -793,4 +805,31 @@ async fn a_referral_across_two_chains_reads_on_both_pages() {
             (on_b, held_at, b1, named()),
         ]
     );
+}
+
+/// A wallet's deposit on one chain makes it a user there, while another
+/// chain lists the same address as its referral splitter: only a splitter's
+/// sends on its own chain are paid referrals. Reported by red-1.
+#[tokio::test]
+async fn a_splitter_on_one_chain_is_a_user_on_another() {
+    let pool = db::connect_and_migrate(&database_url())
+        .await
+        .expect("database");
+    let wallet_chain = IndexedChain::start(&pool, WALLET_CHAIN).await;
+    let mut splitter_chain = IndexedChain::start(&pool, SPLITTER_CHAIN).await;
+    let wallet = wallet_chain.node.accounts()[6];
+    splitter_chain.libid.replace_splitter_at(wallet).await;
+    splitter_chain.index(&pool).await;
+
+    wallet_chain
+        .libid
+        .deposit(wallet, Handle(KnownPlatform::X, "cross_chain_wallet"), 25)
+        .await;
+    wallet_chain.index(&pool).await;
+
+    let on = WALLET_CHAIN as i64;
+    let api = AppState::new(Store::new(pool.clone())).router();
+    assert_eq!(api.stats().await.chain(on).total.users, 1);
+    let days: Vec<DayActivity> = api.days(Some(on)).await;
+    assert_eq!(days.iter().map(|day| day.activity.users).sum::<i64>(), 1);
 }

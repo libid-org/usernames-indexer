@@ -67,6 +67,8 @@ const SAME_SECOND_RETIRE: u64 = 43219;
 const TWO_TOKENS: u64 = 43220;
 const REACH_A: u64 = 43221;
 const REACH_B: u64 = 43222;
+const WALLET_HERE: u64 = 43228;
+const SPLITTER_THERE: u64 = 43229;
 
 /// What a proof reports for `handle` under user id `id`, read at `observed_at`.
 fn proof(handle: Handle, id: &'static str, observed_at: u64) -> Proof {
@@ -1176,6 +1178,44 @@ async fn every_payment_counts_whatever_its_sender() {
             ..Activity::default()
         }
     );
+}
+
+/// A wallet's payments on one chain count while another chain lists the
+/// same address as its referral splitter: only a splitter's sends on its own
+/// chain are paid referrals. Its payment counts once for it and once for the
+/// holder it reached.
+#[tokio::test]
+async fn a_splitter_on_one_chain_pays_as_a_wallet_on_another() {
+    let pool = db::connect_and_migrate(&database_url())
+        .await
+        .expect("database");
+    // Both chains derive their accounts from one seed no other suite uses.
+    let mut here = IndexedChain::start_seeded(&pool, WALLET_HERE, WALLET_HERE).await;
+    let mut there = IndexedChain::start_seeded(&pool, SPLITTER_THERE, WALLET_HERE).await;
+    let &[_, p, w, ..] = here.node.accounts() else {
+        panic!("anvil has fewer than three accounts");
+    };
+    there.libid.replace_splitter_at(p).await;
+    there.index(&pool).await;
+    let hw = Handle(KnownPlatform::X, "paid_here_w");
+    here.libid
+        .bind(w, proof(hw, "8101", 1000), Disclose::Name, U256::ZERO)
+        .await;
+    here.libid.deposit(p, hw, 10).await;
+    here.index(&pool).await;
+
+    let to = here.now().await.max(there.now().await) + 3600;
+    let [payer, paid] = Store::new(pool)
+        .activity(
+            &[vec![p], vec![w]],
+            Period::new(0, to).expect("a period"),
+            &Deadline::after(CAMPAIGN_DEADLINE),
+        )
+        .await
+        .expect("the activity")
+        .try_into()
+        .expect("two entries");
+    assert_eq!((payer.transfers, paid.received), (1, 1));
 }
 
 /// An activity reads back from the JSON it writes.

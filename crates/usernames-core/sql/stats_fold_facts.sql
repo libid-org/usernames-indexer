@@ -7,9 +7,9 @@
 -- Every row counts under `users` but a referral and a bind fee's setting,
 -- which the splitter logs beside the bind's own fee: its wallet when it
 -- binds, sends through the escrow or claims from it, unless the wallet is a
--- referral splitter any chain watches, which sends every paid share. Its
--- deposits and forwards still count. Every movement counts under its token and
--- under every token together, a count only. Every fee counts under its
+-- referral splitter of the activity's own chain, which sends every paid
+-- share there. Its deposits and forwards still count. Every movement counts
+-- under its token and under every token together, a count only. Every fee counts under its
 -- receiver and under every receiver together, with its amount: fees are
 -- paid in the chain's own coin. A fee to one of the chain's referral
 -- splitters counts again under `splitter_fees`, by the splitter, when its
@@ -21,8 +21,10 @@
 -- the node was bound after that deposit and before the claim: the binds are
 -- tested against the round's first deposit alone, one seek each.
 , splitters AS MATERIALIZED (
+    -- Every fresh row is chain $1's.
     SELECT address AS wallet
     FROM names.splitters
+    WHERE chain_id = $1
 ), seen AS (
     SELECT kind, platform_id, receiver, amount, block_number,
            block_time - block_time % 86400 AS day,

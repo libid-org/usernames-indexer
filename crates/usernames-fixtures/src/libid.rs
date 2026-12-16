@@ -444,6 +444,34 @@ impl Libid {
                 *self.escrow.address(),
             )
             .await;
+        self.list_next(address).await
+    }
+
+    /// The splitter's code, wired to the same registry and escrow, runs at
+    /// `address` too, which is listed from the next block on, as
+    /// [`Libid::replace_splitter`]: a splitter at an address another chain
+    /// knows as a plain wallet. The new one's first block. Only the code is
+    /// copied, not the storage its constructor set, so the copy has no owner,
+    /// treasury, fee or share: a bind through it or an owner call does not
+    /// behave as through the original.
+    pub async fn replace_splitter_at(&mut self, address: Address) -> u64 {
+        let provider = self.registry.provider().clone();
+        let code = provider
+            .get_code_at(*self.splitter.address())
+            .await
+            .expect("the splitter's code");
+        provider
+            .anvil_set_code(address, code)
+            .await
+            .expect("the splitter's code is set");
+        self.list_next(address).await
+    }
+
+    /// The splitter at `address` takes the binds from the next block on; the
+    /// current one stays listed from its own start. The new one's first
+    /// block.
+    async fn list_next(&mut self, address: Address) -> u64 {
+        let provider = self.registry.provider().clone();
         let from_block = provider.get_block_number().await.expect("the head") + 1;
         self.earlier_splitters.push(Splitter {
             address: *self.splitter.address(),
