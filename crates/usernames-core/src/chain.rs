@@ -41,7 +41,10 @@ use futures_util::{
 use libid_contracts::bindings::{
     escrow::HandleEscrow,
     identity::IdentityRegistry,
-    referral::ReferralSplitter,
+    referral::{
+        ReferralSplitter,
+        ReferralSplitterV2,
+    },
 };
 
 use crate::{
@@ -124,9 +127,12 @@ const ESCROW_UNREAD: &[Unread] = &[
     Unread::of::<HandleEscrow::Upgraded>(),
 ];
 
-/// The splitter's ownership, share and treasury events: a referral's own
-/// event carries the share and the treasury it paid.
+/// The splitter's ownership, share and treasury events, and a
+/// `ReferralSplitterV2`'s proxy events: a referral's own event carries the
+/// share and the treasury it paid.
 const SPLITTER_UNREAD: &[Unread] = &[
+    Unread::of::<ReferralSplitterV2::Initialized>(),
+    Unread::of::<ReferralSplitterV2::Upgraded>(),
     Unread::of::<ReferralSplitter::OwnershipTransferStarted>(),
     Unread::of::<ReferralSplitter::OwnershipTransferred>(),
     Unread::of::<ReferralSplitter::ShareSet>(),

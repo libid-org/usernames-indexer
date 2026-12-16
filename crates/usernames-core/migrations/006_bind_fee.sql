@@ -6,7 +6,9 @@
 -- referrer, so a `no_referral` bind has none. A `paid` share of zero makes no
 -- escrow deposit, so only a share above zero has a delivery and a token. A
 -- `Referred` share is above zero, so every row a build without these columns
--- writes still passes.
+-- writes still passes. An API before this release fails on a `waived` or
+-- `no_referral` row, so a `ReferralSplitterV2` is listed only once the API
+-- and every chain's indexer run this release.
 ALTER TABLE names.events
     ADD COLUMN paid NUMERIC(78,0);
 ALTER TABLE names.referrals

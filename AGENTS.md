@@ -53,7 +53,9 @@
   (`stats_rule`). An indexer takes a database a later release migrated. The
   new API starts after the new indexer migrated. A chain's referral
   splitters change only once every chain runs a release that writes
-  `names.splitters`.
+  `names.splitters`, and a `ReferralSplitterV2` is listed only once every
+  chain's indexer and the API run 0.20.0, which read its `BindFee` and the
+  `waived` and `no_referral` outcomes.
 - A replay (a `SHAPE_VERSION` bump or a new database) is only for data the
   index lacks. The change that needs one names that data and the replay's
   cost.
