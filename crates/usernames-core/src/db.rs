@@ -1088,8 +1088,10 @@ impl ChainWriter {
     /// Record the newest block the chain's finality rule calls final; a
     /// reader that must not move on a reorg reads nothing above it. For a
     /// poll that commits no window, whose cursor already stands past it; a
-    /// window records it with its cursor ([`Window::set_final`]). Best
-    /// effort: a failed write leaves the older, lower block in place.
+    /// window records it with its cursor ([`Window::set_final`]). A block
+    /// below the stored one leaves it: within a session it only rises, and
+    /// each start clears it. Best effort: a failed write leaves the older,
+    /// lower block in place.
     pub async fn set_chain_final(&self, final_block: u64) {
         let written = sqlx::query(sql::SET_CHAIN_FINAL)
             .bind(self.store.chain_id)
@@ -1305,7 +1307,8 @@ impl Window {
         Ok(self.tx.commit().await?)
     }
 
-    /// Record the chain's final block with this window's cursor.
+    /// Record the chain's final block with this window's cursor; a block
+    /// below the stored one leaves it.
     pub async fn set_final(&mut self, final_block: u64) -> Result<(), ApplyError> {
         sqlx::query(sql::SET_WINDOW_FINAL)
             .bind(self.chain_id)

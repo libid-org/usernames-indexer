@@ -300,12 +300,14 @@ impl Lagging for Suite {
 async fn a_chain_is_final_indexed_once_its_cursor_reaches_its_final_block() {
     let suite = bound().await;
     assert!(suite.lagging().await, "no final block");
-    suite.writer.set_chain_final(BOUND_AT + 1).await;
-    assert!(suite.lagging().await, "the cursor below the final block");
-    suite.writer.set_chain_final(BOUND_AT).await;
-    assert!(!suite.lagging().await, "the cursor at the final block");
+    // Within a session the final block only rises, so each step sets a
+    // higher one.
     suite.writer.set_chain_final(BOUND_AT - 1).await;
     assert!(!suite.lagging().await, "the cursor above the final block");
+    suite.writer.set_chain_final(BOUND_AT).await;
+    assert!(!suite.lagging().await, "the cursor at the final block");
+    suite.writer.set_chain_final(BOUND_AT + 1).await;
+    assert!(suite.lagging().await, "the cursor below the final block");
     suite.done();
 }
 
@@ -323,17 +325,11 @@ async fn a_final_view_withholds_a_chain_whose_index_is_behind_its_final_block() 
         )
         .await;
     other.apply_tx(1, Vec::new()).await;
-    suite.writer.set_chain_final(2).await;
     other.writer.set_chain_final(2).await;
 
+    // Within a session the final block only rises: final at 1 answers first,
+    // then final at 2 withholds.
     let path = "/v1/resolve/handle/x/fin_gap?view=final";
-    let scoped = suite.pool.get_on::<HandleResolution>(CHAIN, path).await;
-    assert_eq!(scoped.binding(), Err(ErrorCode::HandleNotFinal));
-
-    let across = suite.pool.get::<HandleResolution>(path).await;
-    let refusal = across.body.expect_err("no chain answers final");
-    assert_eq!(refusal.error.code, ErrorCode::HandleNotFinal);
-
     suite.writer.set_chain_final(1).await;
     let across = suite.pool.get::<HandleResolution>(path).await;
     let resolution = across.body.expect("the suite's chain answers");
@@ -350,6 +346,13 @@ async fn a_final_view_withholds_a_chain_whose_index_is_behind_its_final_block() 
         "the lagging chain holds no row and is named: {:?}",
         resolution.withheld
     );
+
+    suite.writer.set_chain_final(2).await;
+    let scoped = suite.pool.get_on::<HandleResolution>(CHAIN, path).await;
+    assert_eq!(scoped.binding(), Err(ErrorCode::HandleNotFinal));
+    let across = suite.pool.get::<HandleResolution>(path).await;
+    let refusal = across.body.expect_err("no chain answers final");
+    assert_eq!(refusal.error.code, ErrorCode::HandleNotFinal);
     other.done();
     suite.done();
 }

@@ -100,7 +100,9 @@ blocks. That block is the target; a poll whose target has not passed the
 cursor asks for no logs. It records the chain's final block under
 `FINALITY` with each window, in the window's transaction, or alone in a poll
 with no window, so a steady poll never shows it ahead of the cursor; a
-catch-up of several windows does until its last one commits. Each poll costs one head read, two under a tag, one block read
+catch-up of several windows does until its last one commits. Within a session
+it only rises: an endpoint answering an older head leaves it where it was, and
+each start clears it. Each poll costs one head read, two under a tag, one block read
 to compare the last kept hash with the chain (none when that block is the
 head or its parent), one block read per committed window whose hash is kept
 (none when its end is the head or its parent),

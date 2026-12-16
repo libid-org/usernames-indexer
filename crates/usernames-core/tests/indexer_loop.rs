@@ -440,6 +440,91 @@ async fn a_final_read_after_a_failed_window_answers_from_the_last_commit() {
     chain.stop(running).await;
 }
 
+/// An endpoint behind the one a session read its final block from answers
+/// an older head: the stored final block stays, and a handle once final
+/// stays final (red-1 goal 105). Break: write each poll's final block as
+/// read, and the second pin finds it lowered and the handle withheld.
+#[tokio::test]
+async fn a_lagging_endpoint_leaves_the_final_block_where_it_was() {
+    const CHAIN_ID: u64 = 43231;
+    let mut chain = Chain::start(CHAIN_ID).await;
+    let alice = chain.accounts()[0];
+    let bound = chain.bind("alice", alice).await;
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    let running = chain.run(chain.config(0));
+    chain.wait_for_index(bound).await;
+    let committed = watch
+        .until(|state| state.final_block().is_some_and(|block| block >= bound))
+        .await
+        .final_block();
+
+    // The poll that reads the second head starts after the one that read
+    // the first has written its final block.
+    chain.relay.pin_latest(Some(bound - 1));
+    watch
+        .until(|state| state.head == i64::try_from(bound - 1).ok())
+        .await;
+    chain.relay.pin_latest(Some(bound - 2));
+    let state = watch
+        .until(|state| state.head == i64::try_from(bound - 2).ok())
+        .await;
+
+    assert_eq!(state.final_block(), committed);
+    let reply = chain.final_read("alice").await;
+    chain.relay.pin_latest(None);
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    assert_eq!(reply.answer().bindings[0].owner, alice);
+    chain.stop(running).await;
+}
+
+/// A rollback below the final block a former session stored leaves the new
+/// session with no final block while its windows need a replay: the floor
+/// keeps nothing across a start, so the handle stays withheld.
+#[tokio::test]
+async fn a_rollback_below_a_former_session_s_final_block_stays_withheld() {
+    const CHAIN_ID: u64 = 43232;
+    let mut chain = Chain::start(CHAIN_ID).await;
+    let alice = chain.accounts()[0];
+    let bound = chain.bind("alice", alice).await;
+    let running = chain.run(chain.config(0));
+    chain.wait_for_index(bound).await;
+    chain.restart(running).await;
+
+    let head = chain.head().await;
+    let orphaned = chain.block_hash(bound).await;
+    let provider = &chain.node.provider;
+    provider
+        .anvil_rollback(Some(head - bound + 1))
+        .await
+        .expect("the rollback");
+    provider
+        .anvil_drop_all_transactions()
+        .await
+        .expect("the bind dropped");
+    provider
+        .anvil_mine(Some(head - bound + 1), None)
+        .await
+        .expect("the replacement blocks");
+    assert_ne!(chain.block_hash(bound).await, orphaned);
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    let running = chain.run(chain.config(0));
+    let state = watch.until(|state| state.window_error.is_some()).await;
+
+    assert!(
+        state
+            .window_error
+            .as_deref()
+            .is_some_and(|error| error.contains("needs a replay")),
+        "{state:?}"
+    );
+    assert_eq!(state.final_block(), None);
+    assert_eq!(
+        chain.final_read("alice").await.refusal().1,
+        ErrorCode::HandleNotFinal
+    );
+    chain.stop(running).await;
+}
+
 /// After a restart whose windows keep failing, a chain whose cursor stands
 /// past its final block, on a block the chain still holds, keeps answering
 /// final reads: its index holds every block through the final block.
