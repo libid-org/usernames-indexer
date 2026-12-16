@@ -16,7 +16,10 @@ use std::{
     future::Future,
     num::NonZeroUsize,
     ops::RangeInclusive,
-    pin::Pin,
+    pin::{
+        pin,
+        Pin,
+    },
     sync::{
         atomic::{
             AtomicBool,
@@ -42,6 +45,7 @@ use futures_util::future::{
     Fuse,
     FusedFuture,
     FutureExt,
+    Ready,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -495,9 +499,7 @@ impl<'a> AddedReads<'a> {
     async fn start(indexer: &'a Indexer, provider: RootProvider) -> anyhow::Result<Self> {
         if indexer.backfilled.load(Ordering::Relaxed) {
             return Ok(Self {
-                reads: Box::pin(
-                    Fuse::<futures_util::future::Ready<AddedLogs>>::terminated(),
-                ),
+                reads: Box::pin(Fuse::<Ready<AddedLogs>>::terminated()),
                 read: None,
             });
         }
@@ -524,7 +526,7 @@ impl<'a> AddedReads<'a> {
 
     /// `work`'s output, the reads running beside it until they are done.
     async fn beside<T>(&mut self, work: impl Future<Output = T>) -> T {
-        let mut work = std::pin::pin!(work);
+        let mut work = pin!(work);
         while !self.reads.is_terminated() {
             tokio::select! {
                 out = &mut work => return out,
