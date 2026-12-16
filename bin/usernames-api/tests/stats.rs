@@ -1136,6 +1136,28 @@ async fn an_earlier_fold_rule_folds_again_at_the_next_start() {
     suite.done();
 }
 
+/// A restart of a build whose rule the rollups already hold keeps them: it
+/// folds nothing again, so a marker the journal lacks stays.
+#[tokio::test]
+async fn a_restart_under_the_same_rule_keeps_the_rollups() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    suite
+        .apply(IN_A, NamesEvent::deposited("dave", NATIVE, SAFE, 7))
+        .await;
+    suite.store().writer().await;
+    sqlx::query(include_str!("sql/extra_user.sql"))
+        .bind(CHAIN)
+        .execute(&suite.pool)
+        .await
+        .expect("a marker in the rollups");
+
+    suite.store().writer().await;
+    suite.store().writer().await;
+    assert_eq!(suite.api().stats().await.chain(CHAIN).total.users, 2);
+    suite.store().forget().await;
+    suite.done();
+}
+
 /// After a build that folds by an earlier rule claimed the chain and folded
 /// it, the next start folds the journal again, though the chain still names
 /// this build's rule: a rollback and a return count as a fresh fold.
