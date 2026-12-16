@@ -562,6 +562,9 @@ pub enum HistoryEvent {
         referrer_platform_id: B256,
         platform_id: B256,
         handle_node: B256,
+        #[serde_as(as = "Option<DisplayFromStr>")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        paid: Option<U256>,
         #[serde_as(as = "DisplayFromStr")]
         fee: U256,
         #[serde_as(as = "DisplayFromStr")]
@@ -719,6 +722,7 @@ impl From<NamesEvent> for HistoryEvent {
                 referrer_platform_id,
                 platform_id,
                 handle_node,
+                paid,
                 fee,
                 share,
                 outcome,
@@ -729,6 +733,7 @@ impl From<NamesEvent> for HistoryEvent {
                 referrer_platform_id,
                 platform_id,
                 handle_node,
+                paid,
                 fee,
                 share,
                 outcome,
@@ -1127,6 +1132,12 @@ pub struct Referral {
     /// The referrer's share of it, likewise.
     #[serde_as(as = "DisplayFromStr")]
     pub share: U256,
+    /// What the bind sent, where its splitter logs it: the fee, or a waived
+    /// fee of one wei. Left out where the splitter takes exactly the fee, so
+    /// those answers keep their bytes.
+    #[serde_as(as = "Option<DisplayFromStr>")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paid: Option<U256>,
     /// What became of the share.
     pub outcome: Outcome,
     /// For a paid share, where it went: forwarded to the handle's holder on

@@ -142,6 +142,7 @@ fn every_event_reads_back_from_its_columns() {
                 referrer_platform_id: x.id(),
                 platform_id: KnownPlatform::Google.id(),
                 handle_node: alice,
+                paid: Some(big),
                 fee: big,
                 share: U256::MAX,
                 outcome: Outcome::SelfReferral,

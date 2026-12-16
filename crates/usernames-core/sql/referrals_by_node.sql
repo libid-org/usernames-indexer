@@ -13,6 +13,7 @@
         SELECT r.chain_id, r.block_number, r.log_index, r.block_time,
                r.referrer_node, r.binder, r.platform_id,
                r.handle_node, r.fee::text AS fee, r.share::text AS share,
+               r.paid::text AS paid,
                r.outcome, r.delivery
         FROM names.referrals r
         WHERE r.referrer_node = h.handle_node

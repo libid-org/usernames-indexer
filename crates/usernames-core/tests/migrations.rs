@@ -16,7 +16,10 @@ use std::{
 
 use alloy::{
     hex,
-    primitives::Address,
+    primitives::{
+        Address,
+        B256,
+    },
 };
 use sqlx::{
     migrate::{
@@ -65,6 +68,10 @@ const UPGRADED_CHAIN: i64 = 31390;
 /// v0.17.1's statement that writes a bind into `names.handles`.
 const V0_17_1_UPSERT_HANDLE: &str =
     include_str!("fixtures/v0_17_1_writes/upsert_handle.sql");
+/// v0.17.1's statement that records a referral, which 0.17.2 and 0.20.0
+/// keep.
+const V0_17_1_RECORD_REFERRAL: &str =
+    include_str!("fixtures/v0_17_1_writes/record_referral.sql");
 /// Every statement of v0.17.1 that writes the read model, one file each, and
 /// the parts its stats fold is composed of. Regenerate: for each file
 /// `git grep -l -i -E "(insert into|update names|delete from)" v0.17.1 --
@@ -329,7 +336,7 @@ async fn two_first_starts_on_an_empty_database_build_it_once() {
     built_b.expect("the second start");
     MIGRATOR.run(&a).await.expect("a restart");
 
-    assert_eq!(a.applied().await, [1, 2, 3, 4, 5]);
+    assert_eq!(a.applied().await, [1, 2, 3, 4, 5, 6]);
     assert!(a.built().await);
     db.close().await;
 }
@@ -611,7 +618,7 @@ async fn a_database_v0_17_1_indexed_upgrades_to_a_fresh_index() {
     MIGRATOR.run(&fresh_pool).await.expect("a fresh database");
     fresh_pool.index_the_fixture_chain().await;
 
-    assert_eq!(upgraded_pool.applied().await, [1, 2, 3, 4, 5]);
+    assert_eq!(upgraded_pool.applied().await, [1, 2, 3, 4, 5, 6]);
     assert_eq!(upgraded_pool.contents().await, fresh_pool.contents().await);
     // The upgraded chain folds its journal again at its next start.
     assert_eq!(
@@ -728,4 +735,40 @@ impl<'a> Insert<'a> {
             })
             .collect()
     }
+}
+
+/// An older writer keeps recording `Referred` rows on tables 006 migrated:
+/// a paid share with where the escrow put it, and a self-referral without.
+/// Break: tie a delivery to `outcome = 'paid'` alone and require `paid`, as
+/// a `BindFee` row has it, and both inserts fail.
+#[tokio::test]
+async fn a_v0_17_1_referral_records_on_the_migrated_tables() {
+    let db = Empty::open("usernames_migrations_v0_17_1_referrals").await;
+    let pool = db.pool().await;
+    MIGRATOR.run(&pool).await.expect("this build's migrations");
+
+    let forwarded = (1i64, "paid", Some("forwarded"), Some(FIXTURE_ESCROW));
+    let own = (2i64, "self_referral", None, None);
+    for (log_index, outcome, delivery, token) in [forwarded, own] {
+        sqlx::query(V0_17_1_RECORD_REFERRAL)
+            .bind(UPGRADED_CHAIN)
+            .bind(7i64)
+            .bind(log_index)
+            .bind(1_700_000_000i64)
+            .bind(B256::repeat_byte(0x0A))
+            .bind(Address::repeat_byte(0xB1))
+            .bind(B256::repeat_byte(0x01))
+            .bind(B256::repeat_byte(0x0B))
+            .bind("10")
+            .bind("3")
+            .bind(outcome)
+            .bind(delivery)
+            .bind(token)
+            .bind(None::<String>)
+            .execute(&pool)
+            .await
+            .expect(outcome);
+    }
+    pool.close().await;
+    db.close().await;
 }

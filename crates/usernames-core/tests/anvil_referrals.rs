@@ -27,8 +27,10 @@ use usernames_core::{
             DayActivity,
             Delivery,
             EscrowAmount,
+            FeeSum,
             HandleAmounts,
             HandleHistory,
+            HandleReferrals,
             HistoryEntry,
             HistoryEvent,
             Outcome,
@@ -89,6 +91,8 @@ const REPLACED_CHAIN: u64 = 43147;
 /// on the second.
 const WALLET_CHAIN: u64 = 43148;
 const SPLITTER_CHAIN: u64 = 43149;
+/// The chain whose splitter is replaced by a `ReferralSplitterV2`.
+const V2_CHAIN: u64 = 43153;
 
 /// The share of [`BIND_FEE`] at the splitter's rate.
 fn share() -> U256 {
@@ -832,4 +836,88 @@ async fn a_splitter_on_one_chain_is_a_user_on_another() {
     assert_eq!(api.stats().await.chain(on).total.users, 1);
     let days: Vec<DayActivity> = api.days(Some(on)).await;
     assert_eq!(days.iter().map(|day| day.activity.users).sum::<i64>(), 1);
+}
+
+/// Binds through a `ReferralSplitterV2`: one naming alice and paying the
+/// fee, one naming nobody, and one naming alice with the waived fee. alice
+/// lists the paid and the waived bind with what each paid; the bind naming
+/// nobody is listed under no node, the zero node it logs included.
+#[tokio::test]
+async fn a_v2_splitter_lists_paid_and_waived_binds_and_none_without_a_referrer() {
+    let pool = db::connect_and_migrate(&database_url())
+        .await
+        .expect("database");
+    let mut chain = IndexedChain::start(&pool, V2_CHAIN).await;
+    let &[_, alice, bob, carol, dave, ..] = chain.node.accounts() else {
+        panic!("anvil has fewer than five accounts");
+    };
+    let x = KnownPlatform::X;
+    let fee = U256::from(BIND_FEE);
+    let waived = U256::from(1u64);
+    let proof = |handle, id| Proof {
+        handle,
+        id,
+        observed_at: 1000,
+    };
+    let alice_r = Handle(x, "alice_v2");
+    chain
+        .libid
+        .bind(alice, proof(alice_r, "111"), Disclose::Name, U256::ZERO)
+        .await;
+    chain.libid.replace_splitter_with_v2().await;
+    chain
+        .libid
+        .bind_referred(bob, proof(Handle(x, "bob_v2"), "222"), alice_r, fee)
+        .await;
+    chain
+        .libid
+        .bind_unreferred(carol, proof(Handle(x, "carol_v2"), "333"), fee)
+        .await;
+    chain
+        .libid
+        .bind_referred(dave, proof(Handle(x, "dave_v2"), "444"), alice_r, waived)
+        .await;
+
+    chain.index(&pool).await;
+    let alices: AddressReferrals = pool
+        .get_on(V2_CHAIN as i64, &format!("/v1/referrals/address/{alice}"))
+        .await
+        .answer();
+    assert_eq!(
+        alices.outcomes(),
+        [
+            (dave, Outcome::Waived, None),
+            (bob, Outcome::Paid, Some(Delivery::Forwarded)),
+        ]
+    );
+    assert_eq!(
+        alices
+            .referrals
+            .iter()
+            .map(|r| (r.paid, r.share))
+            .collect::<Vec<_>>(),
+        [(Some(waived), U256::ZERO), (Some(fee), share())]
+    );
+    let nobody: HandleReferrals = pool
+        .get_on(
+            V2_CHAIN as i64,
+            &format!("/v1/referrals/node/{}", B256::ZERO),
+        )
+        .await
+        .answer();
+    assert_eq!(nobody.referrals, []);
+
+    // Every fee to the listed splitter is collected, the waived one wei
+    // included; only bob's share, the one the escrow took, is shared.
+    let api = AppState::new(Store::new(pool.clone())).router();
+    let income = api.stats().await.chain(V2_CHAIN as i64).total.fee_income;
+    let sums = |sum: &FeeSum| (sum.count, sum.amount.amount);
+    assert_eq!(
+        [&income.collected, &income.forwarded, &income.escrowed].map(sums),
+        [
+            (3, U512::from(BIND_FEE * 2 + 1)),
+            (1, U512::from(share())),
+            (0, U512::ZERO),
+        ]
+    );
 }

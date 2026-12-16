@@ -47,13 +47,17 @@ use libid_contracts::{
             self,
             IdentityRegistryInstance,
         },
-        referral::ReferralSplitter::{
-            self,
-            ReferralSplitterInstance,
+        referral::{
+            ReferralSplitter::{
+                self,
+                ReferralSplitterInstance,
+            },
+            ReferralSplitterV2,
         },
     },
     deploy::{
         deploy_behind_proxy,
+        deploy_proxy,
         deploy_with_ctor,
     },
     testing::{
@@ -405,6 +409,34 @@ impl Libid {
         self.send(request).await
     }
 
+    /// `holder` binds what `proof` reports, disclosing nothing and paying
+    /// `fee` to the splitter with no referral; the block the bind landed in.
+    pub async fn bind_unreferred(
+        &mut self,
+        holder: Address,
+        proof: Proof,
+        fee: U256,
+    ) -> u64 {
+        let payload = self.prove(holder, proof).await;
+        let Handle(platform, handle) = proof.handle;
+        let request = self
+            .registry
+            .bindWithFeeCall(
+                platform.id(),
+                VERIFIER_VERSION,
+                payload,
+                handle.into(),
+                false,
+                fee,
+                *self.splitter.address(),
+                Bytes::new(),
+            )
+            .into_transaction_request()
+            .from(holder)
+            .value(fee);
+        self.send(request).await
+    }
+
     /// The same bind, unsent, so several can go in one block.
     pub async fn referred(
         &mut self,
@@ -439,6 +471,21 @@ impl Libid {
         let provider = self.registry.provider().clone();
         let address = provider
             .deploy_splitter(
+                self.owner().await,
+                *self.registry.address(),
+                *self.escrow.address(),
+            )
+            .await;
+        self.list_next(address).await
+    }
+
+    /// A `ReferralSplitterV2` behind its proxy, wired to the same registry and
+    /// escrow, replaces the splitter as [`Libid::replace_splitter`] does. The
+    /// new one's first block.
+    pub async fn replace_splitter_with_v2(&mut self) -> u64 {
+        let provider = self.registry.provider().clone();
+        let address = provider
+            .deploy_splitter_v2(
                 self.owner().await,
                 *self.registry.address(),
                 *self.escrow.address(),
@@ -744,6 +791,15 @@ pub trait Transacts {
         escrow: Address,
     ) -> impl Future<Output = Address> + Send;
 
+    /// A `ReferralSplitterV2` behind its proxy, initialised as
+    /// [`Transacts::deploy_splitter`] constructs the first splitter.
+    fn deploy_splitter_v2(
+        &self,
+        owner: Address,
+        registry: Address,
+        escrow: Address,
+    ) -> impl Future<Output = Address> + Send;
+
     /// Send a transaction; the block it landed in.
     fn block_of(&self, request: TransactionRequest) -> impl Future<Output = u64> + Send;
 
@@ -801,6 +857,43 @@ impl Transacts for DynProvider {
         deploy_with_ctor(self, &bytecode, &arguments, "ReferralSplitter", None)
             .await
             .expect("deploy the splitter")
+    }
+
+    async fn deploy_splitter_v2(
+        &self,
+        owner: Address,
+        registry: Address,
+        escrow: Address,
+    ) -> Address {
+        let implementation = deploy_with_ctor(
+            self,
+            &ARTIFACTS
+                .bytecode("ReferralSplitterV2")
+                .expect("the V2 splitter's bytecode"),
+            &ReferralSplitterV2::constructorCall { registry, escrow }.abi_encode(),
+            "ReferralSplitterV2 (impl)",
+            None,
+        )
+        .await
+        .expect("deploy the V2 splitter");
+        let initialize = ReferralSplitterV2::initializeCall {
+            owner_: owner,
+            treasury_: TREASURY,
+            shareBps_: SHARE_BPS,
+            fee_: U256::from(BIND_FEE),
+        };
+        deploy_proxy(
+            self,
+            &ARTIFACTS
+                .bytecode("ERC1967Proxy")
+                .expect("the proxy's bytecode"),
+            implementation,
+            initialize.abi_encode().into(),
+            "ReferralSplitterV2",
+            None,
+        )
+        .await
+        .expect("deploy the V2 splitter's proxy")
     }
 
     async fn block_of(&self, request: TransactionRequest) -> u64 {

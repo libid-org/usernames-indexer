@@ -15,7 +15,10 @@ use libid_contracts::bindings::{
         IdentityRegistry,
         IdentityRegistry::HandleRevealed,
     },
-    referral::ReferralSplitter,
+    referral::{
+        ReferralSplitter,
+        ReferralSplitterV2,
+    },
 };
 use usernames_core::nodes::DisclosedHandle;
 
@@ -273,6 +276,26 @@ fn referred(outcome: u8) -> Log {
     )
 }
 
+/// A `BindFee` log of a bind that named no referrer, outcome as
+/// `ReferralSplitterV2`'s enum carries it.
+fn bind_fee(outcome: u8) -> Log {
+    mined(
+        ReferralSplitterV2::BindFee {
+            referrerNode: B256::ZERO,
+            binder: HOLDER,
+            sessionId: B256::repeat_byte(0x5E),
+            referrerPlatformId: B256::ZERO,
+            platformId: KnownPlatform::GitHub.id(),
+            handleNode: B256::repeat_byte(0x0B),
+            paid: U256::from(9u64),
+            fee: U256::from(9u64),
+            share: U256::ZERO,
+            outcome,
+        }
+        .encode_log_data(),
+    )
+}
+
 /// The fixed point from `cast keccak` over the event signature in
 /// `ReferralSplitter.sol`, its enum as `uint8`.
 #[test]
@@ -284,6 +307,14 @@ fn splitter_topic_matches_the_contract() {
     assert_eq!(
         ReferralSplitter::FeeSet::SIGNATURE_HASH,
         b256!("20461e09b8e557b77e107939f9ce6544698123aad0fc964ac5cc59b7df2e608f")
+    );
+    assert_eq!(
+        ReferralSplitterV2::FeeSet::SIGNATURE_HASH,
+        ReferralSplitter::FeeSet::SIGNATURE_HASH
+    );
+    assert_eq!(
+        ReferralSplitterV2::BindFee::SIGNATURE_HASH,
+        b256!("31ced1ce911481b60675f1b5f6c471df83c643e7095914204274b523df39dc1b")
     );
 }
 
@@ -323,6 +354,7 @@ fn a_referral_decodes_with_its_outcome_and_binder() {
             referrer_platform_id: KnownPlatform::X.id(),
             platform_id: KnownPlatform::GitHub.id(),
             handle_node: B256::repeat_byte(0x0B),
+            paid: None,
             fee: U256::MAX,
             share: U256::from(3u64),
             outcome: Outcome::SelfReferral,
@@ -339,6 +371,34 @@ fn an_outcome_past_the_splitters_enum_fails_the_decode() {
         NamesEvent::from_splitter(&referred(3)),
         Err(DecodeError::Outcome(3))
     ));
+    assert!(matches!(
+        NamesEvent::from_splitter(&bind_fee(5)),
+        Err(DecodeError::Outcome(5))
+    ));
+}
+
+#[test]
+fn a_bind_fee_with_no_referrer_decodes_with_what_the_bind_paid() {
+    let (event, _) = NamesEvent::from_splitter(&bind_fee(4))
+        .unwrap()
+        .expect("a known topic");
+    assert_eq!(
+        event,
+        NamesEvent::Referred {
+            referrer_node: B256::ZERO,
+            binder: HOLDER,
+            session_id: B256::repeat_byte(0x5E),
+            referrer_platform_id: B256::ZERO,
+            platform_id: KnownPlatform::GitHub.id(),
+            handle_node: B256::repeat_byte(0x0B),
+            paid: Some(U256::from(9u64)),
+            fee: U256::from(9u64),
+            share: U256::ZERO,
+            outcome: Outcome::NoReferral,
+        }
+    );
+    assert_eq!(event.kind(), EventKind::Referred);
+    assert_eq!(event.parties(), [(HOLDER, Role::Holder)]);
 }
 
 /// The splitter's logs are read only as the splitter's, and its decoder
