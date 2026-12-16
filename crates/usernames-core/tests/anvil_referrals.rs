@@ -731,13 +731,21 @@ async fn an_added_splitter_keeps_the_rows_and_backfills_its_own_logs() {
     assert_eq!(history(pool.clone(), carol).await, before);
     relay.refuse(false);
     following.watch.cursor_at(latest).await;
+    let listed_both = [
+        (carol, Outcome::Paid, Some(Delivery::Forwarded)),
+        (bob, Outcome::Paid, Some(Delivery::Forwarded)),
+    ];
+    tokio::time::timeout(PATIENCE, async {
+        while referrals(pool.clone()).await != listed_both {
+            following.watch.next().await;
+        }
+    })
+    .await
+    .expect("the backfill lists carol's referral in time");
     following.stop().await;
     assert_eq!(
         referrals(pool.clone()).await,
-        [
-            (carol, Outcome::Paid, Some(Delivery::Forwarded)),
-            (bob, Outcome::Paid, Some(Delivery::Forwarded)),
-        ],
+        listed_both,
         "the new splitter's referral pairs with its deposit"
     );
     let emitted: BTreeSet<(i64, i64)> = chain
