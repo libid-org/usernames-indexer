@@ -1546,11 +1546,12 @@ impl Window {
     }
 
     /// Take in the logs splitters added to an indexed chain emitted through
-    /// `cursor`, as [`ChainWriter::backfill`] does, and commit. With rows to
-    /// take in, the journal gains theirs and everything is rebuilt from it,
-    /// by a rollback to the cursor, which also withdraws the protocol values;
-    /// without, the values are withdrawn when `started`. Returns whether
-    /// they were withdrawn.
+    /// `cursor`, as [`ChainWriter::backfill`] does, and commit. When one
+    /// `started` by the cursor, the journal gains their rows and everything
+    /// is rebuilt from it by a rollback to the cursor, which also withdraws
+    /// the protocol values: the stats fold reads the list, so rollups folded
+    /// without it count the splitter as a user. Returns whether the values
+    /// were withdrawn.
     async fn backfill(
         mut self,
         cursor: Option<u64>,
@@ -1568,12 +1569,9 @@ impl Window {
                 stored,
             });
         }
-        let Some(cursor) = cursor.filter(|_| !events.is_empty()) else {
-            if started {
-                self.clear_protocol().await?;
-            }
+        let Some(cursor) = cursor.filter(|_| started) else {
             self.tx.commit().await?;
-            return Ok(started);
+            return Ok(false);
         };
         for (event, pos) in events {
             let at = Position::of(pos)?;
