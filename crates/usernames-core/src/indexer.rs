@@ -447,9 +447,10 @@ impl<'a> Session<'a> {
         // A poll with no window stores the final block only over a cursor
         // whose newest kept hash the chain still holds: a head below it, a
         // lagging endpoint after a stop for a replay say, vouches for nothing.
-        // A rollback ends the poll: its head and final block are the
-        // replaced fork's, and a window storing that block would serve the
-        // new fork's blocks below it as final. The next poll reads both
+        // A rollback ends the poll's fetching: its head and final block are
+        // the replaced fork's, and a window storing that block would serve
+        // the new fork's blocks below it as final. The poll still writes its
+        // target and clears the window error; the next poll reads both
         // again.
         let mut vouched_cursor = true;
         let mut rolled_back = false;
