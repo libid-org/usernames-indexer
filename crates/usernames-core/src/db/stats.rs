@@ -489,8 +489,9 @@ impl Store {
     /// the tokens `price` named, fees `listing`'s receivers and each chain's
     /// referral splitter, and both every key together; last come the
     /// referral shares each chain's escrow still holds. The live handles
-    /// count the handles table, so a caller runs this once per period, not
-    /// per request. The statements share `budget`: the database stops the
+    /// count the handles table, and the accounts per platform read
+    /// `names.ids` whole, so a caller runs this once per period, not per
+    /// request. The statements share `budget`: the database stops the
     /// one running when it is spent.
     pub async fn stats<F, P>(
         &self,
