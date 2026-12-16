@@ -15,7 +15,7 @@ pub mod rpc;
 use std::{
     num::NonZeroUsize,
     sync::atomic::{
-        AtomicU64,
+        AtomicBool,
         Ordering,
     },
     time::Duration,
@@ -146,9 +146,10 @@ enum Fork {
     /// The newest kept block is still the chain's.
     Held,
     /// The head stands below the newest kept block, so that block went
-    /// uncompared: an older kept block matched, or none stands at or below
-    /// the head.
-    Behind,
+    /// uncompared: the blocks from `unchecked` on may be another fork's, as
+    /// a shorter fork's are. `unchecked` follows the newest kept block at or
+    /// below the head, which matched, or is 0 when none stands there.
+    Behind { unchecked: u64 },
     /// A reorg replaced kept blocks; the chain is rolled back to the newest
     /// one it still holds.
     RolledBack,
@@ -171,10 +172,10 @@ pub struct Indexer {
     writer: ChainWriter,
     rpc: RpcUrl,
     config: IndexerConfig,
-    /// The lowest block a failed withdrawal of the final block was to clear
-    /// from, or `u64::MAX` with none pending: each poll tries again, as one
-    /// whose head stands below every kept block never reaches the stop.
-    clear_pending: AtomicU64,
+    /// A stop for a replay failed to withdraw the final block: each poll
+    /// tries again, as one whose head stands below every kept block never
+    /// reaches the stop.
+    clear_pending: AtomicBool,
 }
 
 impl Indexer {
@@ -184,21 +185,21 @@ impl Indexer {
             writer,
             rpc,
             config,
-            clear_pending: AtomicU64::new(u64::MAX),
+            clear_pending: AtomicBool::new(false),
         }
     }
 
-    /// Withdraw the final block when it stands at `from` or above, or at
-    /// an earlier withdrawal's still pending `from`, whichever is lower; a
-    /// failure is logged and left pending for the next poll.
+    /// Withdraw the final block when it stands at `from` or above; a
+    /// failure is logged. A replay stop's withdrawal (`from` 0) that fails
+    /// is left pending for the next poll.
     async fn withdraw_final(&self, from: u64) {
-        let from = self.clear_pending.load(Ordering::Relaxed).min(from);
-        match self.writer.clear_chain_final(from).await {
-            Ok(()) => self.clear_pending.store(u64::MAX, Ordering::Relaxed),
-            Err(error) => {
-                tracing::warn!(%error, from, "failed to withdraw the final block");
-                self.clear_pending.store(from, Ordering::Relaxed);
-            }
+        let cleared = self.writer.clear_chain_final(from).await;
+        if let Err(error) = &cleared {
+            tracing::warn!(%error, from, "failed to withdraw the final block");
+        }
+        if from == 0 {
+            self.clear_pending
+                .store(cleared.is_err(), Ordering::Relaxed);
         }
     }
 
@@ -403,9 +404,8 @@ impl<'a> Session<'a> {
     async fn catch_up(&mut self, cancel: &CancellationToken) -> anyhow::Result<()> {
         let indexer = self.indexer;
         let config = &indexer.config;
-        let pending = indexer.clear_pending.load(Ordering::Relaxed);
-        if pending != u64::MAX {
-            indexer.withdraw_final(pending).await;
+        if indexer.clear_pending.load(Ordering::Relaxed) {
+            indexer.withdraw_final(0).await;
         }
         let (head, tagged, mut from) = tokio::try_join!(
             Head::latest(&self.provider),
@@ -456,12 +456,13 @@ impl<'a> Session<'a> {
         if !first_keeps {
             match self.fork(&head).await? {
                 Fork::Held => {}
-                Fork::Behind => {
+                Fork::Behind { unchecked } => {
                     vouched_cursor = false;
-                    // A shorter fork may have replaced the blocks above its
-                    // head, the final one among them: nothing vouches for a
-                    // final block there. One at or below the head stays.
-                    indexer.withdraw_final(head.number + 1).await;
+                    // A shorter fork may have replaced every block past the
+                    // matched kept block, the final one among them: nothing
+                    // vouches for a final block there. A failure is retried
+                    // by the next such poll.
+                    indexer.withdraw_final(unchecked).await;
                 }
                 Fork::RolledBack => rolled_back = true,
             }
@@ -693,12 +694,18 @@ impl<'a> Session<'a> {
             return Ok(if kept.is_empty() {
                 Fork::Held
             } else {
-                Fork::Behind
+                Fork::Behind { unchecked: 0 }
             });
         };
         let newest_block = newest.number().context("a kept block number is negative")?;
         if self.held_hash(head, newest_block).await? == newest.block_hash {
-            return Ok(if below == 0 { Fork::Held } else { Fork::Behind });
+            return Ok(if below == 0 {
+                Fork::Held
+            } else {
+                Fork::Behind {
+                    unchecked: newest_block + 1,
+                }
+            });
         }
         for kept in older {
             let block = kept.number().context("a kept block number is negative")?;

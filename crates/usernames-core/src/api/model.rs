@@ -152,8 +152,8 @@ pub struct ChainStatus {
     /// `count`, and no further than the node's `safe` or `finalized` block
     /// under a tag. A process start clears it, and so do a rollback below it,
     /// a reorg that replaced every kept block and stops the chain for a
-    /// replay, and a head below it and below the newest kept block, as a
-    /// shorter fork's. Stored with each window, or by a poll with none over a cursor
+    /// replay, and a poll whose head stands below the newest kept block while
+    /// it stands past the kept block that poll matched, as a shorter fork's. Stored with each window, or by a poll with none over a cursor
     /// whose newest kept hash the chain still holds, it can stand above the
     /// cursor during a catch-up. Absent after a clear until a poll stores it:
     /// by a window, by such a poll, or before the first window when the
