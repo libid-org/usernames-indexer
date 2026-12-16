@@ -344,12 +344,25 @@ impl ChainStore {
 pub(crate) trait Scoped {
     /// `AND column = chain`, when a chain is named.
     fn scoped(&mut self, column: &'static str, chain: Option<i64>);
+
+    /// Rows a holder lookup answers: the chain named, or with none every
+    /// chain but those stopped for a replay, whose rows hold a replaced fork.
+    fn served(&mut self, column: &'static str, chain: Option<i64>);
 }
 
 impl Scoped for Statement {
     fn scoped(&mut self, column: &'static str, chain: Option<i64>) {
         if let Some(chain) = chain {
             self.push(" AND ").push(column).push(" = ").push_bind(chain);
+        }
+    }
+
+    fn served(&mut self, column: &'static str, chain: Option<i64>) {
+        match chain {
+            Some(_) => self.scoped(column, chain),
+            None => {
+                self.push(sql::SERVING_CHAINS.replace("{column}", column));
+            }
         }
     }
 }
@@ -386,7 +399,7 @@ impl Scope {
             sql::HANDLE_PROJECTION
         ));
         statement.push_bind(handle_node);
-        statement.scoped("h.chain_id", self.0);
+        statement.served("h.chain_id", self.0);
         statement.push(" ORDER BY h.chain_id");
         statement
     }
@@ -407,7 +420,7 @@ impl Scope {
             sql::HANDLE_NODE_PROJECTION
         ));
         statement.push_bind(handle_node);
-        statement.scoped("v.chain_id", self.0);
+        statement.served("v.chain_id", self.0);
         statement.push(" ORDER BY (v.handle IS NULL), v.chain_id LIMIT 1");
         statement
     }
@@ -419,7 +432,7 @@ impl Scope {
             sql::IDENTITY_PROJECTION
         ));
         statement.push_bind(id_node);
-        statement.scoped("i.chain_id", self.0);
+        statement.served("i.chain_id", self.0);
         statement.push(" ORDER BY i.chain_id");
         statement
     }
@@ -431,7 +444,7 @@ impl Scope {
             sql::IDENTITY_PROJECTION
         ));
         statement.push_bind(owner);
-        statement.scoped("i.chain_id", self.0);
+        statement.served("i.chain_id", self.0);
         statement.push(" ORDER BY i.chain_id, i.platform_id, i.id_node");
         statement
     }

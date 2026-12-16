@@ -327,7 +327,7 @@ impl<'s> Branches<'s> {
     /// The live, disclosed handles the search's filters allow.
     fn live(&self, statement: &mut Statement) {
         statement.push(sql::SEARCH_LIVE);
-        statement.scoped("chain_id", self.search.page.chain);
+        statement.served("chain_id", self.search.page.chain);
         if let Some(platform_id) = self.search.platform_id {
             statement.push(" AND platform_id = ").push_bind(platform_id);
         }
