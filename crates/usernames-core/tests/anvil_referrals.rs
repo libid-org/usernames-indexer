@@ -80,6 +80,7 @@ use usernames_fixtures::{
     Reads,
     Seed,
     StatsRoute,
+    PATIENCE,
 };
 
 /// The indexed chain, apart from every other suite's.
@@ -105,6 +106,9 @@ const RESUMED_CHAIN: u64 = 43242;
 
 /// The chain whose backfilled rows are checked against a full replay.
 const REPLAYED_CHAIN: u64 = 43243;
+
+/// The chain followed while an added splitter's backfill reads slowly.
+const SLOW_CHAIN: u64 = 43244;
 
 /// The two chains where one address is a wallet on the first and a splitter
 /// on the second.
@@ -1013,6 +1017,156 @@ async fn a_backfill_leaves_what_a_full_replay_of_the_same_list_leaves() {
     assert_eq!(backfilled.1, replayed.1, "/v1/stats/days");
     assert_eq!(backfilled.2, replayed.2, "the referrals");
     assert_eq!(backfilled.3, replayed.3, "the histories");
+}
+
+/// While an added splitter's past logs read slowly, the chain keeps
+/// following new blocks and reporting: a bind after the start commits and
+/// no window error is set. A read refused sets the window error and the
+/// chain still follows. Once the logs come, the splitter's referral is
+/// listed once beside them.
+#[tokio::test]
+async fn the_chain_follows_new_blocks_while_a_backfill_reads() {
+    let pool = db::connect_and_migrate(&database_url())
+        .await
+        .expect("database");
+    let mut chain = IndexedChain::start(&pool, SLOW_CHAIN).await;
+    let on = SLOW_CHAIN as i64;
+    let &[_, alice, bob, carol, dave, ..] = chain.node.accounts() else {
+        panic!("anvil has fewer than five accounts");
+    };
+    let x = KnownPlatform::X;
+    let fee = U256::from(BIND_FEE);
+    let proof = |handle, id| Proof {
+        handle,
+        id,
+        observed_at: 1000,
+    };
+    let alice_r = Handle(x, "alice_slow");
+    chain
+        .libid
+        .bind(alice, proof(alice_r, "111"), Disclose::Name, U256::ZERO)
+        .await;
+    chain
+        .libid
+        .bind_referred(bob, proof(Handle(x, "bob_slow"), "222"), alice_r, fee)
+        .await;
+    chain.libid.replace_splitter().await;
+    chain
+        .libid
+        .bind_referred(carol, proof(Handle(x, "carol_slow"), "333"), alice_r, fee)
+        .await;
+    let new = *chain.libid.splitter.address();
+    let listed = chain.libid.contracts();
+    let (_, old) = listed
+        .referral_splitters
+        .all()
+        .split_last()
+        .expect("two splitters listed");
+    let without_new = Contracts {
+        referral_splitters: Splitters::try_from(old.to_vec()).expect("a list"),
+        ..listed.clone()
+    };
+    chain
+        .index_listing(&pool, indexer::Finality::Count, without_new)
+        .await;
+    let start = chain
+        .store
+        .cursor()
+        .await
+        .expect("the cursor")
+        .expect("an indexed chain has a cursor");
+
+    let referrals = |pool: PgPool| async move {
+        let alices: AddressReferrals = pool
+            .get_on(on, &format!("/v1/referrals/address/{alice}"))
+            .await
+            .answer();
+        alices.outcomes()
+    };
+    let relay = Relay::start(chain.node.rpc()).await;
+    relay.slow_logs_of(Some((new, start)));
+    let mut following = chain
+        .follow_over(&pool, indexer::Finality::Count, relay.url())
+        .await;
+    relay.slowed(new).await;
+
+    let bound = chain
+        .libid
+        .bind(
+            dave,
+            proof(Handle(x, "dave_slow"), "444"),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    chain
+        .node
+        .provider
+        .anvil_mine(Some(1), None)
+        .await
+        .expect("mine");
+    let row = following.watch.cursor_at(bound).await;
+    assert_eq!(row.window_error, None, "a slow backfill is no window error");
+    let status: Status = pool.get("/v1/status").await.answer();
+    let reported = status
+        .chains
+        .into_iter()
+        .find(|c| c.chain_id == on)
+        .expect("the followed chain");
+    assert!(
+        reported.last_indexed_block >= Some(bound),
+        "/v1/status reports the chain past the bind"
+    );
+    assert_eq!(reported.last_window_error, None);
+    let daves: AddressHistory = pool
+        .get_on(on, &format!("/v1/history/address/{dave}?limit=100"))
+        .await
+        .answer();
+    assert!(
+        !daves.entries.is_empty(),
+        "dave's bind after the start is indexed"
+    );
+    assert_eq!(
+        referrals(pool.clone()).await,
+        [(bob, Outcome::Paid, Some(Delivery::Forwarded))],
+        "carol's referral waits for the backfill"
+    );
+
+    relay.refuse_logs_of(Some((new, start)));
+    relay.slow_logs_of(None);
+    following
+        .watch
+        .until(|row| row.window_error.is_some())
+        .await;
+    let provider = &chain.node.provider;
+    provider.anvil_mine(Some(2), None).await.expect("mine");
+    let head = provider.get_block_number().await.expect("the head");
+    // One block of confirmation: the window through the block below the head.
+    following.watch.cursor_at(head - 1).await;
+    assert_eq!(
+        referrals(pool.clone()).await,
+        [(bob, Outcome::Paid, Some(Delivery::Forwarded))],
+        "a refused backfill lists nothing"
+    );
+
+    relay.refuse_logs_of(None);
+    let listed_both = [
+        (carol, Outcome::Paid, Some(Delivery::Forwarded)),
+        (bob, Outcome::Paid, Some(Delivery::Forwarded)),
+    ];
+    tokio::time::timeout(PATIENCE, async {
+        while referrals(pool.clone()).await != listed_both {
+            following.watch.next().await;
+        }
+    })
+    .await
+    .expect("the backfill lists carol's referral in time");
+    following.stop().await;
+    let again: AddressHistory = pool
+        .get_on(on, &format!("/v1/history/address/{dave}?limit=100"))
+        .await
+        .answer();
+    assert_eq!(again, daves, "the backfill keeps what followed it");
 }
 
 /// A splitter is followed only beside the escrow it pays through, of the
