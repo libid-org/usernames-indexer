@@ -1102,14 +1102,16 @@ impl ChainWriter {
         }
     }
 
-    /// Withdraw the chain's final block: a reorg replaced every kept block, and
-    /// the chain stops until a replay. Under the writer's claim; a failed
-    /// write is an error, which the indexer retries at each poll, since the
-    /// old block would go on being served as final.
-    pub async fn clear_chain_final(&self) -> Result<(), sqlx::Error> {
+    /// Withdraw the chain's final block when it stands at `from` or above: a
+    /// reorg replaced every kept block and the chain stops until a replay
+    /// (`from` 0), or the head stands below it on a shorter fork. Under the
+    /// writer's claim; a failed write is an error, which the indexer retries
+    /// at each poll, since the old block would go on being served as final.
+    pub async fn clear_chain_final(&self, from: u64) -> Result<(), sqlx::Error> {
         sqlx::query(sql::CLEAR_CHAIN_FINAL)
             .bind(self.store.chain_id)
             .bind(self.writer)
+            .bind(i64::try_from(from).unwrap_or(i64::MAX))
             .execute(&self.store.pool)
             .await
             .map(drop)
@@ -1121,7 +1123,7 @@ impl ChainWriter {
     /// window records it with its cursor ([`Window::set_final`]). A block
     /// below the stored one leaves it, as an endpoint answering an older head
     /// does: only a process start, a rollback below it
-    /// ([`Window::roll_back`]) or a stop for a replay
+    /// ([`Window::roll_back`]), a stop for a replay or a head below it
     /// ([`Self::clear_chain_final`]) clears it. Best effort: a failed write
     /// leaves the older, lower block in place.
     pub async fn set_chain_final(&self, final_block: u64) {

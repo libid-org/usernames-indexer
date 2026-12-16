@@ -482,6 +482,48 @@ async fn a_lagging_endpoint_leaves_the_final_block_where_it_was() {
     chain.stop(running).await;
 }
 
+/// A shorter fork whose head stands below the stored final block withdraws
+/// it on its first poll, though an older kept hash still matches: the bind
+/// it removed is withheld (red-1 goal 111). Break: keep the final block on a
+/// head below the newest kept block, and alice answers until a block at her
+/// height shows the changed hash.
+#[tokio::test]
+async fn a_shorter_fork_below_the_final_block_withdraws_it() {
+    const CHAIN_ID: u64 = 43239;
+    const CONFIRMATIONS: u64 = 5;
+    let mut chain = Chain::start(CHAIN_ID).await;
+    let alice = chain.accounts()[0];
+    let bound = chain.bind("alice", alice).await;
+    chain.mine(CONFIRMATIONS).await;
+    let head = chain.head().await;
+    let running = chain.run(chain.config(CONFIRMATIONS));
+    chain.wait_for_catch_up(head, bound).await;
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    watch
+        .until(|state| state.final_block() == Some(bound))
+        .await;
+
+    // The fork ends at the bind's parent; its poll sets the target after it
+    // withdrew the final block.
+    let provider = &chain.node.provider;
+    provider
+        .anvil_rollback(Some(head - bound + 1))
+        .await
+        .expect("the shorter fork");
+    provider
+        .anvil_drop_all_transactions()
+        .await
+        .expect("the bind dropped");
+    let state = watch
+        .until(|state| state.target == i64::try_from(bound - 1 - CONFIRMATIONS).ok())
+        .await;
+    let reply = chain.final_read("alice").await;
+
+    assert_eq!(reply.refusal().1, ErrorCode::HandleNotFinal);
+    assert_eq!(state.final_block(), None);
+    chain.stop(running).await;
+}
+
 /// A window committed under an endpoint whose `finalized` tag trails the one
 /// an earlier poll read: the stored final block stays, and a handle once
 /// final stays final. Break: write each window's final block as read
