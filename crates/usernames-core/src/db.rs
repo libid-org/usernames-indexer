@@ -1106,8 +1106,8 @@ impl ChainWriter {
     /// reader that must not move on a reorg reads nothing above it. For a
     /// poll that commits no window, whose cursor already stands past it; a
     /// window records it with its cursor ([`Window::set_final`]). A block
-    /// below the stored one leaves it: within a session it only rises, and
-    /// each start clears it. Best effort: a failed write leaves the older,
+    /// below the stored one leaves it: while the process runs it only rises,
+    /// and only a process start clears it. Best effort: a failed write leaves the older,
     /// lower block in place.
     pub async fn set_chain_final(&self, final_block: u64) {
         let written = sqlx::query(sql::SET_CHAIN_FINAL)

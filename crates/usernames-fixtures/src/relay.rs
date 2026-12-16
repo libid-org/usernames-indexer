@@ -1,7 +1,8 @@
 //! An HTTP relay between the indexer and anvil: it records the JSON-RPC
 //! methods the indexer calls and when, and on demand stops answering,
 //! refuses every call, answers `eth_getLogs` without the logs' block times,
-//! answers `latest` with an older block, answers one block as absent,
+//! answers `latest` with an older block, answers the `safe` and
+//! `finalized` tags with an older block, answers one block as absent,
 //! answers one block's logs with another fork's block hash,
 //! or holds the calls that follow the `eth_getLogs` answers of the window
 //! holding a given block, so the chain can move between that window's logs
@@ -71,6 +72,9 @@ struct Shared {
     hold: watch::Sender<Hold>,
     /// The block `latest` is answered with, as a node behind answers.
     latest: watch::Sender<Option<u64>>,
+    /// The block `safe` and `finalized` are answered with, as a node whose
+    /// finality trails another's answers.
+    tagged: watch::Sender<Option<u64>>,
     /// The block answered as absent, as a node that lost it answers.
     forgotten: watch::Sender<Option<u64>>,
     /// The block whose logs carry another fork's hash, as a backend on that
@@ -182,6 +186,7 @@ impl Relay {
             refused: watch::Sender::new(false),
             hold: watch::Sender::new(Hold::Off),
             latest: watch::Sender::new(None),
+            tagged: watch::Sender::new(None),
             forgotten: watch::Sender::new(None),
             forked: watch::Sender::new(None),
         });
@@ -249,6 +254,12 @@ impl Relay {
     /// again.
     pub fn pin_latest(&self, block: Option<u64>) {
         self.shared.latest.send_replace(block);
+    }
+
+    /// Answer `safe` and `finalized` with `block` from now on, or as the
+    /// chain tags them again.
+    pub fn pin_tagged(&self, block: Option<u64>) {
+        self.shared.tagged.send_replace(block);
     }
 
     /// Answer `block` as absent from now on, or as the chain holds it again.
@@ -398,6 +409,11 @@ impl Shared {
     fn repoint(&self, mut call: BlockCall) -> Repointed {
         let (block, _) = &mut call.params;
         if let (BlockNumberOrTag::Latest, Some(pinned)) = (*block, *self.latest.borrow())
+        {
+            *block = BlockNumberOrTag::Number(pinned);
+        }
+        if let (BlockNumberOrTag::Safe | BlockNumberOrTag::Finalized, Some(pinned)) =
+            (*block, *self.tagged.borrow())
         {
             *block = BlockNumberOrTag::Number(pinned);
         }

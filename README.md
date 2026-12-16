@@ -67,7 +67,7 @@ indexer's settings.
 | `CHAIN_ID` | indexer | unset | Refuse to start unless the RPC reports this chain id. The API takes none: it serves every chain the store holds, and a request narrows with `?chain=` |
 | `CHAIN_NAMES` | indexer | — | Required. The names this chain goes by in an ENS name, comma-separated: the `base` in `alice.x.base.handles.link`. Labels only, never a platform key. Written to the store at every start for the gateway to read; a name belongs to one chain across the store, and declaring one another chain holds refuses to start |
 | `CONFIRMATIONS` | indexer | `5` | Blocks behind the head to stay (shallow-reorg protection) |
-| `FINALITY` | indexer | `count` | The rule for the chain's final block, which `/v1/status` serves as `finalBlock`, as of the last committed window; the loop commits `CONFIRMATIONS` deep under every rule. `count`: `CONFIRMATIONS` behind the head. `safe` or `finalized`: also no further than the block the chain's node tags so, read beside the head every poll. An endpoint that answers no such block refuses to start. A reorg rolls the index back to the newest kept block the chain still holds, at most to the kept block at or below the final one; replacing that one too stops the chain until a replay. Under `count` the final block is the commit target, so only its hash is kept, and a reorg deeper than `CONFIRMATIONS` stops the chain until a `SHAPE_VERSION` bump or a new database replays it |
+| `FINALITY` | indexer | `count` | The rule for the chain's final block, which `/v1/status` serves as `finalBlock`: the highest any poll since the process started read, written with each window or alone in a poll with no window; the loop commits `CONFIRMATIONS` deep under every rule. `count`: `CONFIRMATIONS` behind the head. `safe` or `finalized`: also no further than the block the chain's node tags so, read beside the head every poll. An endpoint that answers no such block refuses to start. A reorg rolls the index back to the newest kept block the chain still holds, at most to the kept block at or below the final one; replacing that one too stops the chain until a replay. Under `count` the final block is the commit target, so only its hash is kept, and a reorg deeper than `CONFIRMATIONS` stops the chain until a `SHAPE_VERSION` bump or a new database replays it |
 | `FINALITY_MAX_AGE` | indexer | `1h` | Under a `FINALITY` tag, how old the tagged block may be. A poll that finds it older renews no report, as with a stale head. At least a second, and must exceed the tag's distance behind the head on a healthy chain plus the chain's longest gap between blocks. On healthy chains `finalized` ran 13 to 19 minutes old on Ethereum and Arbitrum, and up to 26 minutes on Base and 28 on Optimism Sepolia, whose `finalized` waits for L1 finality and the batcher |
 | `POLL_INTERVAL` | indexer | `5s` | The poll cycle, and the retry delay after a failure; above zero. See [Polling](#polling) |
 | `STALE_AFTER` | indexer | four poll intervals + 1m | How long readers may trust this indexer's last report; the ENS gateway refuses this chain once it expires. Must exceed `POLL_INTERVAL` and the chain's longest gap between blocks, from a second to a year. Half of it also bounds every RPC call, and a head block older than it ends the poll unreported |
@@ -100,9 +100,10 @@ blocks. That block is the target; a poll whose target has not passed the
 cursor asks for no logs. It records the chain's final block under
 `FINALITY` with each window, in the window's transaction, or alone in a poll
 with no window, so a steady poll never shows it ahead of the cursor; a
-catch-up of several windows does until its last one commits. Within a session
-it only rises: an endpoint answering an older head leaves it where it was, and
-each start clears it. Each poll costs one head read, two under a tag, one block read
+catch-up of several windows does until its last one commits, and so does a
+rollback below it until the cursor is back. While the process runs it only
+rises, across sessions an error ended too: an endpoint answering an older
+head leaves it where it was, and only a process start clears it. Each poll costs one head read, two under a tag, one block read
 to compare the last kept hash with the chain (none when that block is the
 head or its parent), one block read per committed window whose hash is kept
 (none when its end is the head or its parent),
@@ -687,20 +688,21 @@ still write, and an indexer takes a database a later release migrated, so
 the first upgraded chain migrates the database while the others keep
 running. What an older indexer leaves out of a row it writes, every start of
 its chain on the new release sets: from 0.19.1, the `block` of each handle
-an indexer before 0.19.1 added or changed after `002`. From 0.20.0, a chain's
-first start on it folds the chain's stats again under this build's rule
-(`005`'s `stats_rule`), `splitter_fees` included, so fees an older indexer
-folded after `003` are counted. No chain's referral splitters change until
-every chain runs 0.20.0: an indexer before it never writes `names.splitters`. Images up to 0.18.1 refuse a
-database that applied a migration they lack, and 0.19.0 carries another
-`002`, so none of them starts on a database 0.19.1 migrated: the way back
-from a bad migration is a release that fixes forward, or the database
-restored from before it. The release's API starts
-after its indexer migrated the database: it reads the new columns. `001`'s
-opening comment predates this rule; its bytes stay as released databases
-applied them. To reuse a refused database instead, stop every process on it
-and run `DROP SCHEMA names CASCADE; DROP TABLE _sqlx_migrations;` first; that
-keeps `pg_trgm`, which a least-privilege role cannot create.
+an indexer before 0.19.1 added or changed after `002`. From 0.20.0, a
+chain's first start on it folds the chain's stats again under this build's
+rule (`005`'s `stats_rule`), `splitter_fees` included, so fees an older
+indexer folded after `003` are counted. No chain's referral splitters change
+until every chain runs 0.20.0: an indexer before it never writes
+`names.splitters`. Images up to 0.18.1 refuse a database that applied a
+migration they lack, and 0.19.0 carries another `002`, so none of them
+starts on a database 0.19.1 migrated: the way back from a bad migration is a
+release that fixes forward, or the database restored from before it. The
+release's API starts after its indexer migrated the database: it reads the
+new columns. `001`'s opening comment predates this rule; its bytes stay as
+released databases applied them. To reuse a refused database instead, stop
+every process on it and run `DROP SCHEMA names CASCADE; DROP TABLE
+_sqlx_migrations;` first; that keeps `pg_trgm`, which a least-privilege role
+cannot create.
 
 Probes belong to the API: `GET /health` for liveness; for readiness gate on
 the status code of `GET /v1/status`, which is 200 whenever the database

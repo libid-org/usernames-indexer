@@ -441,10 +441,10 @@ async fn a_final_read_after_a_failed_window_answers_from_the_last_commit() {
     chain.stop(running).await;
 }
 
-/// An endpoint behind the one a session read its final block from answers
-/// an older head: the stored final block stays, and a handle once final
-/// stays final (red-1 goal 105). Break: write each poll's final block as
-/// read, and the second pin finds it lowered and the handle withheld.
+/// An endpoint behind the one a poll read its final block from answers an
+/// older head: the stored final block stays, and a handle once final stays
+/// final (red-1 goal 105). Break: write each poll's final block as read, and
+/// the second pin finds it lowered and the handle withheld.
 #[tokio::test]
 async fn a_lagging_endpoint_leaves_the_final_block_where_it_was() {
     const CHAIN_ID: u64 = 43231;
@@ -478,11 +478,49 @@ async fn a_lagging_endpoint_leaves_the_final_block_where_it_was() {
     chain.stop(running).await;
 }
 
-/// A rollback below the final block a former session stored leaves the new
-/// session with no final block while its windows need a replay: the floor
-/// keeps nothing across a start, so the handle stays withheld.
+/// A window committed under an endpoint whose `finalized` tag trails the one
+/// an earlier poll read: the stored final block stays, and a handle once
+/// final stays final. Break: write each window's final block as read
+/// (`set_window_final.sql`), and bob's window lowers it below alice's block.
 #[tokio::test]
-async fn a_rollback_below_a_former_session_s_final_block_stays_withheld() {
+async fn a_window_under_a_lagging_tag_leaves_the_final_block_where_it_was() {
+    const CHAIN_ID: u64 = 43233;
+    let mut chain =
+        Chain::start_on(CHAIN_ID, Node::spawn_with_epoch(CHAIN_ID, EPOCH)).await;
+    let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
+    let running = chain.run(IndexerConfig {
+        finality: Finality::Finalized,
+        ..chain.config(0)
+    });
+    let bound = chain.bind("alice", alice).await;
+    chain.mine(2 * EPOCH + 1).await;
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    watch
+        .until(|state| state.final_block().is_some_and(|block| block >= bound))
+        .await;
+
+    chain.relay.pin_tagged(Some(bound - 1));
+    let second = chain.bind("bob", bob).await;
+    chain.wait_for_index(second).await;
+    let state = chain.writer.store().state().await.expect("the chain's row");
+
+    assert!(
+        state.final_block() >= Some(bound),
+        "{:?}",
+        state.final_block()
+    );
+    let reply = chain.final_read("alice").await;
+    chain.relay.pin_tagged(None);
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    assert_eq!(reply.answer().bindings[0].owner, alice);
+    chain.stop(running).await;
+}
+
+/// A rollback below the final block a former process stored leaves the new
+/// one with no final block while its windows need a replay: the floor keeps
+/// nothing across a process start, so the handle stays withheld.
+#[tokio::test]
+async fn a_rollback_below_a_former_process_s_final_block_stays_withheld() {
     const CHAIN_ID: u64 = 43232;
     let mut chain = Chain::start(CHAIN_ID).await;
     let alice = chain.accounts()[0];
