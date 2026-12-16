@@ -332,8 +332,9 @@ async fn a_removed_referral_leaves_the_referrer_nothing() {
 
 /// A reorg that replaced the final block too ends the loop with an error
 /// naming the chain and depth, and clears the chain's version in the same
-/// statement as the error; the next start replays that chain alone, and
-/// another chain keeps its rows and cursor.
+/// statement as the error; a read across chains leaves the chain out until
+/// then; the next start replays that chain alone, and another chain keeps its
+/// rows and cursor.
 #[tokio::test]
 async fn a_fork_below_the_kept_blocks_stops_the_chain_for_a_replay() {
     let mut reorged = Reorged::start(DEEP_CHAIN).await;
@@ -400,6 +401,17 @@ async fn a_fork_below_the_kept_blocks_stops_the_chain_for_a_replay() {
     assert_eq!(
         (status, code),
         (StatusCode::SERVICE_UNAVAILABLE, ErrorCode::Stale)
+    );
+    // A read across chains leaves the stopped chain out, so it names no
+    // holder from the replaced fork.
+    let (status, code) = reorged
+        .pool
+        .get::<HandleResolution>("/v1/resolve/handle/x/reorg_deep")
+        .await
+        .refusal();
+    assert_eq!(
+        (status, code),
+        (StatusCode::NOT_FOUND, ErrorCode::HandleNotBound)
     );
 
     // The next start replays the replacing chain, which holds no bind.
