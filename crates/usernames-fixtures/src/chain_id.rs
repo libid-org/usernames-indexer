@@ -288,6 +288,10 @@ pub enum ChainId {
     /// Anvil referrals: the chain whose added splitter's backfill waits for an
     /// endpoint behind the cursor, then reads slowly.
     AnvilReferralsCaughtUpChain = 43255,
+    /// Anvil referrals: the chain whose added splitter's read backfill is
+    /// listed by a later session over an endpoint that falls behind right
+    /// after.
+    AnvilReferralsListedChain = 43256,
     /// Anvil referrals chain.
     AnvilReferralsChain = 43300,
     /// Anvil reorg split chain.

@@ -139,7 +139,7 @@ const CAUGHT_UP_CHAIN: u64 = ChainId::AnvilReferralsCaughtUpChain.id();
 
 /// The chain whose added splitter's read backfill is listed by a later
 /// session over an endpoint that falls behind right after.
-const LISTED_CHAIN: u64 = 43256;
+const LISTED_CHAIN: u64 = ChainId::AnvilReferralsListedChain.id();
 
 /// The two chains where one address is a wallet on the first and a splitter
 /// on the second.
