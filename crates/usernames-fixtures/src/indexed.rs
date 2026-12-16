@@ -43,6 +43,9 @@ pub struct IndexedChain {
     pub libid: Libid,
     /// The store's rows for the chain.
     pub store: ChainStore,
+    /// The block the indexer starts at, as `START_BLOCK` sets it; `None`
+    /// finds the registry's deployment block.
+    pub start_block: Option<u64>,
 }
 
 impl IndexedChain {
@@ -62,7 +65,12 @@ impl IndexedChain {
         let store = ChainStore::new(pool.clone(), id as i64);
         store.forget().await;
         let libid = Libid::deploy(&node.provider, node.accounts()[0]).await;
-        Self { node, libid, store }
+        Self {
+            node,
+            libid,
+            store,
+            start_block: None,
+        }
     }
 
     /// Runs the indexer's own loop until it committed every block mined so
@@ -142,7 +150,7 @@ impl IndexedChain {
             poll_interval: Duration::from_millis(20),
             max_block_range: 3,
             max_log_addresses: NonZeroUsize::MIN,
-            start_block: None,
+            start_block: self.start_block,
             stale_after: Duration::from_secs(120),
         };
         let task =
