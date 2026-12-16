@@ -5,6 +5,8 @@
 --   chain, at the `Referred`;
 -- - a share the escrow held, credited to the wallet that claimed the round
 --   holding it, at the claim, as a claimed deposit is dated.
+-- A bind by a wallet of the same entry is the person inviting itself and
+-- counts nowhere.
 --
 -- Forwarded: each wallet seeks the nodes it bound before $4 in its own
 -- history, then each node's referrals in the period by
@@ -14,8 +16,8 @@
 -- then the node's referrals between that deposit and the claim by
 -- `referrals_referrer_idx`. A referral of platform $5 finds its bind's id
 -- node in its own transaction: its `referred` row by `events_pkey`, then the
--- bind of its handle nearest it by `events_binds_idx`; a share claimed later
--- keeps that bind's node.
+-- last bind of its handle before it by `events_binds_idx`, as a bind logs
+-- `IdentityBound` first; a share claimed later keeps that bind's node.
 WITH e AS MATERIALIZED (
     SELECT DISTINCT entry, wallet
     FROM unnest($1::int[], $2::bytea[]) AS e (entry, wallet)
@@ -37,7 +39,7 @@ WITH e AS MATERIALIZED (
     FROM nodes n
     CROSS JOIN LATERAL (
         SELECT r.chain_id, r.block_number, r.log_index, r.handle_node,
-               r.platform_id
+               r.platform_id, r.binder
         FROM names.referrals r
         WHERE r.referrer_node = n.handle_node
           AND r.block_time >= $3 AND r.block_time < $4
@@ -52,6 +54,7 @@ WITH e AS MATERIALIZED (
         ORDER BY b.block_number DESC, b.log_index DESC
         LIMIT 1) h
     WHERE h.holder = n.wallet
+      AND NOT EXISTS (SELECT 1 FROM e o WHERE o.entry = n.entry AND o.wallet = r.binder)
 ), claims AS MATERIALIZED (
     SELECT e.entry, x.chain_id, x.handle_node, x.token, x.round, x.block_time
     FROM e
@@ -81,12 +84,13 @@ WITH e AS MATERIALIZED (
         LIMIT 1) f
     CROSS JOIN LATERAL (
         SELECT r.chain_id, r.block_number, r.log_index, r.handle_node,
-               r.platform_id
+               r.platform_id, r.binder
         FROM names.referrals r
         WHERE r.referrer_node = c.handle_node
           AND r.block_time >= f.block_time AND r.block_time <= c.block_time
           AND r.chain_id = c.chain_id AND r.token = c.token AND r.round = c.round
           AND r.outcome = 'paid') r
+    WHERE NOT EXISTS (SELECT 1 FROM e o WHERE o.entry = c.entry AND o.wallet = r.binder)
 ), paid AS (
     SELECT * FROM forwarded
     UNION ALL
@@ -104,7 +108,8 @@ LEFT JOIN LATERAL (
     WHERE p.platform_id = $5
       AND x.chain_id = p.chain_id AND x.block_number = p.block_number
       AND x.log_index = p.log_index
-    ORDER BY abs(b.log_index - p.log_index)
+      AND b.log_index < p.log_index
+    ORDER BY b.log_index DESC
     LIMIT 1) b ON true
 GROUP BY p.entry
 ORDER BY p.entry
