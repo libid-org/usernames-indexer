@@ -21,6 +21,7 @@ use usernames_core::{
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
+    ChainId,
     Events,
     Reads,
     Reply,
@@ -29,7 +30,7 @@ use usernames_fixtures::{
     Suite,
 };
 
-const CHAIN: i64 = 31412;
+const CHAIN: i64 = ChainId::FinalViewChain.row();
 
 /// v0.17.1's statement that writes a bind into `names.handles`
 /// (migrations.rs says how the fixture is made).
@@ -39,7 +40,7 @@ const V0_17_1_UPSERT_HANDLE: &str =
 static SUITE: Mutex<()> = Mutex::const_new(());
 
 /// A second chain, for a handle bound on both.
-const OTHER_CHAIN: i64 = 31413;
+const OTHER_CHAIN: i64 = ChainId::FinalViewOtherChain.row();
 
 static OTHER_SUITE: Mutex<()> = Mutex::const_new(());
 

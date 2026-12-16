@@ -50,6 +50,7 @@ use usernames_fixtures::{
         Node,
         Proof,
     },
+    ChainId,
     ChainWatch,
     IdNode,
     Reads,
@@ -57,7 +58,7 @@ use usernames_fixtures::{
 };
 
 /// This suite's chain, apart from every other suite's.
-const CHAIN: u64 = 43118;
+const CHAIN: u64 = ChainId::HashedIdentitiesChain.id();
 
 /// The plaintext the scenario binds. Ids never reach the chain; a handle
 /// reaches it only when a bind, a publish or a deposit discloses it.

@@ -66,6 +66,7 @@ use usernames_fixtures::{
         Transacts,
         CEREMONY_VERSION,
     },
+    ChainId,
     ChainWatch,
     Entries,
     IdNode,
@@ -75,7 +76,7 @@ use usernames_fixtures::{
 /// The indexed chain. Not 31337: the read-model tests use anvil's default id
 /// against the same database, and chain_id keying is the isolation this
 /// exercises.
-const CHAIN: u64 = 43117;
+const CHAIN: u64 = ChainId::AnvilChain.id();
 
 /// A Google account id as the platform issues it: the OIDC `sub`.
 const GOOGLE_USER_ID: &str = "123456789012345678901";

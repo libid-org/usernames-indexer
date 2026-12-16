@@ -50,6 +50,7 @@ use usernames_core::{
 };
 use usernames_fixtures::{
     database_url,
+    ChainId,
     Events,
     Seed,
     Writes,
@@ -64,7 +65,7 @@ const FIXTURE_REGISTRY: Address = Address::repeat_byte(0x1D);
 const FIXTURE_ESCROW: Address = Address::repeat_byte(0xE5);
 const FIXTURE_SPLITTER: Address = Address::repeat_byte(0x5B);
 /// The fixture's chain.
-const UPGRADED_CHAIN: i64 = 31390;
+const UPGRADED_CHAIN: i64 = ChainId::MigrationsUpgradedChain.row();
 /// v0.17.1's statement that writes a bind into `names.handles`.
 const V0_17_1_UPSERT_HANDLE: &str =
     include_str!("fixtures/v0_17_1_writes/upsert_handle.sql");

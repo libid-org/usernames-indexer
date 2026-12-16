@@ -99,6 +99,7 @@ use usernames_core::{
 };
 use usernames_fixtures::{
     ChainEntry,
+    ChainId,
     Events,
     Log,
     StatsRoute,
@@ -106,7 +107,7 @@ use usernames_fixtures::{
     SPLITTER,
 };
 
-const CHAIN: i64 = 31353;
+const CHAIN: i64 = ChainId::StatsPricesChain.row();
 /// The suite chain's entry in the source's chain list.
 const LISTED_NAME: &str = "TestChain";
 /// The suite chain's name in the source's coin ids: the listed name,

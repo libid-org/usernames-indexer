@@ -14,7 +14,10 @@ use sqlx::{
     PgConnection,
     PgPool,
 };
-use usernames_fixtures::database_url;
+use usernames_fixtures::{
+    database_url,
+    ChainId,
+};
 
 use usernames_core::{
     chain::NATIVE_COIN,
@@ -54,9 +57,21 @@ async fn an_account_bound_on_two_chains_is_one() {
     let x = keccak256("stats_store: one X account");
     let github = keccak256("stats_store: one GitHub account");
     for (chain_id, id_node, platform) in [
-        (31901_i64, x, KnownPlatform::X),
-        (31902, x, KnownPlatform::X),
-        (31901, github, KnownPlatform::GitHub),
+        (
+            ChainId::StatsStoreBothAccountsChain.row(),
+            x,
+            KnownPlatform::X,
+        ),
+        (
+            ChainId::StatsStoreXAccountAgainChain.row(),
+            x,
+            KnownPlatform::X,
+        ),
+        (
+            ChainId::StatsStoreBothAccountsChain.row(),
+            github,
+            KnownPlatform::GitHub,
+        ),
     ] {
         sqlx::query(
             "INSERT INTO names.ids (chain_id, id_node, platform_id, owner, observed_at, \

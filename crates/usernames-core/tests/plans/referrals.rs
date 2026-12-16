@@ -3,6 +3,7 @@
 use crate::{
     explain,
     Plan,
+    CHAIN,
 };
 use alloy::primitives::{
     b256,
@@ -36,7 +37,7 @@ impl ReferralHistoryPlans for PgConnection {
         // backwards has most of its rows still ahead of it.
         let before = Some(HistoryCursor {
             block_time: 4000,
-            chain_id: 1,
+            chain_id: CHAIN,
             block_number: 4000,
             log_index: 3,
         });
@@ -55,7 +56,7 @@ impl ReferralHistoryPlans for PgConnection {
             (
                 "referrals, one chain, past a cursor",
                 holder,
-                Some(1),
+                Some(CHAIN),
                 before,
             ),
             ("referrals of many handles", many, None, None),
@@ -68,7 +69,7 @@ impl ReferralHistoryPlans for PgConnection {
             (
                 "referrals of many handles, one chain, past a cursor",
                 many,
-                Some(1),
+                Some(CHAIN),
                 before,
             ),
         ] {
@@ -92,7 +93,7 @@ impl ReferralHistoryPlans for PgConnection {
         let nobody = B256::repeat_byte(2);
         let middle = Some(HistoryCursor {
             block_time: 15000,
-            chain_id: 1,
+            chain_id: CHAIN,
             block_number: 15000,
             log_index: 3,
         });
@@ -107,7 +108,7 @@ impl ReferralHistoryPlans for PgConnection {
             (
                 "referrals of a handle, one chain, past a cursor",
                 spam,
-                Some(1),
+                Some(CHAIN),
                 middle,
             ),
             ("referrals of a handle nobody refers", nobody, None, None),
@@ -124,7 +125,7 @@ impl ReferralHistoryPlans for PgConnection {
 
         let name = "a claim settling its round's held referrals";
         let settle: Vec<String> = sqlx::query_scalar(&explain(sql::SETTLE_REFERRALS))
-            .bind(1i64)
+            .bind(CHAIN)
             .bind(B256::repeat_byte(1))
             .bind(Address::repeat_byte(0xEE))
             .bind("0")
