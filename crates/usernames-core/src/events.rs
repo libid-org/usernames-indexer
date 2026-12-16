@@ -31,7 +31,10 @@ use libid_contracts::bindings::{
         self,
         HandleRevealed,
     },
-    referral::ReferralSplitter,
+    referral::{
+        ReferralSplitter,
+        ReferralSplitterV2,
+    },
 };
 
 use crate::nodes::{
@@ -124,9 +127,12 @@ pub enum NamesEvent {
     },
     /// One of `HandleEscrow`'s events, journaled under its own kind.
     Escrow(EscrowEvent),
-    /// A bind paid its fee to the referral splitter naming a referrer's
-    /// handle; `share` is the referrer's part and `outcome` what became of
-    /// it. A paid share's escrow event comes before this in the transaction.
+    /// A bind paid its fee to the referral splitter: `ReferralSplitter`'s
+    /// `Referred`, which names a referrer's handle, or `ReferralSplitterV2`'s
+    /// `BindFee`, logged for every bind, where a bind with no referrer names
+    /// the zero node. `share` is the referrer's part and `outcome` what became
+    /// of it. A deposited share's escrow event comes before this in the
+    /// transaction.
     Referred {
         referrer_node: B256,
         binder: Address,
@@ -134,6 +140,10 @@ pub enum NamesEvent {
         referrer_platform_id: B256,
         platform_id: B256,
         handle_node: B256,
+        /// What the bind sent, which `BindFee` logs beside the list fee: the
+        /// fee itself, or a waived fee of one wei. `None` for a `Referred`,
+        /// which takes exactly the fee.
+        paid: Option<U256>,
         fee: U256,
         share: U256,
         outcome: Outcome,
@@ -153,6 +163,11 @@ pub enum Outcome {
     SelfReferral,
     /// The escrow refused the deposit; the treasury took the share.
     Refused,
+    /// The bind paid the waived fee, which carries no share; the treasury
+    /// took it.
+    Waived,
+    /// The bind named no referrer; the treasury took the fee.
+    NoReferral,
 }
 
 /// A stored outcome name this build does not know.
@@ -161,13 +176,24 @@ pub enum Outcome {
 pub struct UnknownOutcome(String);
 
 impl Outcome {
-    /// Every outcome in the splitter's enum order, so a logged value and a
-    /// stored name each read back by the same table.
-    pub const ALL: [Self; 3] = [Self::Paid, Self::SelfReferral, Self::Refused];
+    /// Every outcome in the splitters' enum order, so a logged value and a
+    /// stored name each read back by the same table. `ReferralSplitter`'s enum
+    /// is the first [`Self::IN_V1`]; `ReferralSplitterV2` appends the rest.
+    pub const ALL: [Self; 5] = [
+        Self::Paid,
+        Self::SelfReferral,
+        Self::Refused,
+        Self::Waived,
+        Self::NoReferral,
+    ];
 
-    /// The outcome a `Referred` log carries as its enum's `uint8`.
-    fn of(value: u8) -> Result<Self, DecodeError> {
-        Self::ALL
+    /// How many of [`Self::ALL`] `ReferralSplitter`'s enum holds.
+    const IN_V1: usize = 3;
+
+    /// The outcome a log carries as its enum's `uint8`, among the first
+    /// `known` of [`Self::ALL`]: the enum of the splitter that logged it.
+    fn of(value: u8, known: usize) -> Result<Self, DecodeError> {
+        Self::ALL[..known]
             .get(usize::from(value))
             .copied()
             .ok_or(DecodeError::Outcome(value))
@@ -179,6 +205,8 @@ impl Outcome {
             Self::Paid => "paid",
             Self::SelfReferral => "self_referral",
             Self::Refused => "refused",
+            Self::Waived => "waived",
+            Self::NoReferral => "no_referral",
         }
     }
 }
@@ -661,8 +689,8 @@ pub enum DecodeError {
         /// The decoder's reason.
         source: sol_types::Error,
     },
-    /// A `Referred` whose outcome is past the splitter's enum.
-    #[error("Referred: outcome {0} is no Outcome")]
+    /// A `Referred` or `BindFee` whose outcome is past its splitter's enum.
+    #[error("referral outcome {0} is no Outcome")]
     Outcome(u8),
 }
 
@@ -873,9 +901,11 @@ impl NamesEvent {
         Ok(Some((NamesEvent::Escrow(event), position)))
     }
 
-    /// Decode one log from the `ReferralSplitter`, under the same rules as
-    /// [`Self::from_registry`]: `Referred` and `FeeSet`. The share and the
-    /// treasury change what later referrals pay, which their own events carry.
+    /// Decode one log from a referral splitter, under the same rules as
+    /// [`Self::from_registry`]: `ReferralSplitter`'s `Referred`,
+    /// `ReferralSplitterV2`'s `BindFee`, and the `FeeSet` both log. The share
+    /// and the treasury change what later referrals pay, which their own
+    /// events carry.
     pub fn from_splitter(log: &Log) -> Result<Option<(Self, LogPosition)>, DecodeError> {
         let position = LogPosition::of(log)?;
         let Some(topic0) = log.topic0() else {
@@ -890,9 +920,24 @@ impl NamesEvent {
                 referrer_platform_id: d.referrerPlatformId,
                 platform_id: d.platformId,
                 handle_node: d.handleNode,
+                paid: None,
                 fee: d.fee,
                 share: d.share,
-                outcome: Outcome::of(d.outcome)?,
+                outcome: Outcome::of(d.outcome, Outcome::IN_V1)?,
+            }
+        } else if *topic0 == ReferralSplitterV2::BindFee::SIGNATURE_HASH {
+            let d: ReferralSplitterV2::BindFee = log.payload("BindFee")?;
+            NamesEvent::Referred {
+                referrer_node: d.referrerNode,
+                binder: d.binder,
+                session_id: d.sessionId,
+                referrer_platform_id: d.referrerPlatformId,
+                platform_id: d.platformId,
+                handle_node: d.handleNode,
+                paid: Some(d.paid),
+                fee: d.fee,
+                share: d.share,
+                outcome: Outcome::of(d.outcome, Outcome::ALL.len())?,
             }
         } else if *topic0 == ReferralSplitter::FeeSet::SIGNATURE_HASH {
             let d: ReferralSplitter::FeeSet = log.payload("FeeSet")?;

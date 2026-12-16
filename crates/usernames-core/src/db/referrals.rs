@@ -1,4 +1,4 @@
-//! Referrals: each `Referred` the splitter logs, with where the escrow put a
+//! Referrals: each `Referred` or `BindFee` a splitter logs, with where the escrow put a
 //! paid share, and the history of the referrals a holder's handles, or one
 //! handle, earned.
 
@@ -37,7 +37,8 @@ pub(crate) struct Deposit {
 
 impl Window {
     /// Where the escrow put the share `event` reports, once it is a paid
-    /// referral: its deposit is the splitter's last one before it, in its
+    /// referral with a share above zero (a zero share makes no deposit): its
+    /// deposit is the splitter's last one before it, in its
     /// transaction and for the referrer's node. A splitter deposit is
     /// remembered here for the referral after it. Called for every event,
     /// replayed ones included, before the journal decides whether it is new.
@@ -66,9 +67,10 @@ impl Window {
             }
             NamesEvent::Referred {
                 referrer_node,
+                share,
                 outcome: Outcome::Paid,
                 ..
-            } => self
+            } if !share.is_zero() => self
                 .deposit
                 .take()
                 .filter(|deposit| {
@@ -84,8 +86,9 @@ impl Window {
         }
     }
 
-    /// Project a `Referred` into the referrer's history, with the deposit
-    /// that took a paid share.
+    /// Project a referral into the referrer's history, with the deposit
+    /// that took a paid share. A bind that named no referrer has no referrer
+    /// to list it; the journal keeps it.
     pub(crate) async fn book_referral(
         &mut self,
         event: &NamesEvent,
@@ -97,6 +100,7 @@ impl Window {
             binder,
             platform_id,
             handle_node,
+            paid,
             fee,
             share,
             outcome,
@@ -105,6 +109,9 @@ impl Window {
         else {
             return Ok(());
         };
+        if *outcome == Outcome::NoReferral {
+            return Ok(());
+        }
         sqlx::query(sql::RECORD_REFERRAL)
             .bind(self.chain_id)
             .bind(at.block)
@@ -124,6 +131,7 @@ impl Window {
                     .and_then(|deposit| deposit.round)
                     .map(|round| round.to_string()),
             )
+            .bind(paid.map(|paid| paid.to_string()))
             .execute(&mut *self.tx)
             .await?;
         Ok(())
@@ -180,6 +188,8 @@ pub struct ReferralRow {
     pub fee: String,
     /// The referrer's share of it, likewise.
     pub share: String,
+    /// What the bind sent, where its splitter logged it, likewise.
+    pub paid: Option<String>,
     /// What became of the share, as stored.
     pub outcome: String,
     /// Where the escrow put a paid share, as stored.

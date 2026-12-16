@@ -13,7 +13,8 @@
 -- receiver and under every receiver together, with its amount: fees are
 -- paid in the chain's own coin. A fee to one of the chain's referral
 -- splitters counts again under `splitter_fees`, by the splitter, when its
--- block is at or after the splitter's start: the fees collected. A paid referral counts its share, with no
+-- block is at or after the splitter's start: the fees collected. A paid referral the escrow took a
+-- deposit for (a share above zero) counts its share, with no
 -- key, under where the escrow put it at the bind as its referral row tells:
 -- `shared_forwarded`, or `shared_escrowed` when held, claimed since or not.
 -- The window writes that row before it folds. A claim onboards when the
@@ -112,7 +113,7 @@
         JOIN names.referrals r
           ON r.chain_id = e.chain_id AND r.block_number = e.block_number
              AND r.log_index = e.log_index
-        WHERE e.kind = 'referred' AND r.outcome = 'paid'
+        WHERE e.kind = 'referred' AND r.delivery IS NOT NULL
     ) f
     WHERE measure = ANY($2::text[])
 )

@@ -357,6 +357,7 @@ impl SplitterEvents for NamesEvent {
             referrer_platform_id: X.id(),
             platform_id: X.id(),
             handle_node: node(handle),
+            paid: None,
             fee: U256::from(FEE),
             share: U256::from(SHARE),
             outcome,
@@ -476,6 +477,29 @@ async fn a_self_referral_and_a_refused_share_are_listed_without_a_delivery() {
             (CHAIN, DAVE, Some("dave_s"), Outcome::Refused, None),
             (CHAIN, ALICE, Some("alice_s2"), Outcome::SelfReferral, None),
         ]
+    );
+    suite.done();
+}
+
+/// A `BindFee` share of zero, at a share rate of zero, is paid with no
+/// escrow deposit: it is listed paid with no delivery. Break: pair every
+/// paid referral with a deposit, and the window fails as unpaired.
+#[tokio::test]
+async fn a_paid_share_of_zero_is_listed_without_a_delivery() {
+    let suite = Referrals::open().await;
+    suite.bind(CHAIN, 1, "alice_z", ALICE).await;
+    let mut events = Referred::unpaid(BOB, "bob_z", "alice_z", Outcome::Paid).events();
+    for event in &mut events {
+        if let NamesEvent::Referred { share, paid, .. } = event {
+            *share = U256::ZERO;
+            *paid = Some(U256::from(FEE));
+        }
+    }
+    suite.suite.apply_tx(2, events).await;
+
+    assert_eq!(
+        suite.referrals(ALICE).await.referrals.shape(),
+        [(CHAIN, BOB, Some("bob_z"), Outcome::Paid, None)]
     );
     suite.done();
 }

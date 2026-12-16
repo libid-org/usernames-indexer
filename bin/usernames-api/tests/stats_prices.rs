@@ -581,6 +581,7 @@ async fn fee_income_is_valued_at_the_coins_price() {
             referrer_platform_id: x.id(),
             platform_id: x.id(),
             handle_node: x.handle_node("sender").expect("a handle"),
+            paid: None,
             fee: ether(5),
             share: ether(1),
             outcome: Outcome::Paid,
