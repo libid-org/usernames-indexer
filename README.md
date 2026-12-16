@@ -629,7 +629,11 @@ registry's deployment block or from `START_BLOCK`. It refuses a registry
 whose `nodeKeyed()` does not answer true, and a database that applied
 another `001`. A database a later release migrated (0.19.1 and later apply
 `002` onward) is taken: 0.17.2 keeps indexing its chain on it, so chains
-move to the later release one at a time. This release's schema is one
+move to the later release one at a time. 0.17.1 and earlier refuse it, so
+every chain runs 0.17.2 before the first one moves. While releases are
+mixed, no chain changes a contract or its splitter: the replay that change
+starts clears the cross-chain rollups and folds every chain's journal with
+the replaying build's rule. This release's schema is one
 migration, `crates/usernames-core/migrations/001_schema.sql`; later releases
 change the tables with `002` onward on the same database, and never edit
 `001`. To reuse a refused database instead, stop every process
