@@ -578,7 +578,7 @@ impl<'a> Session<'a> {
 
     /// Catch up now and again every poll interval, until cancelled, while
     /// the logs of the splitters the list added are read beside it; they
-    /// are listed after the first poll that finds them read.
+    /// are listed at the start of the first poll that finds them read.
     async fn follow(mut self, cancel: &CancellationToken) -> anyhow::Result<()> {
         let interval = self.indexer.config.poll_interval;
         self.protocol = self
@@ -592,8 +592,10 @@ impl<'a> Session<'a> {
         let indexer = self.indexer;
         let mut reads = AddedReads::start(indexer, self.provider.clone()).await?;
         loop {
-            reads.beside(self.catch_up(cancel)).await?;
+            // Listed before the poll's windows, which read the protocol
+            // values the backfill withdrew.
             self.list_added(&mut reads.read).await?;
+            reads.beside(self.catch_up(cancel)).await?;
             let wait = cancel.run_until_cancelled(tokio::time::sleep(interval));
             if reads.beside(wait).await.is_none() {
                 return Ok(());
@@ -658,12 +660,21 @@ impl<'a> Session<'a> {
                     BackfillError::Window(error) => anyhow::Error::from(error),
                     error => anyhow::Error::from(error),
                 })?;
-        if withdrawn {
-            self.stale = true;
-            self.outdated = true;
-        }
         indexer.backfilled.store(true, Ordering::Relaxed);
         indexer.set_backfill_error(None);
+        if let Some(cursor) = cursor.filter(|_| withdrawn) {
+            self.stale = true;
+            self.outdated = true;
+            // Read again at once: the next window may be a block away.
+            if let Some(protocol) = self.read_protocol(cursor).await {
+                let mut window = writer.begin_window().await?;
+                window.set_protocol(&protocol).await?;
+                window.commit(cursor).await?;
+                self.protocol = Some(protocol);
+                self.stale = false;
+                self.outdated = false;
+            }
+        }
         tracing::info!(
             splitters = ?writer.added_splitters(),
             events = events.len(),
