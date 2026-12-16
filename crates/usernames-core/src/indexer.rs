@@ -169,10 +169,11 @@ impl Indexer {
     /// Apply `logs` — every watched log past the cursor through block
     /// `through`, in chain order — and commit them with the cursor, the
     /// chain's `final_block` and what `protocol` says of the stored protocol
-    /// values. The final block lands with a cursor: a steady poll's one
-    /// window reaches the target, at or past it, so a final read never sees
-    /// it ahead of the cursor; a catch-up of several windows is withheld
-    /// until its last one commits. An error leaves the
+    /// values. The final block lands with a cursor and never moves down while
+    /// the process runs: a steady poll's one window reaches the target, at or
+    /// past it, so a final read never sees it ahead of the cursor; a catch-up
+    /// of several windows is withheld until its last one commits, and a
+    /// rollback below it until the cursor is back. An error leaves the
     /// cursor where it was. Returns how many events were NEW — replayed
     /// journal rows are skipped by the window and not counted, so the
     /// caller's log line stays honest.

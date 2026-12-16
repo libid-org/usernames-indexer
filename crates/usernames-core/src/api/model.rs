@@ -147,10 +147,11 @@ pub struct ChainStatus {
     pub last_indexed_block: Option<u64>,
     /// The chain head as the indexer last saw it.
     pub chain_head_block: Option<u64>,
-    /// The newest block the chain's `FINALITY` rule called final, as of the
-    /// last committed window, or the last poll that had no window to commit:
-    /// `CONFIRMATIONS` behind the head under `count`, and no further than the
-    /// node's `safe` or `finalized` block under a tag. Absent after the
+    /// The highest block the chain's `FINALITY` rule called final that any
+    /// poll stored since the indexer process started: `CONFIRMATIONS` behind
+    /// the head under `count`, and no further than the node's `safe` or
+    /// `finalized` block under a tag. It can stand above the cursor after a
+    /// rollback until the cursor is back. Absent after the
     /// indexer starts until its first poll stores it: by a window, by a poll
     /// with none, or before the first window when the cursor stands at it or
     /// past it on a block the chain still holds.
