@@ -641,7 +641,11 @@ rollups and the users across every chain, and folds its journal again, page
 by page under its writer lease, with no replay; the other chains' journals
 fold those users again as far as their rollups hold them. A start after an
 older build, one without `chains.stats_rule`, claimed the chain folds again
-the same way, since that build folds by its own rule. A change to the tables is a new
+the same way, since that build folds by its own rule. The fold runs in the
+start, before the chain indexes again: its cursor waits while the journal
+folds, and `/v1/stats` and `/v1/stats/days` serve partial counts for that
+chain and across chains until it ends. A chain no indexer starts keeps the
+rollups the earlier rule folded. A change to the tables is a new
 migration after the last one, which the running database takes in place at
 the next start and which needs no bump (see **Database** under Deploying).
 A replay is only for data the index lacks; the change that needs one names
