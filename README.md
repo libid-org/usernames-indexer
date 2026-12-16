@@ -602,9 +602,9 @@ interleaving.
 Bump `SHAPE_VERSION` (in `db.rs`) when what the indexer writes changes but
 the tables do not, such as a fold rule or a new value in an existing column:
 the next start clears that chain's rows — co-tenant chains untouched — and
-replays it from the deployment block. A change to the tables is a change to
-migration `001`, which needs no bump: it starts a new database (see
-**Database** under Deploying). The stored version
+replays it from the deployment block. A change to the tables is a new
+migration after `001`, which needs no bump (see **Database** under
+Deploying). The stored version
 also lists every `KnownPlatform`, so a build that learns a platform replays
 too, and keeps that platform's disclosed text. Changing
 `IDENTITY_REGISTRY_ADDRESS`, `HANDLE_ESCROW_ADDRESS` or
@@ -629,10 +629,10 @@ registry's deployment block or from `START_BLOCK`. It refuses a registry
 whose `nodeKeyed()` does not answer true, and a database that applied
 another `001`. A database a later release migrated (0.19.1 and later apply
 `002` onward) is taken: 0.17.2 keeps indexing its chain on it, so chains
-move to the later release one at a time. The whole schema is one migration,
-`crates/usernames-core/migrations/001_schema.sql`: a release that changes it
-edits `001` and runs on a new empty database, where every chain replays from
-its deployment block. To reuse a refused database instead, stop every process
+move to the later release one at a time. This release's schema is one
+migration, `crates/usernames-core/migrations/001_schema.sql`; later releases
+change the tables with `002` onward on the same database, and never edit
+`001`. To reuse a refused database instead, stop every process
 on it and run `DROP SCHEMA names CASCADE; DROP TABLE _sqlx_migrations;`
 first; that keeps `pg_trgm`, which a least-privilege role cannot create.
 
