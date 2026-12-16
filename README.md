@@ -414,7 +414,9 @@ counts an account once in each period it was bound in. `transfers`, `newPeople` 
 `received` cost a sender only gas and one unit of any token, since a deposit
 may go to any handle; `joined`, `active`, `links`, `xAccounts`, `referrals`
 and `referredXAccounts` each need a bind. A payment between two wallets of one row is the person paying
-itself and does not count; neither do a referral splitter's deposits and
+itself and does not count, and a bind one of them referred to another is the
+person inviting itself and counts in neither `referrals` nor
+`referredXAccounts`; neither do a referral splitter's deposits and
 forwards on its own chain, which are `referrals`. Every payment counts, in any token and of
 any amount: a token anybody wrote and a payment of one unit cost only gas.
 No price or amount enters the answer, so a period's counts depend on the

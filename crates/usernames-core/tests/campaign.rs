@@ -71,6 +71,7 @@ const WALLET_HERE: u64 = 43228;
 const SPLITTER_THERE: u64 = 43229;
 const REFERRED_A: u64 = 43230;
 const REFERRED_B: u64 = 43241;
+const SELF_INVITE: u64 = 43242;
 
 /// What a proof reports for `handle` under user id `id`, read at `observed_at`.
 fn proof(handle: Handle, id: &'static str, observed_at: u64) -> Proof {
@@ -1148,6 +1149,63 @@ async fn one_invitee_on_two_chains_is_one_referred_x_account() {
         .try_into()
         .expect("one entry");
     assert_eq!((referrer.referrals, referrer.referred_x_accounts), (3, 1));
+}
+
+/// An invite between two wallets of one entry counts nowhere, as a share the
+/// escrow forwarded or one it held: the person invited itself.
+#[tokio::test]
+async fn an_invite_within_one_entry_counts_nowhere() {
+    let (mut campaign, pool) = Campaign::open(SELF_INVITE).await;
+    let chain = &mut campaign.chain;
+    let &[_, w1, w2, ..] = chain.node.accounts() else {
+        panic!("anvil has fewer than three accounts");
+    };
+    let (forwarded, held) = (
+        Handle(KnownPlatform::X, "self_invite_r"),
+        Handle(KnownPlatform::X, "self_invite_h"),
+    );
+    chain
+        .libid
+        .bind(
+            w1,
+            proof(forwarded, "7901", 1000),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    chain
+        .libid
+        .bind_referred(
+            w2,
+            proof(Handle(KnownPlatform::X, "self_invite_v"), "7902", 1000),
+            forwarded,
+            U256::from(BIND_FEE),
+        )
+        .await;
+    chain
+        .libid
+        .bind_referred(
+            w2,
+            proof(Handle(KnownPlatform::X, "self_invite_u"), "7903", 1000),
+            held,
+            U256::from(BIND_FEE),
+        )
+        .await;
+    chain.wait(100).await;
+    chain
+        .libid
+        .bind(w1, proof(held, "7904", 2000), Disclose::Name, U256::ZERO)
+        .await;
+    chain.libid.claim(w1, held).await;
+    chain.index(&pool).await;
+
+    let [apart, together] = campaign
+        .so_far(&[vec![w1], vec![w1, w2]])
+        .await
+        .try_into()
+        .expect("two entries");
+    assert_eq!((apart.referrals, apart.referred_x_accounts), (2, 2));
+    assert_eq!((together.referrals, together.referred_x_accounts), (0, 0));
 }
 
 /// Reach reads each chain apart: a rename on one chain retires the username
