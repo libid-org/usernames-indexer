@@ -16,7 +16,10 @@ use alloy::{
         U256,
         U512,
     },
-    providers::Provider,
+    providers::{
+        ext::AnvilApi,
+        Provider,
+    },
     rpc::types::Filter,
 };
 use sqlx::PgPool;
@@ -27,6 +30,7 @@ use usernames_core::{
             AddressHistory,
             AddressReferrals,
             AddressTotals,
+            ChainStats,
             DayActivity,
             Delivery,
             EscrowAmount,
@@ -95,6 +99,12 @@ const REPLACED_CHAIN: u64 = 43147;
 
 /// The chain where a splitter with past logs joins the list.
 const ADDED_CHAIN: u64 = 43241;
+
+/// The chain whose added splitter's backfill stops part way.
+const RESUMED_CHAIN: u64 = 43242;
+
+/// The chain whose backfilled rows are checked against a full replay.
+const REPLAYED_CHAIN: u64 = 43243;
 
 /// The two chains where one address is a wallet on the first and a splitter
 /// on the second.
@@ -757,6 +767,252 @@ async fn an_added_splitter_keeps_the_rows_and_backfills_its_own_logs() {
         (indexed.referral_splitter, indexed.bind_fee),
         (Some(new), Some(price))
     );
+}
+
+/// A process that stops part way through an added splitter's backfill, its
+/// first windows of logs read and none committed, leaves the chain as it
+/// was; the next start backfills from the splitter's start again and lists
+/// each row once, and a start after that backfills nothing.
+#[tokio::test]
+async fn a_backfill_stopped_part_way_runs_again_and_lists_each_row_once() {
+    let pool = db::connect_and_migrate(&database_url())
+        .await
+        .expect("database");
+    let mut chain = IndexedChain::start(&pool, RESUMED_CHAIN).await;
+    let &[_, alice, bob, carol, ..] = chain.node.accounts() else {
+        panic!("anvil has fewer than four accounts");
+    };
+    let x = KnownPlatform::X;
+    let fee = U256::from(BIND_FEE);
+    let proof = |handle, id| Proof {
+        handle,
+        id,
+        observed_at: 1000,
+    };
+    let alice_r = Handle(x, "alice_resume");
+    chain
+        .libid
+        .bind(alice, proof(alice_r, "111"), Disclose::Name, U256::ZERO)
+        .await;
+    chain
+        .libid
+        .bind_referred(bob, proof(Handle(x, "bob_resume"), "222"), alice_r, fee)
+        .await;
+    chain.libid.replace_splitter().await;
+    chain
+        .libid
+        .bind_referred(carol, proof(Handle(x, "carol_resume"), "333"), alice_r, fee)
+        .await;
+    // Blocks past the new splitter's last log, so its backfill reads several
+    // windows of three blocks.
+    chain
+        .node
+        .provider
+        .anvil_mine(Some(12), None)
+        .await
+        .expect("mine");
+    let new = *chain.libid.splitter.address();
+    let listed = chain.libid.contracts();
+    let (_, old) = listed
+        .referral_splitters
+        .all()
+        .split_last()
+        .expect("two splitters listed");
+    let without_new = Contracts {
+        referral_splitters: Splitters::try_from(old.to_vec()).expect("a list"),
+        ..listed.clone()
+    };
+    chain
+        .index_listing(&pool, indexer::Finality::Count, without_new)
+        .await;
+    let cursor = chain.store.cursor().await.expect("the cursor");
+    let last = cursor.expect("an indexed chain has a cursor");
+
+    let referrals = |pool: PgPool| async move {
+        let alices: AddressReferrals = pool
+            .get_on(
+                RESUMED_CHAIN as i64,
+                &format!("/v1/referrals/address/{alice}"),
+            )
+            .await
+            .answer();
+        alices.outcomes()
+    };
+    let history = |pool: PgPool| async move {
+        let entries: AddressHistory = pool
+            .get_on(
+                RESUMED_CHAIN as i64,
+                &format!("/v1/history/address/{carol}?limit=100"),
+            )
+            .await
+            .answer();
+        let keys: BTreeSet<(i64, i64)> = entries
+            .entries
+            .iter()
+            .map(|entry| (entry.block_number, entry.log_index))
+            .collect();
+        assert_eq!(keys.len(), entries.entries.len(), "no entry twice");
+        keys
+    };
+    let before = history(pool.clone()).await;
+
+    // The backfill's window holding the cursor is its last: held there, the
+    // windows before it are read and nothing is committed. Refused, it waits
+    // to read again, and the stop ends it.
+    let relay = Relay::start(chain.node.rpc()).await;
+    relay.hold_logs_of(last);
+    let following = chain
+        .follow_over(&pool, indexer::Finality::Count, relay.url())
+        .await;
+    relay.holding().await;
+    assert!(
+        relay.count("eth_getLogs") >= 2,
+        "the backfill read windows before the held one"
+    );
+    relay.refuse(true);
+    relay.release();
+    following.stop().await;
+    assert_eq!(
+        chain.store.cursor().await.expect("the cursor"),
+        cursor,
+        "the chain is not replayed"
+    );
+    assert_eq!(
+        referrals(pool.clone()).await,
+        [(bob, Outcome::Paid, Some(Delivery::Forwarded))],
+        "a backfill stopped part way lists nothing"
+    );
+    assert_eq!(history(pool.clone()).await, before);
+
+    chain.index(&pool).await;
+    let resumed = [
+        (carol, Outcome::Paid, Some(Delivery::Forwarded)),
+        (bob, Outcome::Paid, Some(Delivery::Forwarded)),
+    ];
+    assert_eq!(referrals(pool.clone()).await, resumed);
+    let after = history(pool.clone()).await;
+    assert!(before.is_subset(&after), "every row stays");
+    assert!(
+        after.len() > before.len(),
+        "carol's history gains the new splitter's logs"
+    );
+
+    let mut lease = chain.store.acquire_writer().await.expect("writer lease");
+    let writer = chain
+        .store
+        .prepare(&mut lease, &listed)
+        .await
+        .expect("the same list starts");
+    lease.release().await.expect("the lease releases");
+    assert!(
+        writer.added_splitters().is_empty(),
+        "a listed splitter is not backfilled again"
+    );
+    chain.index(&pool).await;
+    assert_eq!(referrals(pool.clone()).await, resumed);
+    assert_eq!(history(pool.clone()).await, after);
+    let status: Status = pool.get("/v1/status").await.answer();
+    let indexed = status
+        .chains
+        .into_iter()
+        .find(|c| c.chain_id == RESUMED_CHAIN as i64)
+        .expect("the indexed chain");
+    assert_eq!(indexed.referral_splitter, Some(new));
+}
+
+/// The rows and rollups an added splitter's backfill leaves equal those a
+/// clear and full replay with the same list leaves: every history, the
+/// referrals, `/v1/stats` and `/v1/stats/days`. The new splitter's fee counts
+/// as collected only once it is listed.
+#[tokio::test]
+async fn a_backfill_leaves_what_a_full_replay_of_the_same_list_leaves() {
+    let pool = db::connect_and_migrate(&database_url())
+        .await
+        .expect("database");
+    let mut chain = IndexedChain::start(&pool, REPLAYED_CHAIN).await;
+    let on = REPLAYED_CHAIN as i64;
+    let &[_, alice, bob, carol, ..] = chain.node.accounts() else {
+        panic!("anvil has fewer than four accounts");
+    };
+    let x = KnownPlatform::X;
+    let fee = U256::from(BIND_FEE);
+    let proof = |handle, id| Proof {
+        handle,
+        id,
+        observed_at: 1000,
+    };
+    let alice_r = Handle(x, "alice_replay");
+    chain
+        .libid
+        .bind(alice, proof(alice_r, "111"), Disclose::Name, U256::ZERO)
+        .await;
+    chain
+        .libid
+        .bind_referred(bob, proof(Handle(x, "bob_replay"), "222"), alice_r, fee)
+        .await;
+    chain.libid.replace_splitter().await;
+    let price = fee * U256::from(3u64);
+    chain.libid.set_bind_fee(price).await;
+    chain
+        .libid
+        .bind_referred(
+            carol,
+            proof(Handle(x, "carol_replay"), "333"),
+            alice_r,
+            price,
+        )
+        .await;
+    let listed = chain.libid.contracts();
+    let (_, old) = listed
+        .referral_splitters
+        .all()
+        .split_last()
+        .expect("two splitters listed");
+    let without_new = Contracts {
+        referral_splitters: Splitters::try_from(old.to_vec()).expect("a list"),
+        ..listed.clone()
+    };
+    chain
+        .index_listing(&pool, indexer::Finality::Count, without_new)
+        .await;
+
+    // A router per read: each holds its own stats cache.
+    let read = |pool: PgPool| async move {
+        let api = AppState::new(Store::new(pool.clone())).router();
+        let stats = api.stats().await.chain(on);
+        let days: Vec<DayActivity> = api.days(Some(on)).await;
+        let referrals: AddressReferrals = pool
+            .get_on(on, &format!("/v1/referrals/address/{alice}"))
+            .await
+            .answer();
+        let mut histories = Vec::new();
+        for of in [alice, bob, carol] {
+            let history: AddressHistory = pool
+                .get_on(on, &format!("/v1/history/address/{of}?limit=100"))
+                .await
+                .answer();
+            histories.push(history);
+        }
+        (stats, days, referrals, histories)
+    };
+    let (unlisted, ..) = read(pool.clone()).await;
+
+    chain.index(&pool).await;
+    let backfilled = read(pool.clone()).await;
+    let collected = |stats: &ChainStats| stats.total.fee_income.collected.count;
+    assert_eq!(
+        collected(&backfilled.0),
+        collected(&unlisted) + 1,
+        "carol's fee counts once the new splitter is listed"
+    );
+
+    chain.store.forget().await;
+    chain.index(&pool).await;
+    let replayed = read(pool.clone()).await;
+    assert_eq!(backfilled.0, replayed.0, "/v1/stats");
+    assert_eq!(backfilled.1, replayed.1, "/v1/stats/days");
+    assert_eq!(backfilled.2, replayed.2, "the referrals");
+    assert_eq!(backfilled.3, replayed.3, "the histories");
 }
 
 /// A splitter is followed only beside the escrow it pays through, of the
