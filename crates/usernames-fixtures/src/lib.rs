@@ -215,7 +215,9 @@ pub trait Sessions {
     fn named(&self, application: &str) -> impl Future<Output = PgPool> + Send;
 
     /// Return once a session of this database named `waiting` waits on a lock
-    /// a session named `blocker` holds. Postgres announces no lock wait, so
+    /// a session named `blocker` holds, directly or behind other sessions
+    /// waiting on it: another suite's statement can queue for that lock
+    /// first, as a start clearing every chain's rollups does. Postgres announces no lock wait, so
     /// this reads `pg_stat_activity` every few milliseconds, for at most five
     /// seconds.
     fn waits_on(&self, waiting: &str, blocker: &str) -> impl Future<Output = ()> + Send;

@@ -178,10 +178,11 @@ pub const STATS_PAGE_END: &str = include_str!("../../sql/stats_page_end.sql");
 pub const STATS_BACKFILL: &str = include_str!("../../sql/stats_backfill.sql");
 pub const STATS_BACKFILLED: &str = include_str!("../../sql/stats_backfilled.sql");
 pub const STATS_FOLDED: &str = include_str!("../../sql/stats_folded.sql");
+/// A chain's journal folded again under another fold rule.
+pub const STATS_REFOLD: &str = include_str!("../../sql/stats_refold.sql");
 /// One chain's rollups and the users across every chain, and the chains
 /// whose journals count those users again.
 pub const STATS_CLEAR: &str = include_str!("../../sql/stats_clear.sql");
-pub const STATS_CLEAR_EVERY: &str = include_str!("../../sql/stats_clear_every.sql");
 pub const STATS_REFOLDS: &str = include_str!("../../sql/stats_refolds.sql");
 /// The bound handle nodes; the caller bounds them by a referral code's prefix
 /// and takes two.

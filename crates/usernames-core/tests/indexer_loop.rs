@@ -43,6 +43,7 @@ use usernames_core::{
     },
     db::{
         self,
+        sql,
         ChainState,
         ChainStore,
         ChainWriter,
@@ -370,9 +371,9 @@ async fn a_final_read_during_a_poll_answers_from_the_last_commit() {
     let running = chain.run(chain.config(0));
     chain.wait_for_index(first).await;
 
-    // The chain's users total is held, so a window that folds a bind waits
-    // on it with the window open.
-    let hold = Hold::of_users(&chain, CHAIN_ID).await;
+    // The rollups are held, so a window that folds a bind waits on them with
+    // the window open.
+    let hold = Hold::of_rollups(&chain).await;
     let second = chain.bind("bob", bob).await;
     hold.waited_on(&chain, CHAIN_ID).await;
 
@@ -398,7 +399,7 @@ async fn a_final_read_during_a_catch_up_withholds_the_chain() {
 
     // Bob binds past a window of empty blocks: the poll's first window
     // commits, and its second, with bob's bind, waits on the hold.
-    let hold = Hold::of_users(&chain, CHAIN_ID).await;
+    let hold = Hold::of_rollups(&chain).await;
     chain.relay.pin_latest(Some(chain.head().await));
     chain.mine(6).await;
     let second = chain.bind("bob", bob).await;
@@ -484,24 +485,25 @@ async fn a_restart_on_a_replaced_cursor_block_withholds_the_chain() {
     chain.stop(running).await;
 }
 
-/// A session holding a chain's users total, as a fold writing it does until
-/// it commits: the next window that folds a bind waits on it, open.
+/// A session holding the rollups, as a clear of them does until it commits:
+/// the next window that folds a bind waits on it, open. Held through the
+/// clear's lock rather than a rollup row, which another suite's start can
+/// clear meanwhile.
 struct Hold {
     tx: sqlx::Transaction<'static, sqlx::Postgres>,
 }
 
 impl Hold {
-    const SESSION: &str = "hold of the chain's users total";
+    const SESSION: &str = "hold of the rollups";
 
-    /// Chain `chain_id`'s users total, held.
-    async fn of_users(chain: &Chain, chain_id: u64) -> Self {
+    /// The rollups, held.
+    async fn of_rollups(chain: &Chain) -> Self {
         let holding = chain.pool.named(Self::SESSION).await;
         let mut tx = holding.begin().await.expect("a transaction");
-        sqlx::query(include_str!("sql/hold_chain_users.sql"))
-            .bind(chain_id as i64)
-            .fetch_one(&mut *tx)
+        sqlx::query(sql::STATS_CLEAR_LOCK)
+            .execute(&mut *tx)
             .await
-            .expect("the chain's users total is held");
+            .expect("the rollups are held");
         Self { tx }
     }
 
@@ -781,16 +783,15 @@ async fn a_window_aborted_in_its_fold_is_retried_and_counts_once() {
     let running = chain.run(chain.config(0));
     chain.wait_for_index(first).await;
 
-    // The chain's users total is held, so the next window's fold waits on
-    // it; the wait is cancelled, which fails the window as a deadlock does.
-    const HOLD: &str = "hold of the chain's users total";
+    // The rollups are held, so the next window's fold waits on them; the
+    // wait is cancelled, which fails the window as a deadlock does.
+    const HOLD: &str = "hold of the rollups";
     let holding = chain.pool.named(HOLD).await;
     let mut hold = holding.begin().await.expect("a transaction");
-    sqlx::query(include_str!("sql/hold_chain_users.sql"))
-        .bind(CHAIN_ID as i64)
-        .fetch_one(&mut *hold)
+    sqlx::query(sql::STATS_CLEAR_LOCK)
+        .execute(&mut *hold)
         .await
-        .expect("the chain's users total is held");
+        .expect("the rollups are held");
     let second = chain.bind("bob", bob).await;
     let indexer = Chain::indexer_session(CHAIN_ID);
     chain.pool.waits_on(&indexer, HOLD).await;
@@ -800,7 +801,7 @@ async fn a_window_aborted_in_its_fold_is_retried_and_counts_once() {
         .fetch_one(&chain.pool)
         .await
         .expect("the window's wait is cancelled");
-    assert!(cancelled, "the window waited on the chain's users total");
+    assert!(cancelled, "the window waited on the rollups");
     hold.rollback().await.expect("the hold ends");
     chain.wait_for_index(second).await;
 
