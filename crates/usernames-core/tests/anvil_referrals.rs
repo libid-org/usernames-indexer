@@ -694,15 +694,20 @@ async fn an_added_splitter_keeps_the_rows_and_backfills_its_own_logs() {
         "the rows stay"
     );
 
-    // A process that stops before its backfill commits leaves the chain as
-    // it was; the next start backfills again.
+    // A refused read is read again in place, and nothing commits until the
+    // backfill does.
     let relay = Relay::start(chain.node.rpc()).await;
     relay.refuse(true);
-    let following = chain
+    let latest = chain
+        .node
+        .provider
+        .get_block_number()
+        .await
+        .expect("latest");
+    let mut following = chain
         .follow_over(&pool, indexer::Finality::Count, relay.url())
         .await;
-    relay.called("eth_getLogs", 1).await;
-    following.stop().await;
+    relay.called("eth_getLogs", 2).await;
     assert_eq!(chain.store.cursor().await.expect("the cursor"), cursor);
     assert_eq!(
         referrals(pool.clone()).await,
@@ -710,8 +715,9 @@ async fn an_added_splitter_keeps_the_rows_and_backfills_its_own_logs() {
         "a backfill that did not finish lists nothing"
     );
     assert_eq!(history(pool.clone(), carol).await, before);
-
-    chain.index(&pool).await;
+    relay.refuse(false);
+    following.watch.cursor_at(latest).await;
+    following.stop().await;
     assert_eq!(
         referrals(pool.clone()).await,
         [
