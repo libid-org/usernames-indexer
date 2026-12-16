@@ -113,6 +113,10 @@ const SLOW_CHAIN: u64 = 43244;
 /// The chain stopped while an added splitter's backfill read waits.
 const CANCELLED_CHAIN: u64 = 43245;
 
+/// The chain whose added splitter is read from an endpoint behind the
+/// cursor.
+const LAGGING_CHAIN: u64 = 43247;
+
 /// The chain indexed from a set start block.
 const STARTED_CHAIN: u64 = 43246;
 
@@ -727,7 +731,8 @@ async fn an_added_splitter_keeps_the_rows_and_backfills_its_own_logs() {
     let mut following = chain
         .follow_over(&pool, indexer::Finality::Count, relay.url())
         .await;
-    relay.called("eth_getLogs", 2).await;
+    // The head read before the logs, refused, is read again.
+    relay.called("eth_getBlockByNumber", 2).await;
     assert_eq!(chain.store.cursor().await.expect("the cursor"), cursor);
     assert_eq!(
         referrals(pool.clone()).await,
@@ -1810,4 +1815,110 @@ async fn a_paid_bind_naming_the_zero_node_is_held_under_it() {
             .collect::<Vec<_>>(),
         [(carol, Outcome::Paid, Some(Delivery::Held), share())]
     );
+}
+
+/// An endpoint whose head is behind the cursor answers the blocks it lacks
+/// with no logs: the added splitter's reads wait for it to catch up, showing
+/// why, and then list its referral.
+#[tokio::test]
+async fn an_added_splitter_waits_for_an_endpoint_behind_the_cursor() {
+    let pool = db::connect_and_migrate(&database_url())
+        .await
+        .expect("database");
+    let mut chain = IndexedChain::start(&pool, LAGGING_CHAIN).await;
+    let &[_, alice, bob, carol, ..] = chain.node.accounts() else {
+        panic!("anvil has fewer than four accounts");
+    };
+    let x = KnownPlatform::X;
+    let fee = U256::from(BIND_FEE);
+    let proof = |handle, id| Proof {
+        handle,
+        id,
+        observed_at: 1000,
+    };
+    let alice_r = Handle(x, "alice_lag");
+    chain
+        .libid
+        .bind(alice, proof(alice_r, "111"), Disclose::Name, U256::ZERO)
+        .await;
+    chain
+        .libid
+        .bind_referred(bob, proof(Handle(x, "bob_lag"), "222"), alice_r, fee)
+        .await;
+    chain.libid.replace_splitter().await;
+    chain
+        .libid
+        .bind_referred(carol, proof(Handle(x, "carol_lag"), "333"), alice_r, fee)
+        .await;
+    let provider = &chain.node.provider;
+    let carols = provider.get_block_number().await.expect("carol's block");
+    let listed = chain.libid.contracts();
+    let (_, old) = listed
+        .referral_splitters
+        .all()
+        .split_last()
+        .expect("two splitters listed");
+    let without_new = Contracts {
+        referral_splitters: Splitters::try_from(old.to_vec()).expect("a list"),
+        ..listed.clone()
+    };
+    chain
+        .index_listing(&pool, indexer::Finality::Count, without_new)
+        .await;
+    assert!(
+        chain
+            .store
+            .cursor()
+            .await
+            .expect("the cursor")
+            .is_some_and(|cursor| cursor >= carols),
+        "carol's referral is behind the cursor"
+    );
+    let referrals = |pool: PgPool| async move {
+        let alices: AddressReferrals = pool
+            .get_on(
+                LAGGING_CHAIN as i64,
+                &format!("/v1/referrals/address/{alice}"),
+            )
+            .await
+            .answer();
+        alices.outcomes()
+    };
+    let bobs = [(bob, Outcome::Paid, Some(Delivery::Forwarded))];
+    assert_eq!(referrals(pool.clone()).await, bobs);
+
+    let relay = Relay::start(chain.node.rpc()).await;
+    relay.lag(Some(carols - 1));
+    let mut following = chain
+        .follow_over(&pool, indexer::Finality::Count, relay.url())
+        .await;
+    let waiting = following
+        .watch
+        .until(|state| state.window_error.is_some())
+        .await;
+    assert!(
+        waiting
+            .window_error
+            .is_some_and(|error| error.contains("behind the cursor")),
+        "the wait shows why"
+    );
+    assert_eq!(
+        referrals(pool.clone()).await,
+        bobs,
+        "nothing is listed from an endpoint behind the cursor"
+    );
+
+    relay.lag(None);
+    let listed_both = [
+        (carol, Outcome::Paid, Some(Delivery::Forwarded)),
+        (bob, Outcome::Paid, Some(Delivery::Forwarded)),
+    ];
+    tokio::time::timeout(PATIENCE, async {
+        while referrals(pool.clone()).await != listed_both {
+            following.watch.next().await;
+        }
+    })
+    .await
+    .expect("carol's referral is listed once the endpoint catches up");
+    following.stop().await;
 }
