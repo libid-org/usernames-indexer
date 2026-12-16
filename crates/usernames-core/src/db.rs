@@ -44,6 +44,7 @@ use sqlx::{
 use crate::{
     chain::{
         Contracts,
+        Splitter,
         Splitters,
     },
     ens::ChainName,
@@ -565,6 +566,32 @@ pub enum WindowError {
     Db(#[from] sqlx::Error),
 }
 
+/// Why the added splitters' backfill did not commit; the chain is as it was.
+#[derive(Debug, thiserror::Error)]
+pub enum BackfillError {
+    /// The window could not open, or this writer may no longer write the
+    /// chain.
+    #[error(transparent)]
+    Window(#[from] WindowError),
+    /// A write failed, or the journal did not rebuild.
+    #[error(transparent)]
+    Apply(#[from] ApplyError),
+    /// The cursor moved after it was read: the logs read stop short of it.
+    #[error("the cursor moved from {read:?} to {stored:?} while the added splitters' logs were read")]
+    CursorMoved {
+        /// The cursor the logs were read up to.
+        read: Option<u64>,
+        /// The cursor the chain's row holds.
+        stored: Option<u64>,
+    },
+}
+
+impl From<sqlx::Error> for BackfillError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Apply(error.into())
+    }
+}
+
 /// Why a writer lease is lost. Either way another instance may take the
 /// chain, and this one is no longer its writer.
 #[derive(Debug, thiserror::Error)]
@@ -764,9 +791,14 @@ impl ChainStore {
                 Some(_) => {}
             }
         }
+        // A list that keeps every indexed splitter at its start and adds
+        // others keeps the rows: the writer backfills each added one's logs
+        // before its first window ([`ChainWriter::backfill`]).
         if known.indexer_version.as_deref() == Some(INDEXER_VERSION.as_str())
             && same_contracts
-            && known_splitters == splitters
+            && known_splitters
+                .iter()
+                .all(|known| splitters.contains(known))
         {
             // A writer of a release before 002, still running when 002
             // applied, left out or kept the block of the handles it wrote,
@@ -817,10 +849,18 @@ impl ChainStore {
                     "the journal is folded into the stats rollups"
                 );
             }
+            let added = contracts
+                .referral_splitters
+                .all()
+                .iter()
+                .filter(|s| !known_splitters.iter().any(|(known, _)| *known == s.address))
+                .copied()
+                .collect();
             return Ok(ChainWriter {
                 store: self.clone(),
                 writer,
                 splitters: contracts.referral_splitters.clone(),
+                added,
             });
         }
         tracing::warn!(
@@ -884,6 +924,7 @@ impl ChainStore {
             store: self.clone(),
             writer,
             splitters: contracts.referral_splitters.clone(),
+            added: Vec::new(),
         })
     }
 
@@ -1079,9 +1120,55 @@ pub struct ChainWriter {
     /// The referral splitters the chain's rows list, whose escrow deposits
     /// pair with their referrals.
     splitters: Splitters,
+    /// The splitters the list adds to the ones the chain's rows were read
+    /// from, until [`Self::backfill`] lists them.
+    added: Vec<Splitter>,
 }
 
 impl ChainWriter {
+    /// The splitters the list adds to an indexed chain, each of whose logs
+    /// up to the cursor [`Self::backfill`] takes in before the first window.
+    pub fn added_splitters(&self) -> &[Splitter] {
+        &self.added
+    }
+
+    /// List the added splitters beside the chain's rows, with `events`, the
+    /// logs they emitted from their starts through `cursor`, in chain order:
+    /// their journal rows, every projection and the stats rollups rebuilt
+    /// from the journal so the escrow deposits they sent pair with their
+    /// referrals, and the protocol values withdrawn when one started by the
+    /// cursor, so the next read names its bind fee. One transaction: a
+    /// process that dies before it commits leaves the chain as it was, and
+    /// the next start backfills again. Refused when the cursor moved since
+    /// `cursor` was read. Returns whether the protocol values were
+    /// withdrawn.
+    pub async fn backfill(
+        &self,
+        cursor: Option<u64>,
+        events: &[(NamesEvent, LogPosition)],
+    ) -> Result<bool, BackfillError> {
+        let mut window = self.begin_window().await?;
+        let (addresses, starts): (Vec<Vec<u8>>, Vec<i64>) = self
+            .added
+            .iter()
+            .map(|s| {
+                (
+                    s.address.to_vec(),
+                    i64::try_from(s.from_block).unwrap_or(i64::MAX),
+                )
+            })
+            .unzip();
+        sqlx::query(sql::SET_SPLITTERS)
+            .bind(self.store.chain_id)
+            .bind(addresses)
+            .bind(starts)
+            .execute(&mut *window.tx)
+            .await?;
+        let started = cursor
+            .is_some_and(|cursor| self.added.iter().any(|s| s.from_block <= cursor));
+        window.backfill(cursor, events, started).await
+    }
+
     /// The chain this writer writes, for reading it.
     pub fn store(&self) -> &ChainStore {
         &self.store
@@ -1456,6 +1543,46 @@ impl Window {
             .execute(&mut *self.tx)
             .await?;
         Ok(self.tx.commit().await?)
+    }
+
+    /// Take in the logs splitters added to an indexed chain emitted through
+    /// `cursor`, as [`ChainWriter::backfill`] does, and commit. With rows to
+    /// take in, the journal gains theirs and everything is rebuilt from it,
+    /// by a rollback to the cursor, which also withdraws the protocol values;
+    /// without, the values are withdrawn when `started`. Returns whether
+    /// they were withdrawn.
+    async fn backfill(
+        mut self,
+        cursor: Option<u64>,
+        events: &[(NamesEvent, LogPosition)],
+        started: bool,
+    ) -> Result<bool, BackfillError> {
+        let stored: Option<i64> = sqlx::query_scalar(sql::CHAIN_CURSOR)
+            .bind(self.chain_id)
+            .fetch_one(&mut *self.tx)
+            .await?;
+        let stored = stored.and_then(|cursor| u64::try_from(cursor).ok());
+        if stored != cursor {
+            return Err(BackfillError::CursorMoved {
+                read: cursor,
+                stored,
+            });
+        }
+        let Some(cursor) = cursor.filter(|_| !events.is_empty()) else {
+            if started {
+                self.clear_protocol().await?;
+            }
+            self.tx.commit().await?;
+            return Ok(started);
+        };
+        for (event, pos) in events {
+            let at = Position::of(pos)?;
+            let involvement = self.involvement(event, &at).await?;
+            let row = EventColumns::of(event, involvement.handle_node)?;
+            row.journal(&mut self.tx, self.chain_id, &at).await?;
+        }
+        self.roll_back(cursor).await?;
+        Ok(true)
     }
 
     /// Apply a journaled event's projection writes again, as a rollback

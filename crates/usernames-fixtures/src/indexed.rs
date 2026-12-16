@@ -17,6 +17,7 @@ use sqlx::PgPool;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use usernames_core::{
+    chain::Contracts,
     db::{
         ChainStore,
         Superseded,
@@ -72,8 +73,22 @@ impl IndexedChain {
 
     /// As [`IndexedChain::index`], under `finality`.
     pub async fn index_under(&self, pool: &PgPool, finality: indexer::Finality) {
+        self.index_listing(pool, finality, self.libid.contracts())
+            .await;
+    }
+
+    /// As [`IndexedChain::index`], under `finality`, following `contracts`
+    /// in place of the ones deployed: a list without a splitter the chain
+    /// runs, say.
+    pub async fn index_listing(
+        &self,
+        pool: &PgPool,
+        finality: indexer::Finality,
+        contracts: Contracts,
+    ) {
         let latest = self.node.provider.get_block_number().await.expect("latest");
-        let mut following = self.follow(pool, finality).await;
+        let rpc = self.node.rpc().try_into().expect("anvil serves http");
+        let mut following = self.follow_listing(pool, finality, rpc, contracts).await;
         following.watch.cursor_at(latest).await;
         following.stop().await;
     }
@@ -94,12 +109,23 @@ impl IndexedChain {
         finality: indexer::Finality,
         rpc: indexer::RpcUrl,
     ) -> Following {
+        self.follow_listing(pool, finality, rpc, self.libid.contracts())
+            .await
+    }
+
+    /// As [`IndexedChain::follow_over`], following `contracts`.
+    async fn follow_listing(
+        &self,
+        pool: &PgPool,
+        finality: indexer::Finality,
+        rpc: indexer::RpcUrl,
+        contracts: Contracts,
+    ) -> Following {
         self.node
             .provider
             .anvil_mine(Some(1), None)
             .await
             .expect("mine");
-        let contracts = self.libid.contracts();
         let mut lease = self.store.acquire_writer().await.expect("writer lease");
         let writer = self
             .store
