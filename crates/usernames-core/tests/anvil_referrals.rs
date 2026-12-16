@@ -897,15 +897,18 @@ async fn a_backfill_stopped_part_way_runs_again_and_lists_each_row_once() {
     following.watch.cursor_at(last + 1).await;
     relay.hold_logs_of(last);
     relay.slow_logs_of(None);
-    relay.holding().await;
+    tokio::time::timeout(PATIENCE, relay.holding())
+        .await
+        .expect("the backfill reaches the held window");
     let backfill_reads = relay
         .logs_from(new)
         .into_iter()
         .filter(|&from| from <= last)
         .count();
+    // The held window is counted with those before it.
     assert!(
         backfill_reads >= 2,
-        "the backfill read windows before the held one"
+        "the backfill read a window before the held one"
     );
     relay.refuse(true);
     relay.release();
