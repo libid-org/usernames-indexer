@@ -449,10 +449,12 @@ impl Libid {
     }
 
     /// Multicall3 binds each proof in turn, in one transaction `sender`
-    /// sends, as a contract wallet's batch does: the stub reports each
-    /// proof's account just before its bind, and a proof with a referrer and
-    /// fee binds through the splitter as [`Libid::bind_referred`] does. The
-    /// block it landed in.
+    /// sends, and holds every one, as a contract wallet holds its batch's
+    /// binds: the stub reports each proof's account just before its bind, and
+    /// a proof with a referrer and fee binds through the splitter as
+    /// [`Libid::bind_referred`] does. Multicall3 has one address on every
+    /// chain and suite, so no test reads activity for it. The block it landed
+    /// in.
     pub async fn bind_in_one_transaction(
         &mut self,
         sender: Address,
