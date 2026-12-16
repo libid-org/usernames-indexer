@@ -27,7 +27,7 @@ CREATE TABLE names.blocks (
 -- write it. NULL on a row a 0.17 writer, which knows no block, added after
 -- this migration, and never final; an earlier block on one it rebound or
 -- retired. The indexer fills its own chain's at start
--- (fill_null_handle_blocks.sql, fill_handle_blocks.sql).
+-- (fill_handle_blocks.sql).
 ALTER TABLE names.handles
     ADD COLUMN block BIGINT CHECK (block >= 0);
 
@@ -41,8 +41,3 @@ FROM (
 ) AS last
 WHERE handle.chain_id = last.chain_id
   AND handle.handle_node = last.handle_node;
-
--- The rows the indexer's start fills, empty once every writer knows blocks.
-CREATE INDEX handles_null_block_idx
-    ON names.handles (chain_id, handle_node)
-    WHERE block IS NULL;

@@ -663,9 +663,9 @@ in place, with no replay. An applied migration never changes. Chains upgrade
 one at a time: a migration leaves tables the previous release's indexer can
 still write, and an indexer takes a database a later release migrated, so
 the first upgraded chain migrates the database while the others keep
-running. What an older indexer leaves out of a row it writes, its chain's
-first start on the new release sets: from 0.19.1, the `block` of each handle
-a 0.17 indexer added or changed after `002`. Images up to 0.18.1 refuse a
+running. What an older indexer leaves out of a row it writes, every start of
+its chain on the new release sets: from 0.19.1, the `block` of each handle
+an indexer before 0.19.1 added or changed after `002`. Images up to 0.18.1 refuse a
 database that applied a migration they lack, and 0.19.0 carries another
 `002`, so none of them starts on a database 0.19.1 migrated: the way back
 from a bad migration is a release that fixes forward, or the database

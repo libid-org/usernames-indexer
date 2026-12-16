@@ -410,8 +410,10 @@ async fn handles_v0_17_1_added_after_002_take_their_blocks_at_the_chain_s_first_
 
 /// A v0.17.1 rebind after 002 updates the row and keeps its earlier block,
 /// so a final read would serve the new bind as final at the old block. The
-/// chain's first start on this build sets the block of the newest bind.
-/// Break: fill only the handles with no block.
+/// chain's next start on this build sets the block of the newest bind, also
+/// where a poll of this build had set the chain's final block before it
+/// (lead-2 on 134). Break: fill only the handles with no block, or choose the
+/// fill by the final block.
 #[tokio::test]
 async fn a_rebind_v0_17_1_wrote_after_002_takes_its_block_at_the_chain_s_first_start() {
     let db = Empty::open("usernames_migrations_rebind_after").await;
@@ -422,6 +424,11 @@ async fn a_rebind_v0_17_1_wrote_after_002_takes_its_block_at_the_chain_s_first_s
         .await
         .expect("v0.17.1's index");
     MIGRATOR.run(&pool).await.expect("the upgrade");
+    ChainStore::new(pool.clone(), UPGRADED_CHAIN)
+        .writer()
+        .await
+        .set_chain_final(9)
+        .await;
     let (node, platform, holder, id_node, observed_at, ceremony): (
         Vec<u8>,
         Vec<u8>,
