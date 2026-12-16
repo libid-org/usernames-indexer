@@ -14,6 +14,10 @@ pub mod rpc;
 
 use std::{
     num::NonZeroUsize,
+    sync::atomic::{
+        AtomicBool,
+        Ordering,
+    },
     time::Duration,
 };
 
@@ -133,8 +137,21 @@ enum Fetched {
     /// Committed, with this many new events.
     Committed(usize),
     /// Not fetched: a reorg found after its hash was read rolled the chain
-    /// back to this block.
-    RolledBack(u64),
+    /// back.
+    RolledBack,
+}
+
+/// What a comparison of the kept hashes with the chain found.
+enum Fork {
+    /// The newest kept block is still the chain's.
+    Held,
+    /// The head stands below the newest kept block, so that block went
+    /// uncompared: an older kept block matched, or none stands at or below
+    /// the head.
+    Behind,
+    /// A reorg replaced kept blocks; the chain is rolled back to the newest
+    /// one it still holds.
+    RolledBack,
 }
 
 /// What a window writes of the stored protocol values.
@@ -154,6 +171,10 @@ pub struct Indexer {
     writer: ChainWriter,
     rpc: RpcUrl,
     config: IndexerConfig,
+    /// A stop for a replay failed to withdraw the final block: each poll
+    /// tries again, as one whose head stands below every kept block never
+    /// reaches the stop.
+    clear_pending: AtomicBool,
 }
 
 impl Indexer {
@@ -163,17 +184,30 @@ impl Indexer {
             writer,
             rpc,
             config,
+            clear_pending: AtomicBool::new(false),
         }
+    }
+
+    /// Withdraw the final block of a chain that needs a replay; a failure
+    /// is logged and left pending for the next poll.
+    async fn withdraw_final(&self) {
+        let cleared = self.writer.clear_chain_final().await;
+        if let Err(error) = &cleared {
+            tracing::warn!(%error, "failed to withdraw the final block of a chain that needs a replay");
+        }
+        self.clear_pending
+            .store(cleared.is_err(), Ordering::Relaxed);
     }
 
     /// Apply `logs` — every watched log past the cursor through block
     /// `through`, in chain order — and commit them with the cursor, the
     /// chain's `final_block` and what `protocol` says of the stored protocol
-    /// values. The final block lands with a cursor: a steady poll's one
-    /// window reaches the target, at or past it, so a final read never sees
-    /// it ahead of the cursor; a catch-up of several windows is withheld
-    /// until its last one commits. An error leaves the
-    /// cursor where it was. Returns how many events were NEW — replayed
+    /// values. The final block lands with a cursor, and a write never lowers
+    /// it: a steady poll's one window reaches the target, at or past it, so a
+    /// final read never sees it ahead of the cursor; a catch-up of several
+    /// windows is withheld until its last one commits. A rollback below it
+    /// clears it, and the next window stores the node's value. An error
+    /// leaves the cursor where it was. Returns how many events were NEW — replayed
     /// journal rows are skipped by the window and not counted, so the
     /// caller's log line stays honest.
     async fn commit(
@@ -366,6 +400,9 @@ impl<'a> Session<'a> {
     async fn catch_up(&mut self, cancel: &CancellationToken) -> anyhow::Result<()> {
         let indexer = self.indexer;
         let config = &indexer.config;
+        if indexer.clear_pending.load(Ordering::Relaxed) {
+            indexer.withdraw_final().await;
+        }
         let (head, tagged, mut from) = tokio::try_join!(
             Head::latest(&self.provider),
             config.finality.tagged(&self.provider),
@@ -403,9 +440,19 @@ impl<'a> Session<'a> {
                 target,
                 final_block,
             );
+        // A poll with no window stores the final block only over a cursor
+        // whose newest kept hash the chain still holds: a head below it, a
+        // lagging endpoint after a stop for a replay say, vouches for nothing.
+        // A rollback ends the poll: its head and final block are the
+        // replaced fork's, and a window storing that block would serve the
+        // new fork's blocks below it as final. The next poll reads both
+        // again.
+        let mut vouched_cursor = true;
         if !first_keeps {
-            if let Some(fork) = self.fork(&head).await? {
-                from = fork + 1;
+            match self.fork(&head).await? {
+                Fork::Held => {}
+                Fork::Behind => vouched_cursor = false,
+                Fork::RolledBack => return Ok(()),
             }
         }
         // `head` is how far the chain has grown, `target` how far this loop
@@ -422,8 +469,10 @@ impl<'a> Session<'a> {
             // it, and so at the final block or past it. A chain with no
             // cursor yet starts past the target, and reads as final nowhere
             // until a window commits one.
-            indexer.writer.set_chain_final(final_block).await;
-            self.final_stored = true;
+            if vouched_cursor {
+                indexer.writer.set_chain_final(final_block).await;
+                self.final_stored = true;
+            }
         } else if !self.final_stored {
             match self.restore_final(&head, final_block).await {
                 Ok(()) => self.final_stored = true,
@@ -452,7 +501,7 @@ impl<'a> Session<'a> {
                     from = to + 1;
                     self.final_stored = true;
                 }
-                Fetched::RolledBack(fork) => from = fork + 1,
+                Fetched::RolledBack => break,
             }
         }
         indexer.writer.set_window_error(None).await;
@@ -463,9 +512,9 @@ impl<'a> Session<'a> {
     }
 
     /// Fetch blocks `from..=to` and commit them with the cursor and
-    /// `final_block`, and how many events were new; or, when the window keeps a hash, the block a reorg
-    /// found after that hash was read rolled the chain back to, with nothing
-    /// fetched. An event that can change a protocol value marks the
+    /// `final_block`, and how many events were new; or, when the window
+    /// keeps a hash, that a reorg found after that hash was read rolled the
+    /// chain back, with nothing fetched. An event that can change a protocol value marks the
     /// values stale, and the window that reaches `target` reads them again
     /// at its end, which takes in every change before it: a replay reads
     /// once, at the head, not at blocks an endpoint may no longer hold. The
@@ -486,8 +535,8 @@ impl<'a> Session<'a> {
         let hash = match keep_hash {
             Some(head) => {
                 let hash = self.held_hash(head, to).await?;
-                if let Some(fork) = self.fork(head).await? {
-                    return Ok(Fetched::RolledBack(fork));
+                if let Fork::RolledBack = self.fork(head).await? {
+                    return Ok(Fetched::RolledBack);
                 }
                 Some(hash)
             }
@@ -601,17 +650,19 @@ impl<'a> Session<'a> {
     }
 
     /// Compare the newest kept hash with the chain, and on a difference walk
-    /// the older kept hashes back to the newest the chain still has, roll the
-    /// chain back to it, and return it: the cycle indexes again from the block
-    /// after it. A cycle whose newest kept block is still the chain's makes no
-    /// call when the head is that block or the next one, and one otherwise.
+    /// the older kept hashes back to the newest the chain still has and roll
+    /// the chain back to it: the next poll indexes again from the block after
+    /// it. A chain that replaced every kept block also has its final block
+    /// cleared before it stops. A cycle whose newest kept block is still the
+    /// chain's makes no call when the head is that block or the next one, and
+    /// one otherwise.
     /// A chain that replaced every kept block, the one at or below its final
     /// block too, stops: its replay is the operator's. A head below the
     /// newest kept block is compared from the newest kept block at or below
     /// it: a node behind matches there, and a shorter fork differs. A head
     /// below every kept block compares nothing. A node that answers no block
     /// it should hold fails the cycle, which the next one repeats.
-    async fn fork(&mut self, head: &Head) -> anyhow::Result<Option<u64>> {
+    async fn fork(&mut self, head: &Head) -> anyhow::Result<Fork> {
         let writer = &self.indexer.writer;
         let kept = writer
             .kept_blocks()
@@ -625,11 +676,15 @@ impl<'a> Session<'a> {
             .unwrap_or(kept.len());
         let newest_kept = kept.first().map_or(0, |kept| kept.block_number);
         let Some((newest, older)) = kept[below..].split_first() else {
-            return Ok(None);
+            return Ok(if kept.is_empty() {
+                Fork::Held
+            } else {
+                Fork::Behind
+            });
         };
         let newest_block = newest.number().context("a kept block number is negative")?;
         if self.held_hash(head, newest_block).await? == newest.block_hash {
-            return Ok(None);
+            return Ok(if below == 0 { Fork::Held } else { Fork::Behind });
         }
         for kept in older {
             let block = kept.number().context("a kept block number is negative")?;
@@ -645,12 +700,13 @@ impl<'a> Session<'a> {
                 // reaches the target reads them again.
                 self.stale = true;
                 self.outdated = true;
-                return Ok(Some(block));
+                return Ok(Fork::RolledBack);
             }
         }
         let oldest = kept[below..]
             .last()
             .map_or(newest.block_number, |kept| kept.block_number);
+        self.indexer.withdraw_final().await;
         anyhow::bail!(
             "a reorg replaced every kept block, {oldest} through {}, at least {} deep: below the final block, so the chain needs a replay",
             newest.block_number,
