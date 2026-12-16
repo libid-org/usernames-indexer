@@ -357,7 +357,13 @@ async fn a_database_a_later_release_migrated_still_starts_this_build() {
         .writer()
         .await;
 
-    assert_eq!(pool.applied().await, [1, 2, 99]);
+    let versions: Vec<i64> = MIGRATOR
+        .migrations
+        .iter()
+        .map(|migration| migration.version)
+        .chain([99])
+        .collect();
+    assert_eq!(pool.applied().await, versions);
     started.close().await;
     pool.close().await;
     db.close().await;
@@ -452,11 +458,16 @@ async fn every_v0_17_1_write_plans_on_the_migrated_tables() {
 async fn handles_v0_17_1_added_after_002_take_their_blocks_at_the_chain_s_first_start() {
     let upgraded = Empty::open("usernames_migrations_added_after").await;
     let upgraded_pool = upgraded.pool().await;
-    MIGRATOR
-        .run(&upgraded_pool)
-        .await
-        .expect("this build's migrations");
+    // The index before the upgrade, so 003 lists the chain's splitter and
+    // the start takes the path that keeps the chain's rows.
+    Release::first_of_this_build().migrate(&upgraded_pool).await;
     sqlx::raw_sql(V0_17_1_INDEX)
+        .execute(&upgraded_pool)
+        .await
+        .expect("v0.17.1's index");
+    MIGRATOR.run(&upgraded_pool).await.expect("the upgrade");
+    sqlx::query(include_str!("sql/unset_handle_blocks.sql"))
+        .bind(UPGRADED_CHAIN)
         .execute(&upgraded_pool)
         .await
         .expect("v0.17.1's writes after 002");
