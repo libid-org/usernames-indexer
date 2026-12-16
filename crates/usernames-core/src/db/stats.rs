@@ -485,7 +485,7 @@ impl Store {
     /// with each other. The snapshot first reads the tokens worth a price:
     /// each chain's coin, `listing`'s tokens and the most moved others, up
     /// to [`CANDIDATES_PER_CHAIN`]. `price` values them while the snapshot
-    /// counts the live handles. Token flows then name each chain's coin and
+    /// counts the live handles and the accounts per platform. Token flows then name each chain's coin and
     /// the tokens `price` named, fees `listing`'s receivers and each chain's
     /// referral splitter, and both every key together; last come the
     /// referral shares each chain's escrow still holds. The live handles
@@ -519,15 +519,16 @@ impl Store {
             .bind(CANDIDATES_PER_CHAIN)
             .fetch_all(deadline.bound(&mut tx).await?)
             .await?;
-        let (prices, handles) = tokio::join!(price(candidates), async {
-            sqlx::query_as(sql::STATS_HANDLES)
+        let (prices, read) = tokio::join!(price(candidates), async {
+            let handles = sqlx::query_as(sql::STATS_HANDLES)
                 .fetch_all(deadline.bound(&mut tx).await?)
-                .await
+                .await?;
+            let accounts = sqlx::query_as(sql::STATS_ACCOUNTS)
+                .fetch_all(deadline.bound(&mut tx).await?)
+                .await?;
+            Ok::<_, sqlx::Error>((handles, accounts))
         });
-        let handles = handles?;
-        let accounts = sqlx::query_as(sql::STATS_ACCOUNTS)
-            .fetch_all(deadline.bound(&mut tx).await?)
-            .await?;
+        let (handles, accounts) = read?;
         let fee_receivers = FeeReceivers {
             listed: listing.fee_receivers.clone(),
             splitters: sqlx::query_as(sql::STATS_SPLITTERS)
