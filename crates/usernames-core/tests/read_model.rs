@@ -1951,18 +1951,23 @@ async fn a_replay_names_the_newest_splitter_started_by_the_deployment() {
         escrow: None,
         referral_splitters: Splitters::try_from(splitters).expect("a list"),
     };
+    let later = Splitter {
+        from_block: 30,
+        ..new
+    };
     let writer = chains
         .store
-        .prepare(&mut lease, &listing(vec![old]))
+        .prepare(&mut lease, &listing(vec![old, later]))
         .await
-        .expect("the old splitter");
+        .expect("the new splitter from a later block");
     writer.set_deploy_block(20).await.expect("deploy block");
 
+    // An earlier start replays the chain, from the deployment block.
     chains
         .store
         .prepare(&mut lease, &listing(vec![old, new]))
         .await
-        .expect("both listed");
+        .expect("the new splitter from an earlier block");
     assert_eq!(
         chains.store.state().await.unwrap().referral_splitter,
         Some(new.address)
