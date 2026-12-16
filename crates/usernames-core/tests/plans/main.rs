@@ -487,6 +487,17 @@ impl StorePlans for PgConnection {
                     .fetch_all(&mut *self)
                     .await,
             ),
+            (
+                "the handles a start fills with their blocks",
+                &[
+                    "events_chain_kind_time_idx:chain_id",
+                    "handles_pkey:chain_id",
+                ][..],
+                sqlx::query_scalar(&explain(sql::FILL_HANDLE_BLOCKS))
+                    .bind(1i64)
+                    .fetch_all(&mut *self)
+                    .await,
+            ),
         ];
         for (name, seeks, text) in reads {
             let text: Vec<String> = text.unwrap_or_else(|e| panic!("{name}: {e}"));

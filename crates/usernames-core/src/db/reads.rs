@@ -60,8 +60,10 @@ pub struct HandleRow {
     /// The handle's text, once the chain disclosed it.
     pub handle: Option<String>,
     /// The block of the last bind or retirement at this node, a re-proof by
-    /// the same holder included.
-    pub block: i64,
+    /// the same holder included; `None` on a row a 0.17 writer added that its
+    /// chain's indexer has not filled yet, which is never final; an earlier
+    /// block on one a 0.17 writer rebound or retired, until then.
+    pub block: Option<i64>,
     /// Whether the chain has indexed through its `final_block` and `block` is
     /// at or below it.
     pub is_final: bool,
