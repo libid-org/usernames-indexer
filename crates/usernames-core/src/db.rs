@@ -1104,8 +1104,8 @@ impl ChainWriter {
 
     /// Withdraw the chain's final block: a reorg replaced every kept block, and
     /// the chain stops until a replay. Under the writer's claim; a failed
-    /// write is an error, since the old block would go on being served as
-    /// final.
+    /// write is an error, which the indexer retries at each poll, since the
+    /// old block would go on being served as final.
     pub async fn clear_chain_final(&self) -> Result<(), sqlx::Error> {
         sqlx::query(sql::CLEAR_CHAIN_FINAL)
             .bind(self.store.chain_id)

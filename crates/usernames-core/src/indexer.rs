@@ -14,6 +14,10 @@ pub mod rpc;
 
 use std::{
     num::NonZeroUsize,
+    sync::atomic::{
+        AtomicBool,
+        Ordering,
+    },
     time::Duration,
 };
 
@@ -166,6 +170,10 @@ pub struct Indexer {
     writer: ChainWriter,
     rpc: RpcUrl,
     config: IndexerConfig,
+    /// A stop for a replay failed to withdraw the final block: each poll
+    /// tries again, as one whose head stands below every kept block never
+    /// reaches the stop.
+    clear_pending: AtomicBool,
 }
 
 impl Indexer {
@@ -175,7 +183,19 @@ impl Indexer {
             writer,
             rpc,
             config,
+            clear_pending: AtomicBool::new(false),
         }
+    }
+
+    /// Withdraw the final block of a chain that needs a replay; a failure
+    /// is logged and left pending for the next poll.
+    async fn withdraw_final(&self) {
+        let cleared = self.writer.clear_chain_final().await;
+        if let Err(error) = &cleared {
+            tracing::warn!(%error, "failed to withdraw the final block of a chain that needs a replay");
+        }
+        self.clear_pending
+            .store(cleared.is_err(), Ordering::Relaxed);
     }
 
     /// Apply `logs` — every watched log past the cursor through block
@@ -186,8 +206,7 @@ impl Indexer {
     /// final read never sees it ahead of the cursor; a catch-up of several
     /// windows is withheld until its last one commits. A rollback below it
     /// clears it, and the next window stores the node's value. An error
-    /// leaves the
-    /// cursor where it was. Returns how many events were NEW — replayed
+    /// leaves the cursor where it was. Returns how many events were NEW — replayed
     /// journal rows are skipped by the window and not counted, so the
     /// caller's log line stays honest.
     async fn commit(
@@ -380,6 +399,9 @@ impl<'a> Session<'a> {
     async fn catch_up(&mut self, cancel: &CancellationToken) -> anyhow::Result<()> {
         let indexer = self.indexer;
         let config = &indexer.config;
+        if indexer.clear_pending.load(Ordering::Relaxed) {
+            indexer.withdraw_final().await;
+        }
         let (head, tagged, mut from) = tokio::try_join!(
             Head::latest(&self.provider),
             config.finality.tagged(&self.provider),
@@ -678,9 +700,7 @@ impl<'a> Session<'a> {
         let oldest = kept[below..]
             .last()
             .map_or(newest.block_number, |kept| kept.block_number);
-        if let Err(error) = writer.clear_chain_final().await {
-            tracing::warn!(%error, "failed to withdraw the final block of a chain that needs a replay");
-        }
+        self.indexer.withdraw_final().await;
         anyhow::bail!(
             "a reorg replaced every kept block, {oldest} through {}, at least {} deep: below the final block, so the chain needs a replay",
             newest.block_number,

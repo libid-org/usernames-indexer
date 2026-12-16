@@ -142,6 +142,16 @@ async fn a_final_view_waits_for_the_binding_to_be_final() {
         suite.resolved(Some("final")).await,
         Ok((HOLDER, Some(BOUND_AT as i64)))
     );
+
+    // A lower block written after a higher one leaves the higher. A block
+    // above the cursor at the bind withholds every read, so the higher is
+    // the bind's own.
+    suite.writer.set_chain_final(BOUND_AT - 1).await;
+    assert_eq!(
+        suite.resolved(Some("final")).await,
+        Ok((HOLDER, Some(BOUND_AT as i64))),
+        "lowered below the bind"
+    );
     suite.done();
 }
 

@@ -442,32 +442,36 @@ async fn a_final_read_after_a_failed_window_answers_from_the_last_commit() {
 }
 
 /// An endpoint behind the one a poll read its final block from answers an
-/// older head: the stored final block stays, and a handle once final stays
-/// final (red-1 goal 105). Break: write each poll's final block as read, and
-/// the second pin finds it lowered and the handle withheld.
+/// older head, still at or above the cursor, so its poll stores a final
+/// block: the stored one stays, and a handle once final stays final (red-1
+/// goal 105). Break: write each poll's final block as read, and the second
+/// pin finds it lowered below alice's bind and the handle withheld.
 #[tokio::test]
 async fn a_lagging_endpoint_leaves_the_final_block_where_it_was() {
     const CHAIN_ID: u64 = 43231;
+    const CONFIRMATIONS: u64 = 5;
     let mut chain = Chain::start(CHAIN_ID).await;
     let alice = chain.accounts()[0];
     let bound = chain.bind("alice", alice).await;
+    chain.mine(CONFIRMATIONS).await;
     let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
-    let running = chain.run(chain.config(0));
+    let running = chain.run(chain.config(CONFIRMATIONS));
     chain.wait_for_index(bound).await;
     let committed = watch
         .until(|state| state.final_block().is_some_and(|block| block >= bound))
         .await
         .final_block();
 
-    // The poll that reads the second head starts after the one that read
-    // the first has written its final block.
-    chain.relay.pin_latest(Some(bound - 1));
+    // Both heads stand above the cursor at `bound`, and their final blocks
+    // below it. The poll that reads the second head starts after the one
+    // that read the first has written its final block.
+    chain.relay.pin_latest(Some(bound + 2));
     watch
-        .until(|state| state.head == i64::try_from(bound - 1).ok())
+        .until(|state| state.head == i64::try_from(bound + 2).ok())
         .await;
-    chain.relay.pin_latest(Some(bound - 2));
+    chain.relay.pin_latest(Some(bound + 1));
     let state = watch
-        .until(|state| state.head == i64::try_from(bound - 2).ok())
+        .until(|state| state.head == i64::try_from(bound + 1).ok())
         .await;
 
     assert_eq!(state.final_block(), committed);
@@ -663,6 +667,66 @@ async fn a_lagging_poll_after_a_replay_stop_stores_no_final_block() {
     let reply = chain.final_read("alice").await;
     chain.relay.pin_latest(None);
 
+    assert_eq!(reply.refusal().1, ErrorCode::HandleNotFinal);
+    assert_eq!(state.final_block(), None);
+    chain.stop(running).await;
+}
+
+/// A stop for a replay whose withdrawal of the final block failed tries it
+/// again at each poll, one whose head stands below every kept block too, so
+/// the orphaned bind is withheld once the write succeeds. Break: withdraw
+/// only at the stop, and the lagging polls leave the removed fork's final
+/// block stored and alice served as final.
+#[tokio::test]
+async fn a_failed_withdrawal_is_retried_by_a_lagging_poll() {
+    const CHAIN_ID: u64 = 43237;
+    let mut chain = Chain::start(CHAIN_ID).await;
+    let alice = chain.accounts()[0];
+    let running = chain.run(chain.config(0));
+    let bound = chain.bind("alice", alice).await;
+    chain.mine(2).await;
+    let head = chain.head().await;
+    chain.wait_for_catch_up(head, head).await;
+
+    sqlx::raw_sql(include_str!("sql/refuse_final_clear.sql"))
+        .execute(&chain.pool)
+        .await
+        .expect("the clear refused");
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    let provider = &chain.node.provider;
+    provider
+        .anvil_rollback(Some(head - bound + 1))
+        .await
+        .expect("the rollback");
+    provider
+        .anvil_drop_all_transactions()
+        .await
+        .expect("the bind dropped");
+    provider
+        .anvil_mine(Some(head - bound + 1), None)
+        .await
+        .expect("the replacement blocks");
+    watch.until(|state| state.window_error.is_some()).await;
+
+    // A lagging poll fails its retry while the clear is refused; once it
+    // is allowed, the next lagging poll withdraws the block before it sets
+    // its target.
+    chain.relay.pin_latest(Some(bound));
+    let refused = watch
+        .until(|state| state.target == Some(bound as i64))
+        .await;
+    sqlx::raw_sql(include_str!("sql/allow_final_clear.sql"))
+        .execute(&chain.pool)
+        .await
+        .expect("the clear allowed");
+    chain.relay.pin_latest(Some(bound - 1));
+    let state = watch
+        .until(|state| state.target == Some(bound as i64 - 1))
+        .await;
+    let reply = chain.final_read("alice").await;
+    chain.relay.pin_latest(None);
+
+    assert!(refused.final_block().is_some(), "{refused:?}");
     assert_eq!(reply.refusal().1, ErrorCode::HandleNotFinal);
     assert_eq!(state.final_block(), None);
     chain.stop(running).await;
