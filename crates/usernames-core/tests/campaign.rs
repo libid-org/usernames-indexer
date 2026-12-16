@@ -72,6 +72,8 @@ const SPLITTER_THERE: u64 = 43229;
 const REFERRED_A: u64 = 43230;
 const REFERRED_B: u64 = 43241;
 const SELF_INVITE: u64 = 43242;
+const BATCHED_A: u64 = 43248;
+const BATCHED_B: u64 = 43249;
 
 /// What a proof reports for `handle` under user id `id`, read at `observed_at`.
 fn proof(handle: Handle, id: &'static str, observed_at: u64) -> Proof {
@@ -1216,6 +1218,68 @@ async fn an_invite_within_one_entry_counts_nowhere() {
         .expect("two entries");
     assert_eq!((apart.referrals, apart.referred_x_accounts), (2, 2));
     assert_eq!((together.referrals, together.referred_x_accounts), (0, 0));
+}
+
+/// A contract wallet binds the invited handle as three X accounts in one
+/// transaction: before its referred bind, through it, and after. The referral
+/// names the account of the bind just before its `Referred`, the one chain B
+/// counts too, so the referrer has one referred X account.
+#[tokio::test]
+async fn a_referral_names_the_bind_just_before_it_in_its_transaction() {
+    let pool = db::connect_and_migrate(&database_url())
+        .await
+        .expect("database");
+    let mut a = IndexedChain::start_seeded(&pool, BATCHED_A, BATCHED_A).await;
+    let mut b = IndexedChain::start_seeded(&pool, BATCHED_B, BATCHED_A).await;
+    let &[_, w, v, ..] = a.node.accounts() else {
+        panic!("anvil has fewer than three accounts");
+    };
+    let (hr, invited) = (
+        Handle(KnownPlatform::X, "batched_r"),
+        Handle(KnownPlatform::X, "batched_i"),
+    );
+    for chain in [&mut a, &mut b] {
+        chain
+            .libid
+            .bind(w, proof(hr, "7961", 1000), Disclose::Name, U256::ZERO)
+            .await;
+    }
+    b.libid
+        .bind_referred(
+            v,
+            proof(Handle(KnownPlatform::X, "batched_v"), "7963", 1000),
+            hr,
+            U256::from(BIND_FEE),
+        )
+        .await;
+    a.libid
+        .bind_in_one_transaction(
+            v,
+            &[
+                (proof(invited, "7962", 1000), None),
+                (
+                    proof(invited, "7963", 2000),
+                    Some((hr, U256::from(BIND_FEE))),
+                ),
+                (proof(invited, "7964", 3000), None),
+            ],
+        )
+        .await;
+    a.index(&pool).await;
+    b.index(&pool).await;
+
+    let to = a.now().await.max(b.now().await) + 3600;
+    let [referrer] = Store::new(pool)
+        .activity(
+            &[vec![w]],
+            Period::new(0, to).expect("a period"),
+            &Deadline::after(CAMPAIGN_DEADLINE),
+        )
+        .await
+        .expect("the activity")
+        .try_into()
+        .expect("one entry");
+    assert_eq!((referrer.referrals, referrer.referred_x_accounts), (2, 1));
 }
 
 /// Reach reads each chain apart: a rename on one chain retires the username
