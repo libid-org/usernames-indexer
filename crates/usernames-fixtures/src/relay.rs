@@ -9,7 +9,8 @@
 //! and the read after them, or holds the `eth_getLogs` request for a window
 //! holding a given block, so a run of windows stops part way, or holds
 //! the `eth_getLogs` requests naming one address up to a block while the
-//! rest relay, or refuses those requests alone.
+//! rest relay, or refuses those requests alone, or falls behind from the
+//! answer to one address's logs within some blocks on.
 
 use std::{
     net::SocketAddr,
@@ -88,6 +89,11 @@ struct Shared {
     /// The head of an endpoint behind the chain: `latest` answers it, and
     /// `eth_getLogs` answers no log above it.
     lagging: watch::Sender<Option<u64>>,
+    /// The `eth_getLogs` answer after which the relay answers as an endpoint
+    /// behind the chain.
+    lag_after: watch::Sender<Option<LagAfter>>,
+    /// How many `latest` requests were answered with a pinned block.
+    latest_pinned: watch::Sender<usize>,
     /// The address whose `eth_getLogs` requests ending at or below the block
     /// wait, every other call relaying, as an endpoint slow on one
     /// contract's past logs answers.
@@ -118,6 +124,16 @@ enum SlowOnce {
     Armed(Address, RangeInclusive<u64>),
     /// That request waits; every later one relays.
     Holding,
+}
+
+/// An endpoint that falls behind once it answered one address's logs
+/// within some blocks.
+#[derive(Clone, Debug)]
+struct LagAfter {
+    address: Address,
+    blocks: RangeInclusive<u64>,
+    /// The head it answers from then on.
+    head: u64,
 }
 
 /// Where a hold the test armed stands: after a window's `eth_getLogs`
@@ -230,7 +246,7 @@ impl LogsCall {
         (range.from_block.to::<u64>()..=range.to_block.to::<u64>()).contains(&block)
     }
 
-    /// Whether the filter names `address` and ends at or below `through`.
+    /// Whether the filter names `address` and lies within `blocks`.
     fn names_within(&self, address: Address, blocks: &RangeInclusive<u64>) -> bool {
         let (range,) = &self.params;
         blocks.contains(&range.from_block.to::<u64>())
@@ -241,6 +257,7 @@ impl LogsCall {
                 .is_some_and(|emitters| emitters.name(address))
     }
 
+    /// Whether the filter names `address` and ends at or below `through`.
     fn names_through(&self, address: Address, through: u64) -> bool {
         let (range,) = &self.params;
         range.to_block.to::<u64>() <= through
@@ -271,6 +288,8 @@ impl Relay {
             forgotten: watch::Sender::new(None),
             forked: watch::Sender::new(None),
             lagging: watch::Sender::new(None),
+            lag_after: watch::Sender::new(None),
+            latest_pinned: watch::Sender::new(0),
             misplaced: watch::Sender::new(None),
             slow: watch::Sender::new(None),
             slowed: watch::Sender::new(Vec::new()),
@@ -420,6 +439,34 @@ impl Relay {
     pub fn lag(&self, head: Option<u64>) {
         self.shared.latest.send_replace(head);
         self.shared.lagging.send_replace(head);
+    }
+
+    /// Answer as [`Relay::lag`] with `head` once the first `eth_getLogs`
+    /// request from now on naming `address` within `blocks` is answered,
+    /// every call before that answer relaying as the chain.
+    pub fn lag_after_logs_of(
+        &self,
+        address: Address,
+        blocks: RangeInclusive<u64>,
+        head: u64,
+    ) {
+        self.shared.lag_after.send_replace(Some(LagAfter {
+            address,
+            blocks,
+            head,
+        }));
+    }
+
+    /// Return once `times` `latest` requests were answered with the block
+    /// [`Relay::pin_latest`] or a lag set.
+    pub async fn latest_pinned(&self, times: usize) {
+        self.shared
+            .latest_pinned
+            .subscribe()
+            .wait_for(|pinned| *pinned >= times)
+            .await
+            .map(drop)
+            .expect("the relay outlives its calls");
     }
 
     /// The first block of each `eth_getLogs` request naming `address`, in
@@ -645,6 +692,27 @@ impl Shared {
             }
             (answer, ..) => answer,
         };
+        if let (Ok(_), Some(logs_call)) = (&answer, window.as_ref().filter(|_| logs)) {
+            let mut lagged = None;
+            shared
+                .lag_after
+                .send_if_modified(|lag_after| match lag_after {
+                    Some(LagAfter {
+                        address,
+                        blocks,
+                        head,
+                    }) if logs_call.names_within(*address, blocks) => {
+                        lagged = Some(*head);
+                        *lag_after = None;
+                        true
+                    }
+                    Some(_) | None => false,
+                });
+            if let Some(head) = lagged {
+                shared.latest.send_replace(Some(head));
+                shared.lagging.send_replace(Some(head));
+            }
+        }
         match answer {
             Ok(answer) if *shared.timeless.borrow() => {
                 ([(CONTENT_TYPE, "application/json")], Self::timeless(answer))
@@ -661,6 +729,7 @@ impl Shared {
         if let (BlockNumberOrTag::Latest, Some(pinned)) = (*block, *self.latest.borrow())
         {
             *block = BlockNumberOrTag::Number(pinned);
+            self.latest_pinned.send_modify(|pinned| *pinned += 1);
         }
         if let (BlockNumberOrTag::Safe | BlockNumberOrTag::Finalized, Some(pinned)) =
             (*block, *self.tagged.borrow())

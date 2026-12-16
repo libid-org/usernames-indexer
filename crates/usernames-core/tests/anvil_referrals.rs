@@ -136,6 +136,10 @@ const MISPLACED_CHAIN: u64 = 43254;
 /// the cursor, then reads slowly.
 const CAUGHT_UP_CHAIN: u64 = 43255;
 
+/// The chain whose added splitter's read backfill is listed by a later
+/// session over an endpoint that falls behind right after.
+const LISTED_CHAIN: u64 = 43256;
+
 /// The two chains where one address is a wallet on the first and a splitter
 /// on the second.
 const WALLET_CHAIN: u64 = 43148;
@@ -2286,5 +2290,53 @@ async fn an_endpoint_that_catches_up_clears_the_backfill_s_lag_error() {
         (added.bob, Outcome::Paid, Some(Delivery::Forwarded)),
     ];
     added.until_listed(&mut following, &listed, true).await;
+    following.stop().await;
+}
+
+/// A session that ends after an added splitter's backfill read every window
+/// leaves it to the next one, which lists it at its first poll: an endpoint
+/// behind the cursor after that shows no error, as the backfill waits on
+/// nothing more.
+#[tokio::test]
+async fn a_resumed_backfill_listed_shows_no_later_lag() {
+    let added = AddedSplitter::index(LISTED_CHAIN, indexer::Finality::Count).await;
+    let gap = added.start + 1;
+    let relay = Relay::start(added.chain.node.rpc()).await;
+    relay.slow_logs_of(Some((added.new, added.start)));
+    let mut following = added
+        .chain
+        .follow_over(&added.pool, indexer::Finality::Count, relay.url())
+        .await;
+    following.watch.cursor_at(gap).await;
+    relay.hold_logs_of(gap);
+    relay.slow_logs_of(None);
+    tokio::time::timeout(PATIENCE, relay.holding())
+        .await
+        .expect("the listing reads the blocks past the backfill's cursor");
+
+    relay.refuse(true);
+    relay.release();
+    following
+        .watch
+        .until(|row| {
+            row.window_error
+                .as_deref()
+                .is_some_and(|error| error.contains("eth_getBlockByNumber"))
+        })
+        .await;
+    relay.lag_after_logs_of(added.new, gap..=gap, added.start - 1);
+    relay.refuse(false);
+    let listed = [
+        (added.carol, Outcome::Paid, Some(Delivery::Forwarded)),
+        (added.bob, Outcome::Paid, Some(Delivery::Forwarded)),
+    ];
+    added.until_listed(&mut following, &listed, false).await;
+    // Three polls end before a fourth reads the head; a lag shown by any
+    // stays shown.
+    tokio::time::timeout(PATIENCE, relay.latest_pinned(4))
+        .await
+        .expect("the polls after the listing read the head");
+    let row = added.chain.store.state().await.expect("the chain's row");
+    assert_eq!(row.window_error, None, "the listed backfill shows no lag");
     following.stop().await;
 }

@@ -255,7 +255,15 @@ impl Indexer {
         let Some(through) = backfill.through else {
             return;
         };
+        // A resumed backfill already read lists at the poll's start; its lag
+        // shown after that would outlive the listing.
+        if backfill.is_read(self) {
+            return;
+        }
         while let Some(error) = self.behind(&provider, through).await {
+            if self.backfill().is_none() {
+                return;
+            }
             self.show_unread(through, error).await;
             tokio::time::sleep(self.config.poll_interval).await;
         }
