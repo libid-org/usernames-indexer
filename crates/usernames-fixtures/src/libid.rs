@@ -448,6 +448,77 @@ impl Libid {
         self.with_fee(holder, proof, fee, fee_data.into()).await
     }
 
+    /// Multicall3 binds each proof in turn, in one transaction `sender`
+    /// sends, and holds every one, as a contract wallet holds its batch's
+    /// binds: the stub reports each proof's account just before its bind, and
+    /// a proof with a referrer and fee binds through the splitter as
+    /// [`Libid::bind_referred`] does. Multicall3 has one address on every
+    /// chain and suite, so no test reads activity for it. The block it landed
+    /// in.
+    pub async fn bind_in_one_transaction(
+        &mut self,
+        sender: Address,
+        binds: &[(Proof, Option<(Handle, U256)>)],
+    ) -> u64 {
+        let mut calls = Vec::new();
+        for &(proof, referral) in binds {
+            let request = match referral {
+                Some((referrer, fee)) => {
+                    self.referred(MULTICALL3_ADDRESS, proof, referrer, fee)
+                        .await
+                }
+                None => {
+                    let payload = self.prove(MULTICALL3_ADDRESS, proof).await;
+                    self.binding(
+                        MULTICALL3_ADDRESS,
+                        proof.handle,
+                        payload,
+                        Disclose::Name,
+                        U256::ZERO,
+                    )
+                }
+            };
+            let Handle(platform, handle) = proof.handle;
+            let (_, stub) = self
+                .stubs
+                .iter()
+                .find(|(p, _)| *p == platform)
+                .expect("a stub verifies the platform");
+            let call =
+                |target: Address, value: U256, data: &Bytes| IMulticall3::Call3Value {
+                    target,
+                    allowFailure: false,
+                    value,
+                    callData: data.clone(),
+                };
+            calls.push(call(
+                *stub.address(),
+                U256::ZERO,
+                stub.set(proof.id.into(), handle.into()).calldata(),
+            ));
+            calls.push(call(
+                *stub.address(),
+                U256::ZERO,
+                stub.setObservedAt(proof.observed_at).calldata(),
+            ));
+            calls.push(call(
+                request
+                    .to
+                    .and_then(|kind| kind.to().copied())
+                    .expect("a bind names its contract"),
+                request.value.unwrap_or_default(),
+                request.input.input().expect("a bind carries its call"),
+            ));
+        }
+        let value = calls.iter().map(|call| call.value).sum::<U256>();
+        let request = TransactionRequest::default()
+            .to(MULTICALL3_ADDRESS)
+            .with_input(IMulticall3::aggregate3ValueCall { calls }.abi_encode())
+            .from(sender)
+            .value(value);
+        self.send(request).await
+    }
+
     /// A bind of what `proof` reports, disclosing nothing and paying `fee`
     /// to the splitter with `fee_data`, unsent.
     async fn with_fee(
