@@ -448,9 +448,12 @@ impl Libid {
     }
 
     /// The splitter's code, wired to the same registry and escrow, runs at
-    /// `address` too, which takes the binds from the next block on, as
+    /// `address` too, which is listed from the next block on, as
     /// [`Libid::replace_splitter`]: a splitter at an address another chain
-    /// knows as a plain wallet. The new one's first block.
+    /// knows as a plain wallet. The new one's first block. Only the code is
+    /// copied, not the storage its constructor set, so the copy has no owner,
+    /// treasury, fee or share: a bind through it or an owner call does not
+    /// behave as through the original.
     pub async fn replace_splitter_at(&mut self, address: Address) -> u64 {
         let provider = self.registry.provider().clone();
         let code = provider
