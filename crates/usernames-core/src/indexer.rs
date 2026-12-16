@@ -13,10 +13,17 @@ pub mod retry;
 pub mod rpc;
 
 use std::{
+    future::Future,
     num::NonZeroUsize,
-    sync::atomic::{
-        AtomicBool,
-        Ordering,
+    ops::RangeInclusive,
+    pin::Pin,
+    sync::{
+        atomic::{
+            AtomicBool,
+            Ordering,
+        },
+        Mutex,
+        PoisonError,
     },
     time::Duration,
 };
@@ -28,8 +35,14 @@ use alloy::{
         RootProvider,
     },
     rpc::types::Log,
+    transports::TransportError,
 };
 use anyhow::Context;
+use futures_util::future::{
+    Fuse,
+    FusedFuture,
+    FutureExt,
+};
 use tokio_util::sync::CancellationToken;
 
 use self::head::Head;
@@ -42,12 +55,19 @@ pub use self::{
     },
 };
 use crate::{
-    chain::Contracts,
+    chain::{
+        Contracts,
+        Splitter,
+    },
     db::{
         BackfillError,
         ChainWriter,
         Superseded,
         WindowError,
+    },
+    events::{
+        LogPosition,
+        NamesEvent,
     },
     protocol::Protocol,
 };
@@ -180,6 +200,9 @@ pub struct Indexer {
     /// The splitters the list added to the chain are listed beside its rows,
     /// their logs through the cursor taken in: no session backfills again.
     backfilled: AtomicBool,
+    /// Why the last read of an added splitter's logs failed, while no read
+    /// after it succeeded: each poll shows it as the window error.
+    backfill_error: Mutex<Option<String>>,
 }
 
 impl Indexer {
@@ -192,7 +215,116 @@ impl Indexer {
             config,
             clear_pending: AtomicBool::new(false),
             backfilled: AtomicBool::new(none_added),
+            backfill_error: Mutex::new(None),
         }
+    }
+
+    /// The `max_block_range` windows of each added splitter's logs from
+    /// block `from`, or its own start when later, through `through`.
+    fn added_windows(
+        &self,
+        from: u64,
+        through: u64,
+    ) -> Vec<(Splitter, RangeInclusive<u64>)> {
+        let mut windows = Vec::new();
+        for splitter in self.writer.added_splitters() {
+            let mut from = splitter.from_block.max(from);
+            while from <= through {
+                let to = self.config.window_end(from, through);
+                windows.push((*splitter, from..=to));
+                from = to + 1;
+            }
+        }
+        windows
+    }
+
+    /// The added splitters' logs from `deployed` through `through`, one
+    /// window at a time, each read again after a poll interval while it
+    /// fails: a range of thousands of reads keeps what it read.
+    async fn added_logs(
+        &self,
+        provider: RootProvider,
+        deployed: u64,
+        through: Option<u64>,
+    ) -> Vec<Log> {
+        let windows = through
+            .map_or_else(Vec::new, |through| self.added_windows(deployed, through));
+        let mut logs = Vec::new();
+        for (splitter, blocks) in windows {
+            loop {
+                let read = self
+                    .config
+                    .contracts
+                    .splitter_logs(&provider, &splitter, blocks.clone())
+                    .await;
+                match read {
+                    Ok(read) => {
+                        logs.extend(read);
+                        self.set_backfill_error(None);
+                        break;
+                    }
+                    Err(error) => {
+                        self.unread(&splitter, &blocks, error).await;
+                        tokio::time::sleep(self.config.poll_interval).await;
+                    }
+                }
+            }
+        }
+        logs
+    }
+
+    /// Log and show a failed read of an added splitter's `blocks`.
+    async fn unread(
+        &self,
+        splitter: &Splitter,
+        blocks: &RangeInclusive<u64>,
+        error: TransportError,
+    ) {
+        let error = self.rpc.redact(&error.into());
+        tracing::warn!(
+            %error,
+            splitter = %splitter.address,
+            from = blocks.start(),
+            to = blocks.end(),
+            "the added splitter's logs unread; reading them again"
+        );
+        self.writer.set_window_error(Some(&error)).await;
+        self.set_backfill_error(Some(error));
+    }
+
+    fn backfill_error(&self) -> Option<String> {
+        self.backfill_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set_backfill_error(&self, error: Option<String>) {
+        *self
+            .backfill_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = error;
+    }
+
+    /// The events of `logs`, in their order, past the ones the index does
+    /// not read.
+    fn events(&self, logs: &[Log]) -> anyhow::Result<Vec<(NamesEvent, LogPosition)>> {
+        let contracts = &self.config.contracts;
+        let mut events = Vec::with_capacity(logs.len());
+        for log in logs.iter().filter(|log| contracts.reads(log)) {
+            match contracts.decode(log) {
+                Ok(Some(event)) => events.push(event),
+                Ok(None) => tracing::debug!(
+                    emitter = %log.address(),
+                    block = log.block_number,
+                    "splitter event the index does not read; skipped"
+                ),
+                Err(e) => {
+                    anyhow::bail!("undecodable log at block {:?}: {e}", log.block_number)
+                }
+            }
+        }
+        Ok(events)
     }
 
     /// Withdraw the final block when it stands at `from` or above; a
@@ -339,6 +471,70 @@ impl OneLine for anyhow::Error {
     }
 }
 
+/// The logs of the splitters the list added, read through the cursor a
+/// session started at.
+struct AddedLogs {
+    logs: Vec<Log>,
+    /// The registry's deployment block, or the configured start block: no
+    /// log the chain indexes lies before it.
+    deployed: u64,
+    /// The cursor the reads stopped at; `None` read nothing.
+    through: Option<u64>,
+}
+
+/// The reads of the added splitters' logs, run while the session follows
+/// the chain, and what they read once done.
+struct AddedReads<'a> {
+    reads: Pin<Box<dyn FusedFuture<Output = AddedLogs> + Send + 'a>>,
+    read: Option<AddedLogs>,
+}
+
+impl<'a> AddedReads<'a> {
+    /// The reads from the registry's deployment block through the cursor,
+    /// or none when every added splitter is listed.
+    async fn start(indexer: &'a Indexer, provider: RootProvider) -> anyhow::Result<Self> {
+        if indexer.backfilled.load(Ordering::Relaxed) {
+            return Ok(Self {
+                reads: Box::pin(
+                    Fuse::<futures_util::future::Ready<AddedLogs>>::terminated(),
+                ),
+                read: None,
+            });
+        }
+        let store = indexer.writer.store();
+        let (deployed, through) = tokio::try_join!(
+            store.deploy_block(indexer.config.contracts.registry),
+            store.cursor()
+        )
+        .context("reading the deployment block and the cursor")?;
+        // A chain started at a set block stores no deployment block.
+        let deployed = deployed.or(indexer.config.start_block).unwrap_or(0);
+        let reads = async move {
+            AddedLogs {
+                logs: indexer.added_logs(provider, deployed, through).await,
+                deployed,
+                through,
+            }
+        };
+        Ok(Self {
+            reads: Box::pin(reads.fuse()),
+            read: None,
+        })
+    }
+
+    /// `work`'s output, the reads running beside it until they are done.
+    async fn beside<T>(&mut self, work: impl Future<Output = T>) -> T {
+        let mut work = std::pin::pin!(work);
+        while !self.reads.is_terminated() {
+            tokio::select! {
+                out = &mut work => return out,
+                read = &mut self.reads => self.read = Some(read),
+            }
+        }
+        work.await
+    }
+}
+
 /// One run of the loop over its own RPC client, from its first catch-up to
 /// the cancellation or first error that ends it; the next session resumes
 /// from the cursor.
@@ -380,7 +576,9 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Catch up now and again every poll interval, until cancelled.
+    /// Catch up now and again every poll interval, until cancelled, while
+    /// the logs of the splitters the list added are read beside it; they
+    /// are listed after the first poll that finds them read.
     async fn follow(mut self, cancel: &CancellationToken) -> anyhow::Result<()> {
         let interval = self.indexer.config.poll_interval;
         self.protocol = self
@@ -391,95 +589,66 @@ impl<'a> Session<'a> {
             .await
             .context("reading the protocol values")?
             .protocol();
-        if !self.backfill(cancel).await? {
-            return Ok(());
-        }
+        let indexer = self.indexer;
+        let mut reads = AddedReads::start(indexer, self.provider.clone()).await?;
         loop {
-            self.catch_up(cancel).await?;
-            if cancel
-                .run_until_cancelled(tokio::time::sleep(interval))
-                .await
-                .is_none()
-            {
+            reads.beside(self.catch_up(cancel)).await?;
+            self.list_added(&mut reads.read).await?;
+            let wait = cancel.run_until_cancelled(tokio::time::sleep(interval));
+            if reads.beside(wait).await.is_none() {
                 return Ok(());
             }
         }
     }
 
-    /// Take in the logs each splitter the list added to the indexed chain
-    /// emitted from its start through the cursor, before any window commits
-    /// past it: one `eth_getLogs` per `max_block_range` blocks of each, then
-    /// [`ChainWriter::backfill`] lists them and rebuilds the chain from its
-    /// journal in one transaction. A failed read is retried in place after a
-    /// poll interval, keeping the logs read before it: a range of thousands
-    /// of reads would otherwise start over at every refused one. A failed
-    /// commit ends the session, and the next one reads them again; nothing
-    /// was committed. `Ok(false)` when cancelled before it committed.
-    async fn backfill(&mut self, cancel: &CancellationToken) -> anyhow::Result<bool> {
+    /// List the splitters the list added to the indexed chain once `read`
+    /// holds their logs through the cursor this session started at: their
+    /// logs from there through the cursor now are read here, and
+    /// [`ChainWriter::backfill`] journals both and rebuilds the chain from
+    /// its journal at that cursor in one transaction. A failed read of
+    /// those few windows keeps `read` for the next poll. A failed commit
+    /// ends the session, and the next one reads them again; nothing was
+    /// committed.
+    async fn list_added(&mut self, read: &mut Option<AddedLogs>) -> anyhow::Result<()> {
         let indexer = self.indexer;
-        if indexer.backfilled.load(Ordering::Relaxed) {
-            return Ok(true);
-        }
-        let (config, writer) = (&indexer.config, &indexer.writer);
+        let Some(added) = read.take() else {
+            return Ok(());
+        };
+        let writer = &indexer.writer;
         let cursor = writer
             .store()
             .cursor()
             .await
             .context("reading the cursor")?;
-        // No log of the chain's contracts lies before the registry's
-        // deployment: a splitter listed at 0 is read from there.
-        let deployed = writer
-            .store()
-            .deploy_block(config.contracts.registry)
-            .await
-            .context("reading the deployment block")?
-            .unwrap_or(0);
-        let mut logs = Vec::new();
-        for splitter in writer.added_splitters() {
-            let mut from = splitter.from_block.max(deployed);
-            while let Some(through) = cursor.filter(|cursor| from <= *cursor) {
-                let to = config.window_end(from, through);
-                let read = config
+        let mut logs = added.logs;
+        if let Some(through) = cursor {
+            let from = added.through.map_or(0, |read| read + 1);
+            for (splitter, blocks) in
+                indexer.added_windows(added.deployed.max(from), through)
+            {
+                let gap = indexer
+                    .config
                     .contracts
-                    .splitter_logs(&self.provider, splitter, from..=to)
+                    .splitter_logs(&self.provider, &splitter, blocks.clone())
                     .await;
-                match read {
-                    Ok(read) => {
-                        logs.extend(read);
-                        from = to + 1;
-                    }
+                match gap {
+                    Ok(gap) => logs.extend(gap),
                     Err(error) => {
-                        let error = indexer.rpc.redact(&error.into());
-                        tracing::warn!(
-                            %error,
-                            splitter = %splitter.address,
-                            from,
-                            to,
-                            "the added splitter's logs unread; reading them again"
-                        );
-                        let wait = tokio::time::sleep(config.poll_interval);
-                        if cancel.run_until_cancelled(wait).await.is_none() {
-                            return Ok(false);
-                        }
+                        indexer.unread(&splitter, &blocks, error).await;
+                        *read = Some(AddedLogs { logs, ..added });
+                        return Ok(());
                     }
                 }
             }
         }
+        // A rollback below the cursor the reads started at leaves logs of
+        // blocks the windows read again once the splitters are listed.
+        logs.retain(|log| {
+            log.block_number
+                .is_some_and(|block| cursor.is_some_and(|cursor| block <= cursor))
+        });
         logs.sort_by_key(|log| (log.block_number, log.log_index));
-        let mut events = Vec::with_capacity(logs.len());
-        for log in logs.iter().filter(|log| config.contracts.reads(log)) {
-            match config.contracts.decode(log) {
-                Ok(Some(event)) => events.push(event),
-                Ok(None) => tracing::debug!(
-                    emitter = %log.address(),
-                    block = log.block_number,
-                    "splitter event the index does not read; skipped"
-                ),
-                Err(e) => {
-                    anyhow::bail!("undecodable log at block {:?}: {e}", log.block_number)
-                }
-            }
-        }
+        let events = indexer.events(&logs)?;
         let withdrawn =
             writer
                 .backfill(cursor, &events)
@@ -494,13 +663,14 @@ impl<'a> Session<'a> {
             self.outdated = true;
         }
         indexer.backfilled.store(true, Ordering::Relaxed);
+        indexer.set_backfill_error(None);
         tracing::info!(
             splitters = ?writer.added_splitters(),
             events = events.len(),
             ?cursor,
             "the added referral splitters are listed, with their logs through the cursor"
         );
-        Ok(true)
+        Ok(())
     }
 
     /// Read the head, and the finality rule's tagged block, and commit every
@@ -625,7 +795,11 @@ impl<'a> Session<'a> {
                 Fetched::RolledBack => rolled_back = true,
             }
         }
-        indexer.writer.set_window_error(None).await;
+        // A backfill read refused since its last success stays shown.
+        indexer
+            .writer
+            .set_window_error(indexer.backfill_error().as_deref())
+            .await;
         if total > 0 {
             tracing::info!(events = total, through_block = from - 1, "indexed");
         }
@@ -663,7 +837,17 @@ impl<'a> Session<'a> {
             }
             None => None,
         };
-        let logs = self.fetch(from, to).await?;
+        let mut logs = self.fetch(from, to).await?;
+        // An added splitter's logs are journaled with the rest of its
+        // backfill, so a stop before it commits leaves none to list twice.
+        if !self.indexer.backfilled.load(Ordering::Relaxed) {
+            let added = self.indexer.writer.added_splitters();
+            logs.retain(|log| {
+                !added
+                    .iter()
+                    .any(|splitter| splitter.address == log.address())
+            });
+        }
         // A log of block `to` from another block than the one whose hash is
         // kept: the chain moved while the window was read, and the next
         // cycle reads it again.
