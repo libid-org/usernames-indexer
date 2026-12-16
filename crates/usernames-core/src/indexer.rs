@@ -391,7 +391,9 @@ impl<'a> Session<'a> {
             .await
             .context("reading the protocol values")?
             .protocol();
-        self.backfill().await?;
+        if !self.backfill(cancel).await? {
+            return Ok(());
+        }
         loop {
             self.catch_up(cancel).await?;
             if cancel
@@ -408,12 +410,15 @@ impl<'a> Session<'a> {
     /// emitted from its start through the cursor, before any window commits
     /// past it: one `eth_getLogs` per `max_block_range` blocks of each, then
     /// [`ChainWriter::backfill`] lists them and rebuilds the chain from its
-    /// journal in one transaction. A failure ends the session, and the next
-    /// one reads them again; nothing was committed.
-    async fn backfill(&mut self) -> anyhow::Result<()> {
+    /// journal in one transaction. A failed read is retried in place after a
+    /// poll interval, keeping the logs read before it: a range of thousands
+    /// of reads would otherwise start over at every refused one. A failed
+    /// commit ends the session, and the next one reads them again; nothing
+    /// was committed. `Ok(false)` when cancelled before it committed.
+    async fn backfill(&mut self, cancel: &CancellationToken) -> anyhow::Result<bool> {
         let indexer = self.indexer;
         if indexer.backfilled.load(Ordering::Relaxed) {
-            return Ok(());
+            return Ok(true);
         }
         let (config, writer) = (&indexer.config, &indexer.writer);
         let cursor = writer
@@ -426,19 +431,30 @@ impl<'a> Session<'a> {
             let mut from = splitter.from_block;
             while let Some(through) = cursor.filter(|cursor| from <= *cursor) {
                 let to = config.window_end(from, through);
-                logs.extend(
-                    config
-                        .contracts
-                        .splitter_logs(&self.provider, splitter, from..=to)
-                        .await
-                        .with_context(|| {
-                            format!(
-                                "the logs of splitter {} in blocks {from}..{to}",
-                                splitter.address
-                            )
-                        })?,
-                );
-                from = to + 1;
+                let read = config
+                    .contracts
+                    .splitter_logs(&self.provider, splitter, from..=to)
+                    .await;
+                match read {
+                    Ok(read) => {
+                        logs.extend(read);
+                        from = to + 1;
+                    }
+                    Err(error) => {
+                        let error = indexer.rpc.redact(&error.into());
+                        tracing::warn!(
+                            %error,
+                            splitter = %splitter.address,
+                            from,
+                            to,
+                            "the added splitter's logs unread; reading them again"
+                        );
+                        let wait = tokio::time::sleep(config.poll_interval);
+                        if cancel.run_until_cancelled(wait).await.is_none() {
+                            return Ok(false);
+                        }
+                    }
+                }
             }
         }
         logs.sort_by_key(|log| (log.block_number, log.log_index));
@@ -476,7 +492,7 @@ impl<'a> Session<'a> {
             ?cursor,
             "the added referral splitters are listed, with their logs through the cursor"
         );
-        Ok(())
+        Ok(true)
     }
 
     /// Read the head, and the finality rule's tagged block, and commit every
