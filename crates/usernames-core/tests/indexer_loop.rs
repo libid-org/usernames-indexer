@@ -791,6 +791,78 @@ async fn a_rollback_below_the_final_block_clears_it() {
     chain.stop(running).await;
 }
 
+/// A reorg a window of a catch-up finds, below the stored final block, ends
+/// the poll: its final block was read on the replaced fork, and the next
+/// poll stores the new fork's tag. Break: go on with the poll's windows, and
+/// they store the old tag over bob's bind on the new fork, which `GREATEST`
+/// then keeps against the lower tag.
+#[tokio::test]
+async fn a_rollback_inside_a_catch_up_ends_the_poll() {
+    const CHAIN_ID: u64 = 43238;
+    const WINDOWS: u64 = 20;
+    let mut chain =
+        Chain::start_on(CHAIN_ID, Node::spawn_with_epoch(CHAIN_ID, EPOCH)).await;
+    let bob = chain.accounts()[1];
+    let running = chain.run(IndexerConfig {
+        finality: Finality::Finalized,
+        ..chain.config(0)
+    });
+    chain.mine(3 * EPOCH).await;
+    let top = chain.head().await;
+    chain.wait_for_catch_up(top, top).await;
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    let stored = watch
+        .until(|state| state.final_block().is_some())
+        .await
+        .final_block()
+        .expect("a final block");
+    let kept = chain
+        .writer
+        .kept_blocks()
+        .await
+        .expect("the kept blocks")
+        .iter()
+        .map(|kept| u64::try_from(kept.block_number).expect("a block number"))
+        .filter(|&block| block <= stored)
+        .max()
+        .expect("a kept block at or below the final block");
+
+    // Polls behind every kept block store nothing while the tag is pinned
+    // at the head; the catch-up past it then holds its first window, which
+    // keeps a hash, until the reorg below the stored block has landed.
+    chain.relay.pin_latest(Some(kept - 1));
+    watch
+        .until(|state| state.head == i64::try_from(kept - 1).ok())
+        .await;
+    chain.relay.hold_block(top + 5);
+    chain.relay.pin_tagged(Some(top));
+    chain.mine(WINDOWS).await;
+    chain.relay.pin_latest(None);
+    chain.relay.holding().await;
+
+    let provider = &chain.node.provider;
+    provider
+        .anvil_rollback(Some(top + WINDOWS - kept))
+        .await
+        .expect("the rollback to the kept block");
+    let replaced = chain.bind("bob", bob).await;
+    assert!(
+        replaced <= top,
+        "bob's bind at {replaced}, the old tag {top}"
+    );
+    chain.mine(top + WINDOWS - replaced).await;
+    let head = chain.head().await;
+    chain.relay.pin_tagged(Some(kept));
+    chain.relay.release();
+    let state = chain.wait_for_catch_up(head, head).await;
+    let reply = chain.final_read("bob").await;
+    chain.relay.pin_tagged(None);
+
+    assert_eq!(reply.refusal().1, ErrorCode::HandleNotFinal);
+    assert_eq!(state.final_block(), Some(kept), "{state:?}");
+    chain.stop(running).await;
+}
+
 /// After a restart whose windows keep failing, a chain whose cursor stands
 /// past its final block, on a block the chain still holds, keeps answering
 /// final reads: its index holds every block through the final block.

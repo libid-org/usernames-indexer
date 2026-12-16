@@ -137,8 +137,8 @@ enum Fetched {
     /// Committed, with this many new events.
     Committed(usize),
     /// Not fetched: a reorg found after its hash was read rolled the chain
-    /// back to this block.
-    RolledBack(u64),
+    /// back.
+    RolledBack,
 }
 
 /// What a comparison of the kept hashes with the chain found.
@@ -149,8 +149,9 @@ enum Fork {
     /// uncompared: an older kept block matched, or none stands at or below
     /// the head.
     Behind,
-    /// A reorg replaced kept blocks; the chain is rolled back to this one.
-    RolledBack(u64),
+    /// A reorg replaced kept blocks; the chain is rolled back to the newest
+    /// one it still holds.
+    RolledBack,
 }
 
 /// What a window writes of the stored protocol values.
@@ -442,12 +443,16 @@ impl<'a> Session<'a> {
         // A poll with no window stores the final block only over a cursor
         // whose newest kept hash the chain still holds: a head below it, a
         // lagging endpoint after a stop for a replay say, vouches for nothing.
+        // A rollback ends the poll: its head and final block are the
+        // replaced fork's, and a window storing that block would serve the
+        // new fork's blocks below it as final. The next poll reads both
+        // again.
         let mut vouched_cursor = true;
         if !first_keeps {
             match self.fork(&head).await? {
                 Fork::Held => {}
                 Fork::Behind => vouched_cursor = false,
-                Fork::RolledBack(fork) => from = fork + 1,
+                Fork::RolledBack => return Ok(()),
             }
         }
         // `head` is how far the chain has grown, `target` how far this loop
@@ -496,7 +501,7 @@ impl<'a> Session<'a> {
                     from = to + 1;
                     self.final_stored = true;
                 }
-                Fetched::RolledBack(fork) => from = fork + 1,
+                Fetched::RolledBack => break,
             }
         }
         indexer.writer.set_window_error(None).await;
@@ -507,9 +512,9 @@ impl<'a> Session<'a> {
     }
 
     /// Fetch blocks `from..=to` and commit them with the cursor and
-    /// `final_block`, and how many events were new; or, when the window keeps a hash, the block a reorg
-    /// found after that hash was read rolled the chain back to, with nothing
-    /// fetched. An event that can change a protocol value marks the
+    /// `final_block`, and how many events were new; or, when the window
+    /// keeps a hash, that a reorg found after that hash was read rolled the
+    /// chain back, with nothing fetched. An event that can change a protocol value marks the
     /// values stale, and the window that reaches `target` reads them again
     /// at its end, which takes in every change before it: a replay reads
     /// once, at the head, not at blocks an endpoint may no longer hold. The
@@ -530,8 +535,8 @@ impl<'a> Session<'a> {
         let hash = match keep_hash {
             Some(head) => {
                 let hash = self.held_hash(head, to).await?;
-                if let Fork::RolledBack(fork) = self.fork(head).await? {
-                    return Ok(Fetched::RolledBack(fork));
+                if let Fork::RolledBack = self.fork(head).await? {
+                    return Ok(Fetched::RolledBack);
                 }
                 Some(hash)
             }
@@ -645,11 +650,12 @@ impl<'a> Session<'a> {
     }
 
     /// Compare the newest kept hash with the chain, and on a difference walk
-    /// the older kept hashes back to the newest the chain still has, roll the
-    /// chain back to it, and return it: the cycle indexes again from the block
-    /// after it. A chain that replaced every kept block also has its final
-    /// block cleared before it stops. A cycle whose newest kept block is still the chain's makes no
-    /// call when the head is that block or the next one, and one otherwise.
+    /// the older kept hashes back to the newest the chain still has and roll
+    /// the chain back to it: the next poll indexes again from the block after
+    /// it. A chain that replaced every kept block also has its final block
+    /// cleared before it stops. A cycle whose newest kept block is still the
+    /// chain's makes no call when the head is that block or the next one, and
+    /// one otherwise.
     /// A chain that replaced every kept block, the one at or below its final
     /// block too, stops: its replay is the operator's. A head below the
     /// newest kept block is compared from the newest kept block at or below
@@ -694,7 +700,7 @@ impl<'a> Session<'a> {
                 // reaches the target reads them again.
                 self.stale = true;
                 self.outdated = true;
-                return Ok(Fork::RolledBack(block));
+                return Ok(Fork::RolledBack);
             }
         }
         let oldest = kept[below..]
