@@ -172,9 +172,9 @@ pub struct Indexer {
     writer: ChainWriter,
     rpc: RpcUrl,
     config: IndexerConfig,
-    /// A stop for a replay failed to withdraw the final block: each poll
-    /// tries again, as one whose head stands below every kept block never
-    /// reaches the stop.
+    /// A withdrawal of the final block from block 0 failed, by a stop for a
+    /// replay or a poll whose head stands below every kept block: each poll
+    /// tries again, as such a poll never reaches the stop.
     clear_pending: AtomicBool,
 }
 
@@ -190,8 +190,8 @@ impl Indexer {
     }
 
     /// Withdraw the final block when it stands at `from` or above; a
-    /// failure is logged. A replay stop's withdrawal (`from` 0) that fails
-    /// is left pending for the next poll.
+    /// failure is logged. One from block 0 that fails is left pending for
+    /// the next poll.
     async fn withdraw_final(&self, from: u64) {
         let cleared = self.writer.clear_chain_final(from).await;
         if let Err(error) = &cleared {
