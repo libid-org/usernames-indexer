@@ -9,6 +9,10 @@
 use std::{
     collections::BTreeSet,
     num::NonZeroUsize,
+    sync::{
+        Arc,
+        LazyLock,
+    },
     time::{
         Duration,
         Instant,
@@ -31,7 +35,14 @@ use alloy::{
 use axum::http::StatusCode;
 use chrono::TimeDelta;
 use sqlx::PgPool;
-use tokio::task::JoinHandle;
+use tokio::{
+    sync::{
+        OwnedRwLockReadGuard,
+        OwnedRwLockWriteGuard,
+        RwLock,
+    },
+    task::JoinHandle,
+};
 use tokio_util::sync::CancellationToken;
 use usernames_core::{
     api::model::{
@@ -87,6 +98,41 @@ struct Chain {
     pool: PgPool,
     writer: ChainWriter,
     lease: WriterLease,
+    schema: Schema,
+}
+
+/// The `names.chains` triggers this binary's tests run under. A test that
+/// creates or drops one takes them alone: its DDL queues every later read and
+/// write of the table behind a lock another test's window may hold while it
+/// waits on that test, and neither ends.
+static TRIGGERS: LazyLock<Arc<RwLock<()>>> = LazyLock::new(Arc::default);
+
+/// A test's hold of [`TRIGGERS`].
+enum Schema {
+    /// Runs beside every other test that leaves the triggers as they are.
+    Shared(OwnedRwLockReadGuard<()>),
+    /// Changes a trigger, alone.
+    Changing(OwnedRwLockWriteGuard<()>),
+}
+
+impl Schema {
+    /// A hold beside the other tests.
+    async fn shared() -> Self {
+        Self::Shared(TRIGGERS.clone().read_owned().await)
+    }
+
+    /// The one hold, once every other test has ended.
+    async fn changing() -> Self {
+        Self::Changing(TRIGGERS.clone().write_owned().await)
+    }
+
+    /// Let the tests that wait on this hold start.
+    fn release(self) {
+        match self {
+            Self::Shared(shared) => drop(shared),
+            Self::Changing(alone) => drop(alone),
+        }
+    }
 }
 
 /// The indexer task a test runs, and the token that stops it.
@@ -111,9 +157,20 @@ impl Chain {
         Self::start_on(chain_id, Node::spawn(chain_id)).await
     }
 
+    /// A fresh chain with id `chain_id`, for a test that changes a
+    /// `names.chains` trigger: it starts once every other test has ended.
+    async fn start_changing_triggers(chain_id: u64) -> Self {
+        Self::start_under(chain_id, Node::spawn(chain_id), Schema::changing().await).await
+    }
+
     /// A fresh chain on `node`, whose chain id is `chain_id`, with its rows
     /// cleared.
     async fn start_on(chain_id: u64, node: Node) -> Self {
+        Self::start_under(chain_id, node, Schema::shared().await).await
+    }
+
+    /// A fresh chain on `node` under `schema`, with its rows cleared.
+    async fn start_under(chain_id: u64, node: Node, schema: Schema) -> Self {
         let url = database_url();
 
         let pool = db::connect_and_migrate(&url).await.expect("database");
@@ -142,6 +199,7 @@ impl Chain {
             pool,
             writer,
             lease,
+            schema,
         }
     }
 
@@ -355,6 +413,7 @@ impl Chain {
             .expect("the indexer task")
             .expect("the indexer stops cleanly");
         self.lease.release().await.expect("the lease releases");
+        self.schema.release();
     }
 }
 
@@ -785,7 +844,7 @@ async fn a_lagging_poll_after_a_replay_stop_stores_no_final_block() {
 #[tokio::test]
 async fn a_failed_withdrawal_is_retried_by_a_lagging_poll() {
     const CHAIN_ID: u64 = 43237;
-    let mut chain = Chain::start(CHAIN_ID).await;
+    let mut chain = Chain::start_changing_triggers(CHAIN_ID).await;
     let alice = chain.accounts()[0];
     let running = chain.run(chain.config(0));
     let bound = chain.bind("alice", alice).await;
