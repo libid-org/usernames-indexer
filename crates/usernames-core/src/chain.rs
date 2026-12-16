@@ -41,7 +41,10 @@ use futures_util::{
 use libid_contracts::bindings::{
     escrow::HandleEscrow,
     identity::IdentityRegistry,
-    referral::ReferralSplitter,
+    referral::{
+        ReferralSplitter,
+        ReferralSplitterV2,
+    },
 };
 
 use crate::{
@@ -53,6 +56,15 @@ use crate::{
     protocol::Protocol,
 };
 
+mod splitter;
+
+pub use splitter::{
+    Splitter,
+    SplitterUnparsed,
+    Splitters,
+    SplittersRefused,
+};
+
 /// How many block headers a window asks for at once, when its endpoint
 /// leaves the block times out of the logs.
 const HEADERS_AT_ONCE: usize = 8;
@@ -61,18 +73,19 @@ const HEADERS_AT_ONCE: usize = 8;
 pub const NATIVE_COIN: Address = address!("EeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE");
 
 /// The libid contracts one indexer follows on its chain: the registry, and
-/// the escrow and the referral splitter when it watches them. The registry
+/// the escrow and the referral splitters when it watches them. The registry
 /// and the escrow are ERC1967 proxies, the addresses that emit; the
-/// implementation behind each changes on upgrade. The splitter is no proxy.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// implementation behind each changes on upgrade. A splitter is no proxy: a
+/// new one is a new address, listed beside the old.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Contracts {
     /// The IdentityRegistry.
     pub registry: Address,
     /// The HandleEscrow, when the indexer watches one.
     pub escrow: Option<Address>,
-    /// The ReferralSplitter, when the indexer watches one. It deposits
-    /// through the escrow, so it is watched only beside one.
-    pub referral_splitter: Option<Address>,
+    /// Every ReferralSplitter the chain has had, each from its start. They
+    /// deposit through the escrow, so they are watched only beside one.
+    pub referral_splitters: Splitters,
 }
 
 /// A contract an indexer watches, by the part it plays.
@@ -114,9 +127,12 @@ const ESCROW_UNREAD: &[Unread] = &[
     Unread::of::<HandleEscrow::Upgraded>(),
 ];
 
-/// The splitter's ownership, share and treasury events: a referral's own
-/// event carries the share and the treasury it paid.
+/// The splitter's ownership, share and treasury events, and a
+/// `ReferralSplitterV2`'s proxy events: a referral's own event carries the
+/// share and the treasury it paid.
 const SPLITTER_UNREAD: &[Unread] = &[
+    Unread::of::<ReferralSplitterV2::Initialized>(),
+    Unread::of::<ReferralSplitterV2::Upgraded>(),
     Unread::of::<ReferralSplitter::OwnershipTransferStarted>(),
     Unread::of::<ReferralSplitter::OwnershipTransferred>(),
     Unread::of::<ReferralSplitter::ShareSet>(),
@@ -139,7 +155,7 @@ impl Contracts {
     pub fn watched(&self) -> Vec<Address> {
         std::iter::once(self.registry)
             .chain(self.escrow)
-            .chain(self.referral_splitter)
+            .chain(self.referral_splitters.all().iter().map(|s| s.address))
             .collect()
     }
 
@@ -150,13 +166,26 @@ impl Contracts {
         self.watched_as(emitter).is_some()
     }
 
+    /// Whether the index reads `log`: one of these contracts emitted it, a
+    /// splitter at or after its start. A splitter's earlier logs belong to
+    /// whatever the address was before the chain listed it.
+    pub fn reads(&self, log: &Log) -> bool {
+        match self.watched_as(log.address()) {
+            Some(Watched::Splitter) => log
+                .block_number
+                .is_some_and(|block| self.referral_splitters.reads(log.address(), block)),
+            Some(_) => true,
+            None => false,
+        }
+    }
+
     /// Which watched contract `emitter` is.
     fn watched_as(&self, emitter: Address) -> Option<Watched> {
         if emitter == self.registry {
             Some(Watched::Registry)
         } else if Some(emitter) == self.escrow {
             Some(Watched::Escrow)
-        } else if Some(emitter) == self.referral_splitter {
+        } else if self.referral_splitters.lists(emitter) {
             Some(Watched::Splitter)
         } else {
             None
@@ -274,14 +303,57 @@ impl Contracts {
             let filter = window.clone().address(addresses.to_vec());
             async move { provider.get_logs(&filter).await }
         });
-        let mut logs: Vec<Log> = future::try_join_all(reads)
+        let logs: Vec<Log> = future::try_join_all(reads)
             .await?
             .into_iter()
             .flatten()
             .collect();
+        self.timed(provider, logs).await
+    }
+
+    /// The logs `splitter` emitted over the window `blocks` from its start
+    /// on, each with its block's time, in no set order: the logs a splitter
+    /// added to the list brings to blocks the chain already indexed. One
+    /// `eth_getLogs`; the caller sizes windows with its `max_block_range`.
+    pub async fn splitter_logs(
+        &self,
+        provider: &impl Provider,
+        splitter: &Splitter,
+        blocks: RangeInclusive<u64>,
+    ) -> Result<Vec<Log>, TransportError> {
+        let from = (*blocks.start()).max(splitter.from_block);
+        if from > *blocks.end() {
+            return Ok(Vec::new());
+        }
+        let filter = Filter::new()
+            .from_block(BlockNumberOrTag::Number(from))
+            .to_block(BlockNumberOrTag::Number(*blocks.end()))
+            .address(splitter.address);
+        let logs = provider.get_logs(&filter).await?;
+        // Every log has to sit in the window the backfill counts as read.
+        let window = from..=*blocks.end();
+        if !logs.iter().all(|log| {
+            log.block_number
+                .is_some_and(|block| window.contains(&block))
+        }) {
+            return Err(TransportErrorKind::custom_str(&format!(
+                "eth_getLogs {from}..{} answered a log outside the window",
+                blocks.end()
+            )));
+        }
+        self.timed(provider, logs).await
+    }
+
+    /// `logs` with the block time of each log the index reads, asked of the
+    /// block's header where the endpoint left it out.
+    async fn timed(
+        &self,
+        provider: &impl Provider,
+        mut logs: Vec<Log>,
+    ) -> Result<Vec<Log>, TransportError> {
         let untimed: BTreeSet<B256> = logs
             .iter()
-            .filter(|log| log.block_timestamp.is_none() && self.emits(log.address()))
+            .filter(|log| log.block_timestamp.is_none() && self.reads(log))
             .filter_map(|log| log.block_hash)
             .collect();
         let times: HashMap<B256, u64> = stream::iter(untimed)
@@ -297,7 +369,7 @@ impl Contracts {
             .try_collect()
             .await?;
         for log in &mut logs {
-            if log.block_timestamp.is_none() && self.emits(log.address()) {
+            if log.block_timestamp.is_none() && self.reads(log) {
                 log.block_timestamp =
                     log.block_hash.and_then(|hash| times.get(&hash).copied());
             }
@@ -356,17 +428,46 @@ impl Contracts {
 
     /// Refuse a splitter that is not wired to the registry and the escrow
     /// this indexer follows; without a splitter there is nothing to refuse.
+    /// Each listed splitter is checked.
     /// A paid referral is read from the escrow's event before it, so a
     /// splitter that pays through another escrow, or with none watched,
     /// would leave every paid referral unpaired. Both addresses are
-    /// immutable in the splitter, so an indexer checks once, at startup.
+    /// immutable in the splitter, so an indexer checks once, at startup. A
+    /// start above the chain's head is refused too: nothing could confirm
+    /// it, and the newest listed splitter would be named before it started.
     pub async fn check_referrals(
         &self,
         provider: &impl Provider,
     ) -> Result<(), ReferralsRefused> {
-        let Some(splitter) = self.referral_splitter else {
-            return Ok(());
-        };
+        if let Some(splitter) = self.referral_splitters.all().last() {
+            let head = provider
+                .get_block_number()
+                .await
+                .map_err(|source| ReferralsRefused::HeadUnread { source })?;
+            if splitter.from_block > head {
+                return Err(ReferralsRefused::NotStarted {
+                    splitter: splitter.address,
+                    from_block: splitter.from_block,
+                    head,
+                });
+            }
+        }
+        future::try_join_all(
+            self.referral_splitters
+                .all()
+                .iter()
+                .map(|splitter| self.check_splitter(splitter.address, provider)),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Refuse `splitter` unless it pays the registry and the escrow indexed.
+    async fn check_splitter(
+        &self,
+        splitter: Address,
+        provider: &impl Provider,
+    ) -> Result<(), ReferralsRefused> {
         let Some(escrow) = self.escrow else {
             return Err(ReferralsRefused::NoEscrow { splitter });
         };
@@ -389,6 +490,25 @@ impl Contracts {
 /// Why a referral splitter is refused beside the contracts an indexer follows.
 #[derive(Debug, thiserror::Error)]
 pub enum ReferralsRefused {
+    /// The chain's head could not be read to check the starts against.
+    #[error("the chain's head could not be read to check the splitters' starts")]
+    HeadUnread {
+        /// The call's failure.
+        #[source]
+        source: TransportError,
+    },
+    /// A splitter listed from a block the chain has not reached.
+    #[error(
+        "splitter {splitter} starts at block {from_block}, past the chain's head {head}"
+    )]
+    NotStarted {
+        /// The splitter listed.
+        splitter: Address,
+        /// Its start.
+        from_block: u64,
+        /// The chain's head at startup.
+        head: u64,
+    },
     /// A splitter configured with no escrow to read its deposits from.
     #[error(
         "splitter {splitter} needs HANDLE_ESCROW_ADDRESS: it pays through the escrow"

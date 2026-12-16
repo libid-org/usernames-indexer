@@ -24,6 +24,7 @@ use alloy::primitives::{
     U512,
 };
 use axum::Router;
+use sqlx::PgPool;
 use tokio::{
     sync::Mutex,
     task::JoinSet,
@@ -55,9 +56,15 @@ use usernames_core::{
         },
         AppState,
     },
+    chain::{
+        Splitter,
+        Splitters,
+    },
     db::{
+        sql,
         ChainStore,
         ListedAddress,
+        Measure,
         Store,
     },
     events::{
@@ -70,6 +77,7 @@ use usernames_core::{
 };
 use usernames_fixtures::{
     ChainEntry,
+    ChainId,
     Events,
     Seed,
     Sessions,
@@ -79,11 +87,77 @@ use usernames_fixtures::{
     SPLITTER,
 };
 
-const CHAIN: i64 = 31351;
+const CHAIN: i64 = ChainId::StatsChain.row();
 /// The second chain of the case across chains.
-const OTHER_CHAIN: i64 = 31352;
+const OTHER_CHAIN: i64 = ChainId::StatsOtherChain.row();
 
 static SUITE: Mutex<()> = Mutex::const_new(());
+
+/// What a build before the fold rule check counts of a journal row.
+const EARLIER_FACTS: &str =
+    include_str!("fixtures/before_stats_rule/stats_fold_facts.sql");
+
+/// The writes of a build before the fold rule check, which folds by its own
+/// rule and claims a chain without the check.
+trait EarlierBuild {
+    /// Claim `chain` as its start does.
+    async fn claim_as_earlier(&self, chain: i64);
+    /// Clear the rollups of `chains` and fold each one's whole journal by
+    /// its rule, as rollups it folded hold them.
+    async fn fold_as_earlier(&self, chains: &[i64]);
+    /// Fold the row of `chain` at (`block`, 0) by its rule, as its window
+    /// does.
+    async fn fold_row_as_earlier(&self, chain: i64, block: i64);
+}
+
+impl EarlierBuild for PgPool {
+    async fn claim_as_earlier(&self, chain: i64) {
+        sqlx::query(include_str!("fixtures/before_stats_rule/claim_chain.sql"))
+            .bind(chain)
+            .execute(self)
+            .await
+            .expect("an earlier build's claim");
+    }
+
+    async fn fold_as_earlier(&self, chains: &[i64]) {
+        let measures: Vec<&str> = Measure::ALL.iter().map(|m| m.as_str()).collect();
+        let fold = [sql::STATS_FOLD_PAGE, EARLIER_FACTS, sql::STATS_FOLD].concat();
+        let mut tx = self.begin().await.expect("a transaction");
+        for &chain in chains {
+            sqlx::query(sql::STATS_CLEAR)
+                .bind(chain)
+                .execute(&mut *tx)
+                .await
+                .expect("the rollups are cleared");
+        }
+        for &chain in chains {
+            sqlx::query(&fold)
+                .bind(chain)
+                .bind(&measures)
+                .bind(-1i64)
+                .bind(-1i64)
+                .bind(i64::MAX)
+                .bind(i64::MAX)
+                .execute(&mut *tx)
+                .await
+                .expect("an earlier build's fold");
+        }
+        tx.commit().await.expect("the fold commits");
+    }
+
+    async fn fold_row_as_earlier(&self, chain: i64, block: i64) {
+        let measures: Vec<&str> = Measure::ALL.iter().map(|m| m.as_str()).collect();
+        let fold = [sql::STATS_FOLD_WINDOW, EARLIER_FACTS, sql::STATS_FOLD].concat();
+        sqlx::query(&fold)
+            .bind(chain)
+            .bind(&measures)
+            .bind(vec![block])
+            .bind(vec![0i64])
+            .execute(self)
+            .await
+            .expect("an earlier build's window fold");
+    }
+}
 
 const X: KnownPlatform = KnownPlatform::X;
 const GITHUB: KnownPlatform = KnownPlatform::GitHub;
@@ -225,6 +299,7 @@ impl ReferredBind<'_> {
             referrer_platform_id: X.id(),
             platform_id: X.id(),
             handle_node: node(handle),
+            paid: None,
             fee: U256::from(FEE),
             share: U256::from(SHARE),
             outcome,
@@ -484,6 +559,27 @@ async fn the_journal_adds_up_per_chain_and_day() {
         },
         awaiting_claim: FeeSum::default(),
     };
+    // Other suites bind on other chains of the shared database, so the
+    // accounts over every chain hold at least this chain's: alice, bob, dave
+    // and eve on X, alice on GitHub.
+    let accounts = |platform: KnownPlatform| {
+        stats
+            .total
+            .accounts
+            .iter()
+            .find(|row| row.platform_id == platform.id())
+            .map(|row| (row.platform, row.accounts))
+    };
+    assert!(
+        matches!(accounts(X), Some((Some(X), n)) if n >= 4),
+        "{:?}",
+        accounts(X)
+    );
+    assert!(
+        matches!(accounts(GITHUB), Some((Some(GITHUB), n)) if n >= 1),
+        "{:?}",
+        accounts(GITHUB)
+    );
     assert_eq!(stats.chain(CHAIN), expected);
     assert_eq!(
         days,
@@ -950,6 +1046,7 @@ async fn the_referral_splitter_is_no_user() {
         referrer_platform_id: X.id(),
         platform_id: X.id(),
         handle_node: node("referrer"),
+        paid: None,
         fee: U256::from(FEE),
         share: U256::from(3u64),
         outcome: Outcome::SelfReferral,
@@ -978,6 +1075,223 @@ async fn the_referral_splitter_is_no_user() {
         panic!("one day listed, not {days:?}");
     };
     assert_eq!((day.day, day.activity.users, day.new_users), (DAY_A, 1, 1));
+    suite.store().forget().await;
+    suite.done();
+}
+
+/// A splitter added to one chain's list stays a user on another chain: its
+/// sends there are its own, and that chain's rollups read as a fresh fold of
+/// its journal reads them.
+#[tokio::test]
+async fn a_splitter_on_one_chain_is_a_user_on_another() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let other = ChainStore::new(suite.pool.clone(), OTHER_CHAIN);
+    other.forget().await;
+    other.writer().await;
+    suite
+        .apply(IN_A, NamesEvent::deposited("dave", NATIVE, SAFE, 7))
+        .await;
+    assert_eq!(suite.api().stats().await.chain(CHAIN).total.users, 1);
+
+    let safe = Splitter {
+        address: SAFE,
+        from_block: 1,
+    };
+    let added =
+        Splitters::try_from(vec![Splitter::from(SPLITTER), safe]).expect("two splitters");
+    other.listing(added).await;
+    let api = suite.api();
+    let listed = api.stats().await.chain(CHAIN);
+    let listed_days: Vec<DayActivity> = api.days(Some(CHAIN)).await;
+    suite.store().unfold().await;
+    suite.store().writer().await;
+    let api = suite.api();
+    let fresh = api.stats().await.chain(CHAIN);
+    let fresh_days: Vec<DayActivity> = api.days(Some(CHAIN)).await;
+
+    assert_eq!(
+        (listed.total.users, &listed.total.escrow.deposits),
+        (1, &vec![flow(NATIVE, 1, 7, 1)].named()),
+        "the deposit counts, and its sender is a user on this chain"
+    );
+    assert_eq!(
+        listed_days
+            .iter()
+            .map(|day| day.activity.users)
+            .sum::<i64>(),
+        1
+    );
+    assert_eq!(listed, fresh);
+    assert_eq!(listed_days, fresh_days);
+    other.forget().await;
+    suite.store().forget().await;
+    suite.done();
+}
+
+/// Rollups an earlier fold rule wrote are folded again from the journal at
+/// the chain's next start, with no replay: the cursor stays.
+#[tokio::test]
+async fn an_earlier_fold_rule_folds_again_at_the_next_start() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    suite
+        .apply(IN_A, NamesEvent::deposited("dave", NATIVE, SAFE, 7))
+        .await;
+    let api = suite.api();
+    let folded = api.stats().await.chain(CHAIN);
+    let folded_days: Vec<DayActivity> = api.days(Some(CHAIN)).await;
+    sqlx::query(include_str!("sql/earlier_fold_rule.sql"))
+        .bind(CHAIN)
+        .execute(&suite.pool)
+        .await
+        .expect("an earlier rule's rollups");
+    assert_eq!(
+        suite.api().stats().await.chain(CHAIN).total.users,
+        folded.total.users + 1
+    );
+    let cursor = suite.store().cursor().await.expect("the cursor");
+
+    suite.store().writer().await;
+    let api = suite.api();
+    let refolded_days: Vec<DayActivity> = api.days(Some(CHAIN)).await;
+    assert_eq!(api.stats().await.chain(CHAIN), folded);
+    assert_eq!(refolded_days, folded_days);
+    assert_eq!(suite.store().cursor().await.expect("the cursor"), cursor);
+    suite.store().forget().await;
+    suite.done();
+}
+
+/// A restart of a build whose rule the rollups already hold keeps them: it
+/// folds nothing again, so a marker the journal lacks stays.
+#[tokio::test]
+async fn a_restart_under_the_same_rule_keeps_the_rollups() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    suite
+        .apply(IN_A, NamesEvent::deposited("dave", NATIVE, SAFE, 7))
+        .await;
+    suite.store().writer().await;
+    sqlx::query(include_str!("sql/extra_user.sql"))
+        .bind(CHAIN)
+        .execute(&suite.pool)
+        .await
+        .expect("a marker in the rollups");
+
+    suite.store().writer().await;
+    suite.store().writer().await;
+    assert_eq!(suite.api().stats().await.chain(CHAIN).total.users, 2);
+    suite.store().forget().await;
+    suite.done();
+}
+
+/// After a build that folds by an earlier rule claimed the chain and folded
+/// it, the next start folds the journal again, though the chain still names
+/// this build's rule: a rollback and a return count as a fresh fold.
+#[tokio::test]
+async fn a_start_after_an_earlier_build_folds_again() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let other = ChainStore::new(suite.pool.clone(), OTHER_CHAIN);
+    other.forget().await;
+    let safe = Splitter {
+        address: SAFE,
+        from_block: 1,
+    };
+    other
+        .listing(
+            Splitters::try_from(vec![Splitter::from(SPLITTER), safe])
+                .expect("two splitters"),
+        )
+        .await;
+    suite
+        .apply(IN_A, NamesEvent::deposited("dave", NATIVE, SAFE, 7))
+        .await;
+    assert_eq!(suite.api().stats().await.chain(CHAIN).total.users, 1);
+
+    suite.pool.claim_as_earlier(CHAIN).await;
+    suite.pool.fold_as_earlier(&[CHAIN]).await;
+    assert_eq!(
+        suite.api().stats().await.chain(CHAIN).total.users,
+        0,
+        "the earlier rule leaves out another chain's splitter"
+    );
+    suite.store().writer().await;
+    let api = suite.api();
+    let restarted = api.stats().await.chain(CHAIN);
+    let restarted_days: Vec<DayActivity> = api.days(Some(CHAIN)).await;
+    suite.store().unfold().await;
+    suite.store().writer().await;
+    let api = suite.api();
+    let fresh_days: Vec<DayActivity> = api.days(Some(CHAIN)).await;
+
+    assert_eq!(restarted.total.users, 1);
+    assert_eq!(restarted, api.stats().await.chain(CHAIN));
+    assert_eq!(restarted_days, fresh_days);
+    other.forget().await;
+    suite.store().forget().await;
+    suite.done();
+}
+
+/// Chains upgrade one at a time: a row an earlier build folds on a chain not
+/// yet upgraded, after another chain was, counts across every chain as a
+/// fresh fold counts it once that chain is upgraded too.
+#[tokio::test]
+async fn chains_upgraded_one_at_a_time_count_as_a_fresh_fold() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let other = ChainStore::new(suite.pool.clone(), OTHER_CHAIN);
+    other.forget().await;
+    // SAFE is a splitter of this chain and a wallet on the other.
+    let listed = || {
+        let safe = Splitter {
+            address: SAFE,
+            from_block: 1,
+        };
+        Splitters::try_from(vec![Splitter::from(SPLITTER), safe]).expect("two splitters")
+    };
+    suite
+        .store()
+        .listing(listed())
+        .await
+        .apply(IN_A, NamesEvent::deposited("dave", NATIVE, DAVE, 7))
+        .await;
+    other
+        .writer()
+        .await
+        .apply(IN_A, NamesEvent::deposited("erin", NATIVE, SAFE, 3))
+        .await;
+    let (on_a, on_b) = (IN_A as i64, IN_B as i64);
+    for chain in [CHAIN, OTHER_CHAIN] {
+        suite.pool.claim_as_earlier(chain).await;
+    }
+    suite.pool.fold_as_earlier(&[CHAIN, OTHER_CHAIN]).await;
+
+    suite.store().listing(listed()).await;
+    sqlx::query(include_str!("sql/copy_journal_row.sql"))
+        .bind(OTHER_CHAIN)
+        .bind(on_a)
+        .bind(on_b)
+        .execute(&suite.pool)
+        .await
+        .expect("an earlier build's journal row");
+    suite.pool.fold_row_as_earlier(OTHER_CHAIN, on_b).await;
+    let api = suite.api();
+    let behind: Vec<AllChainsDay> = api.days(None).await;
+    other.writer().await;
+    let api = suite.api();
+    let upgraded = api.stats().await.total.users;
+    let upgraded_days: Vec<AllChainsDay> = api.days(None).await;
+    suite.store().unfold().await;
+    other.unfold().await;
+    suite.store().listing(listed()).await;
+    other.writer().await;
+    let api = suite.api();
+    let fresh_days: Vec<AllChainsDay> = api.days(None).await;
+
+    assert_eq!(
+        upgraded_days.on(DAY_B).users,
+        behind.on(DAY_B).users + 1,
+        "the earlier rule left SAFE out"
+    );
+    assert_eq!(upgraded, api.stats().await.total.users);
+    assert_eq!(upgraded_days, fresh_days);
+    other.forget().await;
     suite.store().forget().await;
     suite.done();
 }
@@ -1220,6 +1534,43 @@ async fn a_day_lists_its_events_page_by_page() {
     let quiet = history(format!("day={}", DAY_A + 86_400)).await;
     assert_eq!(quiet.positions(), []);
     assert_eq!(quiet.next, None);
+    suite.store().forget().await;
+    suite.done();
+}
+
+/// A fee paid to a referral splitter counts as collected only from the
+/// splitter's start: one paid the block before is no income, one paid at
+/// the start is.
+#[tokio::test]
+async fn a_splitters_fees_are_collected_from_its_start() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    suite.store().forget().await;
+    let start = Splitter {
+        address: SPLITTER,
+        from_block: IN_B,
+    };
+    let writer = suite.store().listing(Splitters::from(start)).await;
+    writer
+        .apply_tx(IN_B - 1, NamesEvent::paid_to(ALICE, "1", "alice", SPLITTER))
+        .await;
+    writer
+        .apply_tx(IN_B, NamesEvent::paid_to(BOB, "2", "bob", SPLITTER))
+        .await;
+
+    let chain = suite.api().stats().await.chain(CHAIN);
+    assert_eq!(
+        chain.total.fee_income.collected,
+        fee_sum(1, FEE),
+        "bob's fee, at the start, alone"
+    );
+    assert_eq!(
+        chain.total.registration_fees.other,
+        Some(OtherFees {
+            count: 2,
+            amount: U512::from(2 * FEE),
+        }),
+        "both fees were paid"
+    );
     suite.store().forget().await;
     suite.done();
 }

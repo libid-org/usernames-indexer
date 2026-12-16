@@ -40,33 +40,41 @@ use usernames_fixtures::{
         BIND_FEE,
         FEE_RECEIVER,
     },
+    ChainId,
     IdNode,
     IndexedChain,
 };
 
 /// The chains of this file's tests, apart from every other suite's.
-const WORKED: u64 = 43201;
-const SELF_PAY: u64 = 43202;
-const REFUNDED: u64 = 43203;
-const REBOUND: u64 = 43204;
-const REFERRER_MOVES: u64 = 43205;
-const THREE_WAYS: u64 = 43206;
-const HELD_SHARE: u64 = 43207;
-const ACROSS_A: u64 = 43208;
-const ACROSS_B: u64 = 43209;
-const PAYMENTS: u64 = 43210;
-const EDGES: u64 = 43211;
-const NEW_PEOPLE: u64 = 43212;
-const SAME_SECOND: u64 = 43213;
-const RENAMED: u64 = 43214;
-const TWO_BINDS: u64 = 43215;
-const REACH_AT: u64 = 43216;
-const TAKEN: u64 = 43217;
-const BACK: u64 = 43218;
-const SAME_SECOND_RETIRE: u64 = 43219;
-const TWO_TOKENS: u64 = 43220;
-const REACH_A: u64 = 43221;
-const REACH_B: u64 = 43222;
+const WORKED: u64 = ChainId::CampaignWorked.id();
+const SELF_PAY: u64 = ChainId::CampaignSelfPay.id();
+const REFUNDED: u64 = ChainId::CampaignRefunded.id();
+const REBOUND: u64 = ChainId::CampaignRebound.id();
+const REFERRER_MOVES: u64 = ChainId::CampaignReferrerMoves.id();
+const THREE_WAYS: u64 = ChainId::CampaignThreeWays.id();
+const HELD_SHARE: u64 = ChainId::CampaignHeldShare.id();
+const ACROSS_A: u64 = ChainId::CampaignAcrossA.id();
+const ACROSS_B: u64 = ChainId::CampaignAcrossB.id();
+const PAYMENTS: u64 = ChainId::CampaignPayments.id();
+const EDGES: u64 = ChainId::CampaignEdges.id();
+const NEW_PEOPLE: u64 = ChainId::CampaignNewPeople.id();
+const SAME_SECOND: u64 = ChainId::CampaignSameSecond.id();
+const RENAMED: u64 = ChainId::CampaignRenamed.id();
+const TWO_BINDS: u64 = ChainId::CampaignTwoBinds.id();
+const REACH_AT: u64 = ChainId::CampaignReachAt.id();
+const TAKEN: u64 = ChainId::CampaignTaken.id();
+const BACK: u64 = ChainId::CampaignBack.id();
+const SAME_SECOND_RETIRE: u64 = ChainId::CampaignSameSecondRetire.id();
+const TWO_TOKENS: u64 = ChainId::CampaignTwoTokens.id();
+const REACH_A: u64 = ChainId::CampaignReachA.id();
+const REACH_B: u64 = ChainId::CampaignReachB.id();
+const WALLET_HERE: u64 = ChainId::CampaignWalletHere.id();
+const SPLITTER_THERE: u64 = ChainId::CampaignSplitterThere.id();
+const REFERRED_A: u64 = ChainId::CampaignReferredA.id();
+const BATCHED_A: u64 = ChainId::CampaignBatchedA.id();
+const BATCHED_B: u64 = ChainId::CampaignBatchedB.id();
+const REFERRED_B: u64 = ChainId::CampaignReferredB.id();
+const SELF_INVITE: u64 = ChainId::CampaignSelfInvite.id();
 
 /// What a proof reports for `handle` under user id `id`, read at `observed_at`.
 fn proof(handle: Handle, id: &'static str, observed_at: u64) -> Proof {
@@ -211,7 +219,8 @@ async fn the_worked_example_counts_each_act_once() {
     let splitter = chain
         .libid
         .contracts()
-        .referral_splitter
+        .referral_splitters
+        .at(u64::MAX)
         .expect("the fixture deploys a splitter");
     let [alone, second, both, binder, splitting, payer] = campaign
         .so_far(&[
@@ -233,7 +242,10 @@ async fn the_worked_example_counts_each_act_once() {
             // splitter's forward of the share is the referral below.
             received: 3,
             referrals: 1,
+            referred_x_accounts: 1,
+            // An X and a Google account, one of them X.
             links: 2,
+            x_accounts: 1,
             published: 1,
             ..Activity::default()
         }
@@ -243,6 +255,7 @@ async fn the_worked_example_counts_each_act_once() {
         Activity {
             transfers: 1,
             links: 1,
+            x_accounts: 1,
             published: 1,
             ..Activity::default()
         }
@@ -254,7 +267,9 @@ async fn the_worked_example_counts_each_act_once() {
             transfers: 1,
             received: 2,
             referrals: 1,
+            referred_x_accounts: 1,
             links: 3,
+            x_accounts: 2,
             published: 2,
             ..Activity::default()
         }
@@ -263,6 +278,7 @@ async fn the_worked_example_counts_each_act_once() {
         binder,
         Activity {
             links: 1,
+            x_accounts: 1,
             ..Activity::default()
         }
     );
@@ -347,6 +363,7 @@ async fn a_paid_handle_joins_and_turns_active() {
         active,
         // W2 bound Carol.
         links: 1,
+        x_accounts: 1,
         published: 1,
         ..Activity::default()
     };
@@ -393,11 +410,13 @@ async fn a_renamed_account_joins_once() {
     chain.libid.deposit(b, u1, 10).await;
     chain.index(&pool).await;
 
-    let [payer] = campaign
-        .so_far(&[vec![p]])
+    let [payer, renamed] = campaign
+        .so_far(&[vec![p], vec![b]])
         .await
         .try_into()
-        .expect("one entry");
+        .expect("two entries");
+    // Two handles bound, one X account.
+    assert_eq!(renamed.x_accounts, 1);
     assert_eq!(
         payer,
         Activity {
@@ -588,6 +607,7 @@ async fn a_self_payment_counts_nowhere() {
             new_people: 1,
             received: 1,
             links: 1,
+            x_accounts: 1,
             published: 2,
             ..Activity::default()
         }
@@ -765,6 +785,7 @@ async fn reach_answers_as_of_the_period_end() {
         linker,
         Activity {
             links: 1,
+            x_accounts: 1,
             published: 1,
             ..Activity::default()
         }
@@ -1010,6 +1031,8 @@ async fn a_held_share_counts_for_its_claimer_at_the_claim() {
         .try_into()
         .expect("one entry");
     assert_eq!(claimer.referrals, 1);
+    // The claim keeps the X account V bound when the share was held.
+    assert_eq!(claimer.referred_x_accounts, 1);
     // The share reached W through the splitter's deposit: a referral, not a
     // payment received.
     assert_eq!(claimer.received, 0);
@@ -1036,6 +1059,19 @@ async fn one_identity_on_two_chains_is_a_link_on_each() {
             .bind(w, proof(hx, "7701", 1000), Disclose::Name, U256::ZERO)
             .await;
     }
+    // A Google account is a link, and no X account.
+    a.libid
+        .bind(
+            w,
+            proof(
+                Handle(KnownPlatform::Google, "across.w@gmail.com"),
+                "100000000000000000770",
+                1000,
+            ),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
     a.libid.unpublish(w).await;
     a.libid
         .bind(w, proof(hx, "7701", 2000), Disclose::Name, U256::ZERO)
@@ -1054,7 +1090,194 @@ async fn one_identity_on_two_chains_is_a_link_on_each() {
         .expect("the activity")
         .try_into()
         .expect("one entry");
-    assert_eq!((activity.links, activity.published), (2, 2));
+    assert_eq!(
+        (activity.links, activity.published, activity.x_accounts),
+        (3, 3, 1)
+    );
+}
+
+/// One invitee's X account bound on two chains through one referrer is two
+/// referrals and one referred X account; a Google invitee is a referral and
+/// no X account. Chain B refers through `ReferralSplitterV2`, whose `BindFee`
+/// finds its bind as `Referred` does: its own invitee is one more account.
+#[tokio::test]
+async fn one_invitee_on_two_chains_is_one_referred_x_account() {
+    let pool = db::connect_and_migrate(&database_url())
+        .await
+        .expect("database");
+    let mut a = IndexedChain::start_seeded(&pool, REFERRED_A, REFERRED_A).await;
+    let mut b = IndexedChain::start_seeded(&pool, REFERRED_B, REFERRED_A).await;
+    let &[_, w, v, g, u, ..] = a.node.accounts() else {
+        panic!("anvil has fewer than five accounts");
+    };
+    let hr = Handle(KnownPlatform::X, "referred_r");
+    b.libid.replace_splitter_with_v2().await;
+    for chain in [&mut a, &mut b] {
+        chain
+            .libid
+            .bind(w, proof(hr, "7801", 1000), Disclose::Name, U256::ZERO)
+            .await;
+        chain
+            .libid
+            .bind_referred(
+                v,
+                proof(Handle(KnownPlatform::X, "referred_v"), "7802", 1000),
+                hr,
+                U256::from(BIND_FEE),
+            )
+            .await;
+    }
+    a.libid
+        .bind_referred(
+            g,
+            proof(
+                Handle(KnownPlatform::Google, "referred.g@gmail.com"),
+                "100000000000000000780",
+                1000,
+            ),
+            hr,
+            U256::from(BIND_FEE),
+        )
+        .await;
+    b.libid
+        .bind_referred(
+            u,
+            proof(Handle(KnownPlatform::X, "referred_u"), "7803", 1000),
+            hr,
+            U256::from(BIND_FEE),
+        )
+        .await;
+    a.index(&pool).await;
+    b.index(&pool).await;
+
+    let to = a.now().await.max(b.now().await) + 3600;
+    let [referrer] = Store::new(pool)
+        .activity(
+            &[vec![w]],
+            Period::new(0, to).expect("a period"),
+            &Deadline::after(CAMPAIGN_DEADLINE),
+        )
+        .await
+        .expect("the activity")
+        .try_into()
+        .expect("one entry");
+    assert_eq!((referrer.referrals, referrer.referred_x_accounts), (4, 2));
+}
+
+/// An invite between two wallets of one entry counts nowhere, as a share the
+/// escrow forwarded or one it held: the person invited itself.
+#[tokio::test]
+async fn an_invite_within_one_entry_counts_nowhere() {
+    let (mut campaign, pool) = Campaign::open(SELF_INVITE).await;
+    let chain = &mut campaign.chain;
+    let &[_, w1, w2, ..] = chain.node.accounts() else {
+        panic!("anvil has fewer than three accounts");
+    };
+    let (forwarded, held) = (
+        Handle(KnownPlatform::X, "self_invite_r"),
+        Handle(KnownPlatform::X, "self_invite_h"),
+    );
+    chain
+        .libid
+        .bind(
+            w1,
+            proof(forwarded, "7901", 1000),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    chain
+        .libid
+        .bind_referred(
+            w2,
+            proof(Handle(KnownPlatform::X, "self_invite_v"), "7902", 1000),
+            forwarded,
+            U256::from(BIND_FEE),
+        )
+        .await;
+    chain
+        .libid
+        .bind_referred(
+            w2,
+            proof(Handle(KnownPlatform::X, "self_invite_u"), "7903", 1000),
+            held,
+            U256::from(BIND_FEE),
+        )
+        .await;
+    chain.wait(100).await;
+    chain
+        .libid
+        .bind(w1, proof(held, "7904", 2000), Disclose::Name, U256::ZERO)
+        .await;
+    chain.libid.claim(w1, held).await;
+    chain.index(&pool).await;
+
+    let [apart, together] = campaign
+        .so_far(&[vec![w1], vec![w1, w2]])
+        .await
+        .try_into()
+        .expect("two entries");
+    assert_eq!((apart.referrals, apart.referred_x_accounts), (2, 2));
+    assert_eq!((together.referrals, together.referred_x_accounts), (0, 0));
+}
+
+/// A contract wallet binds the invited handle as three X accounts in one
+/// transaction: before its referred bind, through it, and after. On chain A
+/// the splitter logs `Referred`, on chain B `ReferralSplitterV2` logs
+/// `BindFee`; each referral names the account of the bind just before its log,
+/// the same on both chains, so the referrer has one referred X account.
+#[tokio::test]
+async fn a_referral_names_the_bind_just_before_it_in_its_transaction() {
+    let pool = db::connect_and_migrate(&database_url())
+        .await
+        .expect("database");
+    let mut a = IndexedChain::start_seeded(&pool, BATCHED_A, BATCHED_A).await;
+    let mut b = IndexedChain::start_seeded(&pool, BATCHED_B, BATCHED_A).await;
+    let &[_, w, v, ..] = a.node.accounts() else {
+        panic!("anvil has fewer than three accounts");
+    };
+    let (hr, invited) = (
+        Handle(KnownPlatform::X, "batched_r"),
+        Handle(KnownPlatform::X, "batched_i"),
+    );
+    for chain in [&mut a, &mut b] {
+        chain
+            .libid
+            .bind(w, proof(hr, "7961", 1000), Disclose::Name, U256::ZERO)
+            .await;
+    }
+    b.libid.replace_splitter_with_v2().await;
+    for (chain, before, after) in [(&mut a, "7962", "7964"), (&mut b, "7965", "7966")] {
+        chain
+            .libid
+            .bind_in_one_transaction(
+                v,
+                &[
+                    (proof(invited, before, 1000), None),
+                    (
+                        proof(invited, "7963", 2000),
+                        Some((hr, U256::from(BIND_FEE))),
+                    ),
+                    (proof(invited, after, 3000), None),
+                ],
+            )
+            .await;
+    }
+    a.index(&pool).await;
+    b.index(&pool).await;
+
+    let to = a.now().await.max(b.now().await) + 3600;
+    let [referrer] = Store::new(pool)
+        .activity(
+            &[vec![w]],
+            Period::new(0, to).expect("a period"),
+            &Deadline::after(CAMPAIGN_DEADLINE),
+        )
+        .await
+        .expect("the activity")
+        .try_into()
+        .expect("one entry");
+    assert_eq!((referrer.referrals, referrer.referred_x_accounts), (2, 1));
 }
 
 /// Reach reads each chain apart: a rename on one chain retires the username
@@ -1175,6 +1398,44 @@ async fn every_payment_counts_whatever_its_sender() {
             ..Activity::default()
         }
     );
+}
+
+/// A wallet's payments on one chain count while another chain lists the
+/// same address as its referral splitter: only a splitter's sends on its own
+/// chain are paid referrals. Its payment counts once for it and once for the
+/// holder it reached.
+#[tokio::test]
+async fn a_splitter_on_one_chain_pays_as_a_wallet_on_another() {
+    let pool = db::connect_and_migrate(&database_url())
+        .await
+        .expect("database");
+    // Both chains derive their accounts from one seed no other suite uses.
+    let mut here = IndexedChain::start_seeded(&pool, WALLET_HERE, WALLET_HERE).await;
+    let mut there = IndexedChain::start_seeded(&pool, SPLITTER_THERE, WALLET_HERE).await;
+    let &[_, p, w, ..] = here.node.accounts() else {
+        panic!("anvil has fewer than three accounts");
+    };
+    there.libid.replace_splitter_at(p).await;
+    there.index(&pool).await;
+    let hw = Handle(KnownPlatform::X, "paid_here_w");
+    here.libid
+        .bind(w, proof(hw, "8101", 1000), Disclose::Name, U256::ZERO)
+        .await;
+    here.libid.deposit(p, hw, 10).await;
+    here.index(&pool).await;
+
+    let to = here.now().await.max(there.now().await) + 3600;
+    let [payer, paid] = Store::new(pool)
+        .activity(
+            &[vec![p], vec![w]],
+            Period::new(0, to).expect("a period"),
+            &Deadline::after(CAMPAIGN_DEADLINE),
+        )
+        .await
+        .expect("the activity")
+        .try_into()
+        .expect("two entries");
+    assert_eq!((payer.transfers, paid.received), (1, 1));
 }
 
 /// An activity reads back from the JSON it writes.

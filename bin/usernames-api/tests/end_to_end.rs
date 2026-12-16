@@ -72,6 +72,7 @@ use usernames_core::{
 
 use usernames_fixtures::{
     database_url,
+    ChainId,
     Labels,
     Seed,
 };
@@ -102,7 +103,7 @@ sol! {
     }
 }
 
-const CHAIN: i64 = 31343;
+const CHAIN: i64 = ChainId::EndToEndChain.row();
 
 /// Both tests here wipe and reseed the same chain's rows, so they must not
 /// overlap — libtest runs them on parallel threads in one process, and

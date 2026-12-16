@@ -47,12 +47,13 @@ use usernames_core::{
 };
 use usernames_fixtures::{
     database_url,
+    ChainId,
     Events,
     Sessions,
     Suite,
 };
 
-const CHAIN: i64 = 31281;
+const CHAIN: i64 = ChainId::LimitsChain.row();
 
 static SUITE: Mutex<()> = Mutex::const_new(());
 

@@ -43,6 +43,7 @@
 #![deny(missing_docs)]
 #![deny(dead_code)]
 
+mod chain_id;
 mod indexed;
 pub mod libid;
 mod log;
@@ -66,7 +67,11 @@ use alloy::{
 };
 use sqlx::PgPool;
 use usernames_core::{
-    chain::Contracts,
+    chain::{
+        Contracts,
+        Splitter,
+        Splitters,
+    },
     db::{
         ChainStore,
         ChainWriter,
@@ -158,6 +163,7 @@ pub fn resolve_call(name: &[u8], inner: &[u8]) -> Vec<u8> {
     .abi_encode()
 }
 
+pub use chain_id::ChainId;
 pub use indexed::{
     Following,
     IndexedChain,
@@ -211,7 +217,9 @@ pub trait Sessions {
     fn named(&self, application: &str) -> impl Future<Output = PgPool> + Send;
 
     /// Return once a session of this database named `waiting` waits on a lock
-    /// a session named `blocker` holds. Postgres announces no lock wait, so
+    /// a session named `blocker` holds, directly or behind other sessions
+    /// waiting on it: another suite's statement can queue for that lock
+    /// first, as a start clearing every chain's rollups does. Postgres announces no lock wait, so
     /// this reads `pg_stat_activity` every few milliseconds, for at most five
     /// seconds.
     fn waits_on(&self, waiting: &str, blocker: &str) -> impl Future<Output = ()> + Send;
@@ -254,6 +262,10 @@ pub trait Seed {
     /// prepared again.
     fn writer(&self) -> impl Future<Output = ChainWriter> + Send;
 
+    /// [`Seed::writer`], with the chain listing `splitters` in place of
+    /// [`SPLITTER`] alone; one added to a seeded chain is listed at once.
+    fn listing(&self, splitters: Splitters) -> impl Future<Output = ChainWriter> + Send;
+
     /// One disclosing X binding: its `IdentityBound`, `HandleRevealed` and
     /// `HandlePublished`, in one transaction, with the chain marked synced.
     fn bind(&self, handle: &str, holder: Address) -> impl Future<Output = ()> + Send;
@@ -277,18 +289,32 @@ pub trait Seed {
 
 impl Seed for ChainStore {
     async fn writer(&self) -> ChainWriter {
+        self.listing(Splitters::from(Splitter::from(SPLITTER)))
+            .await
+    }
+
+    async fn listing(&self, splitters: Splitters) -> ChainWriter {
         let mut lease = self.acquire_writer().await.expect("the writer lease");
         let writer = self
             .prepare(
                 &mut lease,
-                Contracts {
+                &Contracts {
                     registry: REGISTRY,
                     escrow: Some(ESCROW),
-                    referral_splitter: Some(SPLITTER),
+                    referral_splitters: splitters,
                 },
             )
             .await
             .expect("the chain is prepared");
+        // The chain is seeded event by event, with no logs to read: an added
+        // splitter is listed as an indexer's start lists it.
+        if !writer.added_splitters().is_empty() {
+            let cursor = self.cursor().await.expect("the cursor");
+            writer
+                .backfill(cursor, &[])
+                .await
+                .expect("the added splitters are listed");
+        }
         lease.release().await.expect("the lease goes back");
         writer
     }

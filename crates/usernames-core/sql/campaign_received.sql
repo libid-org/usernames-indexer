@@ -4,8 +4,8 @@
 -- takes back its sender's whole contribution to the round, so a deposit
 -- made before its sender's last refund in the round was not delivered. A
 -- payment from a wallet of the same entry is the person paying itself, and
--- a referral splitter's deposits and forwards are paid referrals: neither
--- counts. Every token and amount counts.
+-- a referral splitter's deposits and forwards on its own chain are paid
+-- referrals: neither counts. Every token and amount counts.
 --
 -- Each wallet seeks its own history in the period; a claim reads its round's
 -- deposits by the round's key, and each sender's last refund once, from the
@@ -14,9 +14,8 @@ WITH e AS MATERIALIZED (
     SELECT DISTINCT entry, wallet
     FROM unnest($1::int[], $2::bytea[]) AS e (entry, wallet)
 ), splitters AS MATERIALIZED (
-    SELECT referral_splitter AS wallet
-    FROM names.chains
-    WHERE referral_splitter IS NOT NULL
+    SELECT chain_id, address
+    FROM names.splitters
 ), paid AS MATERIALIZED (
     -- Materialized: the wallet's own payments drive the claims' seeks below.
     SELECT e.entry, x.chain_id, x.block_time, x.kind, x.handle_node, x.token,
@@ -34,11 +33,11 @@ WITH e AS MATERIALIZED (
     WHERE (x.kind = 'forwarded' AND x.holder = e.wallet)
        OR (x.kind = 'claimed' AND x.claimer = e.wallet)
 ), moves AS (
-    SELECT p.entry, p.sender
+    SELECT p.entry, p.chain_id, p.sender
     FROM paid p
     WHERE p.kind = 'forwarded'
     UNION ALL
-    SELECT p.entry, d.sender
+    SELECT p.entry, p.chain_id, d.sender
     FROM paid p
     CROSS JOIN LATERAL (
         SELECT f.block_time
@@ -74,7 +73,7 @@ WITH e AS MATERIALIZED (
 )
 SELECT m.entry, count(*) AS count
 FROM moves m
-WHERE m.sender NOT IN (SELECT wallet FROM splitters)
+WHERE (m.chain_id, m.sender) NOT IN (SELECT chain_id, address FROM splitters)
   AND NOT EXISTS (
       SELECT 1 FROM e o WHERE o.entry = m.entry AND o.wallet = m.sender)
 GROUP BY m.entry

@@ -52,6 +52,7 @@ use usernames_fixtures::{
         BIND_FEE,
     },
     relay::Relay,
+    ChainId,
     Entries,
     IndexedChain,
     Reads,
@@ -60,28 +61,28 @@ use usernames_fixtures::{
 };
 
 /// The chains of this suite, one per test.
-const BIND_CHAIN: u64 = 43175;
-const ESCROW_CHAIN: u64 = 43176;
-const REFERRAL_CHAIN: u64 = 43177;
-const DEEP_CHAIN: u64 = 43178;
-const RACE_CHAIN: u64 = 43179;
-const LAG_CHAIN: u64 = 43180;
-const LOST_CHAIN: u64 = 43181;
-const TEXT_CHAIN: u64 = 43182;
-const SPLIT_CHAIN: u64 = 43183;
-const HIDDEN_CHAIN: u64 = 43184;
-const SHORT_CHAIN: u64 = 43185;
-const GAP_CHAIN: u64 = 43186;
-const BESIDE_DEEP_CHAIN: u64 = 43187;
-const RESTART_CHAIN: u64 = 43188;
-const UPGRADED_CHAIN: u64 = 43189;
-const UNVOUCHED_CHAIN: u64 = 43190;
-const BEHIND_CHAIN: u64 = 43194;
-const COUNTED_CHAIN: u64 = 43195;
-const MISANSWER_CHAIN: u64 = 43196;
-const TWO_FORKS_CHAIN: u64 = 43197;
-const MID_REPLAY_CHAIN: u64 = 43198;
-const AGREED_CHAIN: u64 = 43199;
+const BIND_CHAIN: u64 = ChainId::AnvilReorgBindChain.id();
+const ESCROW_CHAIN: u64 = ChainId::AnvilReorgEscrowChain.id();
+const REFERRAL_CHAIN: u64 = ChainId::AnvilReorgReferralChain.id();
+const DEEP_CHAIN: u64 = ChainId::AnvilReorgDeepChain.id();
+const RACE_CHAIN: u64 = ChainId::AnvilReorgRaceChain.id();
+const LAG_CHAIN: u64 = ChainId::AnvilReorgLagChain.id();
+const LOST_CHAIN: u64 = ChainId::AnvilReorgLostChain.id();
+const TEXT_CHAIN: u64 = ChainId::AnvilReorgTextChain.id();
+const SPLIT_CHAIN: u64 = ChainId::AnvilReorgSplitChain.id();
+const HIDDEN_CHAIN: u64 = ChainId::AnvilReorgHiddenChain.id();
+const SHORT_CHAIN: u64 = ChainId::AnvilReorgShortChain.id();
+const GAP_CHAIN: u64 = ChainId::AnvilReorgGapChain.id();
+const BESIDE_DEEP_CHAIN: u64 = ChainId::AnvilReorgBesideDeepChain.id();
+const RESTART_CHAIN: u64 = ChainId::AnvilReorgRestartChain.id();
+const UPGRADED_CHAIN: u64 = ChainId::AnvilReorgUpgradedChain.id();
+const UNVOUCHED_CHAIN: u64 = ChainId::AnvilReorgUnvouchedChain.id();
+const BEHIND_CHAIN: u64 = ChainId::AnvilReorgBehindChain.id();
+const COUNTED_CHAIN: u64 = ChainId::AnvilReorgCountedChain.id();
+const MISANSWER_CHAIN: u64 = ChainId::AnvilReorgMisanswerChain.id();
+const TWO_FORKS_CHAIN: u64 = ChainId::AnvilReorgTwoForksChain.id();
+const MID_REPLAY_CHAIN: u64 = ChainId::AnvilReorgMidReplayChain.id();
+const AGREED_CHAIN: u64 = ChainId::AnvilReorgAgreedChain.id();
 
 /// Anvil's `finalized` tag trails its head by 64 blocks, so under it every
 /// block of a short test can still be replaced.
@@ -1224,12 +1225,19 @@ async fn an_upgraded_chain_under_count_keeps_its_cursors_hash() {
         .expect("the chain as 002 leaves it");
     let read = reorged.chain.store.state().await.expect("the chain's row");
 
-    let mut following = reorged.chain.follow(&reorged.pool, Finality::Count).await;
+    // The head held one block past the cursor: the target is the cursor, so
+    // the cycle commits the anchor and no window, and records the final
+    // block after it.
+    let relay = Relay::start(reorged.chain.node.rpc()).await;
+    relay.pin_latest(Some(upgraded + 1));
+    let mut following = reorged
+        .chain
+        .follow_over(&reorged.pool, Finality::Count, relay.url())
+        .await;
     let state = following
         .watch
         .until(|state| state.final_block().is_some())
         .await;
-    // The cycle under way ends before the loop does: its anchor is committed.
     following.stop().await;
     let anchored = reorged.chain.store.state().await.expect("the chain's row");
     let kept: Vec<i64> = sqlx::query_scalar(include_str!("sql/kept_block_numbers.sql"))

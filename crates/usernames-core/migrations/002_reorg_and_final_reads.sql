@@ -24,7 +24,10 @@ CREATE TABLE names.blocks (
 -- The block of the last bind or retirement at this node, a re-proof by the
 -- same holder included, so a final read serves no owner a reorg can still
 -- move. Filled from the journal, as upsert_handle.sql and retire_handle.sql
--- write it.
+-- write it. NULL on a row a 0.17 writer, which knows no block, added after
+-- this migration, and never final; an earlier block on one it rebound or
+-- retired. The indexer fills its own chain's at start
+-- (fill_handle_blocks.sql).
 ALTER TABLE names.handles
     ADD COLUMN block BIGINT CHECK (block >= 0);
 
@@ -38,6 +41,3 @@ FROM (
 ) AS last
 WHERE handle.chain_id = last.chain_id
   AND handle.handle_node = last.handle_node;
-
-ALTER TABLE names.handles
-    ALTER COLUMN block SET NOT NULL;

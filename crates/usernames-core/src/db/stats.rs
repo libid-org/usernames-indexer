@@ -44,6 +44,9 @@ pub struct StatsSnapshot {
     pub chains: Vec<i64>,
     /// The handles that resolve now, per chain and platform.
     pub handles: Vec<HandlesRow>,
+    /// The accounts bound per platform over every chain; none on a page of
+    /// days.
+    pub accounts: Vec<AccountsRow>,
     /// The rollups, per chain, measure and key, over every day or per day.
     pub counts: Vec<CountRow>,
     /// The fee receivers the fees were read by.
@@ -64,6 +67,15 @@ pub struct HandlesRow {
     pub live: i64,
     /// Distinct wallets holding them.
     pub holders: i64,
+}
+
+/// The accounts one platform has bound over every chain.
+#[derive(sqlx::FromRow)]
+pub struct AccountsRow {
+    /// The platform.
+    pub platform_id: B256,
+    /// Distinct id nodes ever bound.
+    pub accounts: i64,
 }
 
 /// What one measure counted under one key on one chain, on one UTC day or
@@ -113,6 +125,9 @@ pub enum Measure {
     Links,
     /// Registration fees per receiver, and every receiver's together.
     Fees,
+    /// Registration fees per referral splitter of the chain, paid at or
+    /// after its start.
+    SplitterFees,
     /// Escrow movements of one flow per token, and of every token together.
     Flow(Flow),
     /// Paid referral shares, by where the escrow put them at the bind.
@@ -126,11 +141,12 @@ pub struct UnknownMeasure(String);
 
 impl Measure {
     /// Every measure, so a stored name parses back by the same table.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Users,
         Self::AllChainsUsers,
         Self::Links,
         Self::Fees,
+        Self::SplitterFees,
         Self::Flow(Flow::Deposited),
         Self::Flow(Flow::Forwarded),
         Self::Flow(Flow::Claimed),
@@ -147,6 +163,7 @@ impl Measure {
             Self::AllChainsUsers => "all_chains_users",
             Self::Links => "links",
             Self::Fees => "fees",
+            Self::SplitterFees => "splitter_fees",
             Self::Flow(flow) => flow.as_str(),
             Self::Shared(share) => share.as_str(),
         }
@@ -161,7 +178,7 @@ impl Measure {
             Self::Users | Self::AllChainsUsers | Self::Links | Self::Shared(_) => {
                 KeyRead::Every
             }
-            Self::Fees => KeyRead::Named {
+            Self::Fees | Self::SplitterFees => KeyRead::Named {
                 fixed: &[],
                 listed: &listing.fee_receivers,
             },
@@ -410,13 +427,13 @@ impl Share {
 }
 
 /// The fee receivers a read of the fees names on each chain: the listed
-/// ones, which `registrationFees` names, and each chain's referral
-/// splitter, whose fees are collected whether listed or not.
+/// ones, which `registrationFees` names, and every referral splitter each
+/// chain lists, whose fees are collected whether listed or not.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FeeReceivers {
     /// The receivers the deployment lists.
     pub listed: Vec<ListedAddress>,
-    /// Each chain's referral splitter, on the chains that watch one.
+    /// Every referral splitter each chain lists.
     pub splitters: Vec<ListedAddress>,
 }
 
@@ -426,10 +443,11 @@ impl FeeReceivers {
         self.listed.contains(receiver)
     }
 
-    /// Whether fees paid to `receiver` are collected: it is listed, or its
-    /// chain's referral splitter.
-    pub fn collects(&self, receiver: &ListedAddress) -> bool {
-        self.lists(receiver) || self.splitters.contains(receiver)
+    /// Whether `receiver` is one of its chain's referral splitters that the
+    /// deployment does not list: its fees are collected from its start, by
+    /// its `splitter_fees`.
+    pub fn splits_unlisted(&self, receiver: &ListedAddress) -> bool {
+        !self.lists(receiver) && self.splitters.contains(receiver)
     }
 
     /// Every receiver a read names, each once.
@@ -467,12 +485,13 @@ impl Store {
     /// with each other. The snapshot first reads the tokens worth a price:
     /// each chain's coin, `listing`'s tokens and the most moved others, up
     /// to [`CANDIDATES_PER_CHAIN`]. `price` values them while the snapshot
-    /// counts the live handles. Token flows then name each chain's coin and
+    /// counts the live handles and the accounts per platform. Token flows then name each chain's coin and
     /// the tokens `price` named, fees `listing`'s receivers and each chain's
     /// referral splitter, and both every key together; last come the
     /// referral shares each chain's escrow still holds. The live handles
-    /// count the handles table, so a caller runs this once per period, not
-    /// per request. The statements share `budget`: the database stops the
+    /// count the handles table, and the accounts per platform read
+    /// `names.ids` whole, so a caller runs this once per period, not per
+    /// request. The statements share `budget`: the database stops the
     /// one running when it is spent.
     pub async fn stats<F, P>(
         &self,
@@ -500,12 +519,16 @@ impl Store {
             .bind(CANDIDATES_PER_CHAIN)
             .fetch_all(deadline.bound(&mut tx).await?)
             .await?;
-        let (prices, handles) = tokio::join!(price(candidates), async {
-            sqlx::query_as(sql::STATS_HANDLES)
+        let (prices, read) = tokio::join!(price(candidates), async {
+            let handles = sqlx::query_as(sql::STATS_HANDLES)
                 .fetch_all(deadline.bound(&mut tx).await?)
-                .await
+                .await?;
+            let accounts = sqlx::query_as(sql::STATS_ACCOUNTS)
+                .fetch_all(deadline.bound(&mut tx).await?)
+                .await?;
+            Ok::<_, sqlx::Error>((handles, accounts))
         });
-        let handles = handles?;
+        let (handles, accounts) = read?;
         let fee_receivers = FeeReceivers {
             listed: listing.fee_receivers.clone(),
             splitters: sqlx::query_as(sql::STATS_SPLITTERS)
@@ -532,6 +555,7 @@ impl Store {
             taken_at,
             chains,
             handles,
+            accounts,
             counts,
             fee_receivers,
             held_shares,
@@ -542,7 +566,7 @@ impl Store {
     /// A page of days, newest first: on one chain with everything the chain
     /// recorded on them, or across every chain with their users. Token
     /// flows name the chain's coin and its listed tokens, fees its listed
-    /// receivers and its referral splitter. A page reads its days and then
+    /// receivers and each of its referral splitters from its start. A page reads its days and then
     /// each day's rows by key: never the journal, and never a token or
     /// receiver nobody named.
     pub async fn stats_days(
@@ -607,6 +631,7 @@ impl Store {
                 taken_at,
                 chains,
                 handles: Vec::new(),
+                accounts: Vec::new(),
                 counts,
                 fee_receivers,
                 held_shares: Vec::new(),

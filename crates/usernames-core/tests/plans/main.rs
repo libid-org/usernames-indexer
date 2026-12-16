@@ -23,7 +23,10 @@ use sqlx::{
     PgConnection,
     PgPool,
 };
-use usernames_fixtures::database_url;
+use usernames_fixtures::{
+    database_url,
+    ChainId,
+};
 
 use usernames_core::db::{
     reads::Scope,
@@ -42,6 +45,18 @@ use crate::{
     stats::StatsPlans,
     totals::TotalsPlans,
 };
+
+/// The five chains the volume spreads over, the first the one every probe
+/// names; the volume reads them from `plans.chains`.
+pub(crate) const CHAINS: [i64; 5] = [
+    ChainId::PlansProbedChain.row(),
+    ChainId::PlansSecondChain.row(),
+    ChainId::PlansThirdChain.row(),
+    ChainId::PlansFourthChain.row(),
+    ChainId::PlansFifthChain.row(),
+];
+/// The chain every probe names.
+pub(crate) const CHAIN: i64 = CHAINS[0];
 
 /// Rows in the shape production holds them, on the chain every probe
 /// names; the file says how they are shaped.
@@ -332,7 +347,7 @@ impl StorePlans for PgConnection {
             (
                 "handle node, one chain",
                 Some(&["handles_pkey|handles_node_chain_idx"][..]),
-                Scope(Some(1)).handle_lookup("EXPLAIN ", node),
+                Scope(Some(CHAIN)).handle_lookup("EXPLAIN ", node),
             ),
             (
                 "a handle node's text, any chain",
@@ -342,7 +357,7 @@ impl StorePlans for PgConnection {
             (
                 "a handle node's text, one chain",
                 Some(&["handle_nodes_pkey|handle_nodes_node_chain_idx"][..]),
-                Scope(Some(1)).handle_node_lookup("EXPLAIN ", node),
+                Scope(Some(CHAIN)).handle_node_lookup("EXPLAIN ", node),
             ),
             (
                 "id node, any chain",
@@ -352,7 +367,7 @@ impl StorePlans for PgConnection {
             (
                 "id node, one chain",
                 Some(&["ids_pkey|ids_node_chain_idx"][..]),
-                Scope(Some(1)).id_lookup("EXPLAIN ", node),
+                Scope(Some(CHAIN)).id_lookup("EXPLAIN ", node),
             ),
             (
                 "wallet, any chain",
@@ -362,7 +377,7 @@ impl StorePlans for PgConnection {
             (
                 "wallet, one chain",
                 Some(&["ids_owner_chain_idx"][..]),
-                Scope(Some(1)).identities_lookup("EXPLAIN ", owner),
+                Scope(Some(CHAIN)).identities_lookup("EXPLAIN ", owner),
             ),
             (
                 "search by wallet, any chain",
@@ -385,7 +400,7 @@ impl StorePlans for PgConnection {
                 Some(&["handles_owner_chain_node_idx|handles_live_idx"][..]),
                 Search {
                     page: Page {
-                        chain: Some(1),
+                        chain: Some(CHAIN),
                         before: None,
                         limit: 10,
                     },
@@ -433,7 +448,7 @@ impl StorePlans for PgConnection {
                 Some(&["handles_platform_search_idx", "handles_handle_trgm_idx"][..]),
                 Search {
                     page: Page {
-                        chain: Some(1),
+                        chain: Some(CHAIN),
                         before: None,
                         limit: 10,
                     },
@@ -453,7 +468,7 @@ impl StorePlans for PgConnection {
                 "the gateway's answer",
                 &["handles_pkey|handles_node_chain_idx"][..],
                 sqlx::query_scalar::<_, String>(&explain(sql::ENS_ANSWER))
-                    .bind(1i64)
+                    .bind(CHAIN)
                     .bind(node)
                     .fetch_all(&mut *self)
                     .await,
@@ -462,7 +477,7 @@ impl StorePlans for PgConnection {
                 "a withdrawn name",
                 &["published_pkey"][..],
                 sqlx::query_scalar(&explain(sql::WITHDRAW_NAME))
-                    .bind(1i64)
+                    .bind(CHAIN)
                     .bind(owner)
                     .fetch_all(&mut *self)
                     .await,
@@ -471,7 +486,7 @@ impl StorePlans for PgConnection {
                 "the name an unpublish withdraws",
                 &["published_pkey"][..],
                 sqlx::query_scalar(&explain(sql::PUBLISHED_NAME))
-                    .bind(1i64)
+                    .bind(CHAIN)
                     .bind(owner)
                     .fetch_all(&mut *self)
                     .await,
@@ -480,10 +495,21 @@ impl StorePlans for PgConnection {
                 "a name published over another",
                 &["published_pkey"][..],
                 sqlx::query_scalar(&explain(sql::PUBLISH))
-                    .bind(1i64)
+                    .bind(CHAIN)
                     .bind(owner)
                     .bind(platform)
                     .bind(node)
+                    .fetch_all(&mut *self)
+                    .await,
+            ),
+            (
+                "the handles a start fills with their blocks",
+                &[
+                    "events_chain_kind_time_idx:chain_id",
+                    "handles_pkey:chain_id",
+                ][..],
+                sqlx::query_scalar(&explain(sql::FILL_HANDLE_BLOCKS))
+                    .bind(CHAIN)
                     .fetch_all(&mut *self)
                     .await,
             ),
@@ -523,6 +549,12 @@ async fn every_read_over_the_big_tables_seeks_its_index() {
         .execute(&mut *conn)
         .await
         .expect("session setting");
+    let chains = CHAINS.map(|chain| chain.to_string()).join(",");
+    sqlx::query("SELECT set_config('plans.chains', $1, true)")
+        .bind(chains)
+        .execute(&mut *conn)
+        .await
+        .expect("the suite's chains");
     sqlx::raw_sql(VOLUME)
         .execute(&mut *conn)
         .await

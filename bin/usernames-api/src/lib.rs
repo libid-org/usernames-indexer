@@ -199,8 +199,8 @@ pub struct Config {
     )]
     pub balances_burst: u32,
 
-    /// The answers one client may have read in an hour, back to back, before
-    /// the shared bucket: a client is the address Cloudflare names
+    /// The paid calls one client may cause in an hour, each page counted,
+    /// back to back, before the shared bucket: a client is the address Cloudflare names
     /// (`CF-Connecting-IP`), an IPv6 one by its /48.
     #[arg(
         long,

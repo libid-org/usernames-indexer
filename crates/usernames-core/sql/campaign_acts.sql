@@ -1,7 +1,8 @@
 -- The binds and publishes each entry's wallets made in [$3, $4) as holder,
--- by entry: links (`identity_bound`, once per wallet, id node and chain) and
+-- by entry: links (`identity_bound`, once per wallet, id node and chain),
 -- published names (`handle_published`, once per wallet, handle node and
--- chain), so one identity on 5 chains is 5 links.
+-- chain), so one identity on 5 chains is 5 links, and the distinct id nodes
+-- of platform $5 bound, so that identity is one account.
 --
 -- Each wallet seeks its own history in the period.
 WITH e AS MATERIALIZED (
@@ -12,7 +13,10 @@ SELECT e.entry,
        count(DISTINCT (e.wallet, x.id_node, x.chain_id))
            FILTER (WHERE x.kind = 'identity_bound') AS links,
        count(DISTINCT (e.wallet, x.handle_node, x.chain_id))
-           FILTER (WHERE x.kind = 'handle_published') AS published
+           FILTER (WHERE x.kind = 'handle_published') AS published,
+       count(DISTINCT x.id_node)
+           FILTER (WHERE x.kind = 'identity_bound' AND x.platform_id = $5)
+           AS accounts
 FROM e
 CROSS JOIN LATERAL (
     SELECT a.chain_id, a.block_number, a.log_index

@@ -5,7 +5,7 @@
 -- again.
 SELECT r.chain_id, r.block_number, r.log_index, e.tx_hash, r.block_time,
        r.referrer_node, r.referrer_platform, r.binder, r.platform_id,
-       r.handle_node, r.fee, r.share, r.outcome, r.delivery,
+       r.handle_node, r.fee, r.share, r.paid, r.outcome, r.delivery,
        rv.handle AS referrer_handle, v.handle AS binder_handle
 FROM page r
 JOIN names.events e

@@ -86,12 +86,13 @@ use usernames_core::{
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
+    ChainId,
     Events,
     Sessions,
     Suite,
 };
 
-const CHAIN: i64 = 31701;
+const CHAIN: i64 = ChainId::CampaignChain.row();
 
 static SUITE: Mutex<()> = Mutex::const_new(());
 
@@ -407,8 +408,8 @@ fn claim(claimer: Address, handle: &str) -> NamesEvent {
     })
 }
 
-/// Alice asked by `asked`: three links, her name, and the sender's three
-/// forwards in the period.
+/// Alice asked by `asked`: three links, one of them an X account, her name,
+/// and the sender's three forwards in the period.
 fn alice(asked: Entry) -> Record {
     Record {
         asked,
@@ -419,7 +420,9 @@ fn alice(asked: Entry) -> Record {
         active: Some(0),
         received: Some(3),
         referrals: Some(0),
+        referred_x_accounts: Some(0),
         links: Some(3),
+        x_accounts: Some(1),
         published: Some(1),
     }
 }
@@ -436,7 +439,9 @@ fn sender(asked: Entry) -> Record {
         active: Some(1),
         received: Some(0),
         referrals: Some(0),
+        referred_x_accounts: Some(0),
         links: Some(0),
+        x_accounts: Some(0),
         published: Some(0),
     }
 }
@@ -452,7 +457,9 @@ fn not_found(asked: Entry) -> Record {
         active: None,
         received: None,
         referrals: None,
+        referred_x_accounts: None,
         links: None,
+        x_accounts: None,
         published: None,
     }
 }
@@ -608,6 +615,63 @@ async fn a_telegram_id_list_answers_a_row_per_id() {
         answer.data,
         vec![alice(by_id(ALICE_TELEGRAM_ID)), not_found(by_id("-12"))]
     );
+    suite.done();
+}
+
+/// An account id with a leading zero, or zero, is malformed for its own row
+/// even where a bind sits under that padded id: the chain names another node
+/// by it than the account's own.
+#[tokio::test]
+async fn an_account_id_with_a_leading_zero_reaches_no_wallet() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let padded_x = format!("0{ALICE_X_ID}");
+    let padded_telegram = format!("0{ALICE_TELEGRAM_ID}");
+    let mut tx = NamesEvent::bind(CAROL, X, &padded_x, "campaign_padded_x", 1, false);
+    tx.extend(NamesEvent::bind(
+        CAROL,
+        KnownPlatform::Telegram,
+        &padded_telegram,
+        "campaign_padded_tg",
+        1,
+        false,
+    ));
+    tx.extend(NamesEvent::bind(
+        ALICE,
+        KnownPlatform::Telegram,
+        ALICE_TELEGRAM_ID,
+        ALICE_TELEGRAM_HANDLE,
+        1,
+        false,
+    ));
+    suite.apply_tx(IN, tx).await;
+    let campaign = Campaign::over(suite.pool.clone());
+    let by_x = |id: &str| Entry {
+        x_id: Some(id.into()),
+        ..Entry::default()
+    };
+    let by_telegram = |id: &str| Entry {
+        telegram_id: Some(id.into()),
+        ..Entry::default()
+    };
+    let ask = Ask::entries(vec![
+        by_x(&padded_x),
+        by_telegram(&padded_telegram),
+        by_x("0"),
+        by_telegram(ALICE_TELEGRAM_ID),
+    ]);
+
+    let answer = campaign.ask(&ask).await.answer();
+
+    let [padded_x_row, padded_telegram_row, zero_row, alices] = &answer.data[..] else {
+        panic!("four rows: {:?}", answer.data);
+    };
+    assert_eq!(*padded_x_row, not_found(by_x(&padded_x)));
+    assert_eq!(
+        *padded_telegram_row,
+        not_found(by_telegram(&padded_telegram))
+    );
+    assert_eq!(*zero_row, not_found(by_x("0")));
+    assert_eq!(alices.person_keys, vec![ALICE_KEY]);
     suite.done();
 }
 

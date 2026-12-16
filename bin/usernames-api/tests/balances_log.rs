@@ -46,9 +46,12 @@ use usernames_core::{
     },
     db::Store,
 };
-use usernames_fixtures::Suite;
+use usernames_fixtures::{
+    ChainId,
+    Suite,
+};
 
-const CHAIN: i64 = 31803;
+const CHAIN: i64 = ChainId::BalancesLogChain.row();
 const KEY: &str = "MARKER-key_0123456789";
 
 static SUITE: Mutex<()> = Mutex::const_new(());

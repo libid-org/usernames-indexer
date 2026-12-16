@@ -55,15 +55,16 @@ use usernames_fixtures::{
         SHARE_BPS,
     },
     protocol::Verifiers,
+    ChainId,
     ChainWatch,
     Reads,
 };
 
 /// The chain of the test that changes every value, apart from every other
 /// suite's.
-const CHAIN: u64 = 43150;
+const CHAIN: u64 = ChainId::AnvilProtocolChain.id();
 /// The chain of the test whose reads fail.
-const UNREAD_CHAIN: u64 = 43165;
+const UNREAD_CHAIN: u64 = ChainId::AnvilProtocolUnreadChain.id();
 
 /// What X's Notary Service charges per attestation as deployed.
 const NOTARY_FEE: u64 = 7;
@@ -114,7 +115,10 @@ impl Followed {
         let libid = Libid::deploy(&node.provider, node.accounts()[0]).await;
         let contracts = libid.contracts();
         let mut lease = store.acquire_writer().await.expect("writer lease");
-        let writer = store.prepare(&mut lease, contracts).await.expect("prepare");
+        let writer = store
+            .prepare(&mut lease, &contracts)
+            .await
+            .expect("prepare");
         let watch = ChainWatch::new(&pool, &store).await;
         let cancel = CancellationToken::new();
         let config = indexer::IndexerConfig {
@@ -344,7 +348,11 @@ async fn a_change_no_read_takes_in_withdraws_the_values() {
 /// answers what the replacing chain holds.
 #[tokio::test]
 async fn a_reorg_that_removes_a_change_serves_the_replacing_chain() {
-    let mut chain = Followed::start_with(43166, indexer::Finality::Finalized).await;
+    let mut chain = Followed::start_with(
+        ChainId::AnvilProtocolAReorgThatRemovesAChangeServesTheReplacingChain.id(),
+        indexer::Finality::Finalized,
+    )
+    .await;
     let deployed = chain.node.provider.get_block_number().await.expect("block");
     chain.read_after(deployed).await;
     let replacement = U256::from(5 * BIND_FEE);

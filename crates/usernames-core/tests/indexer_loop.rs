@@ -9,6 +9,10 @@
 use std::{
     collections::BTreeSet,
     num::NonZeroUsize,
+    sync::{
+        Arc,
+        LazyLock,
+    },
     time::{
         Duration,
         Instant,
@@ -19,6 +23,7 @@ use alloy::{
     eips::BlockNumberOrTag,
     primitives::{
         Address,
+        B256,
         U256,
     },
     providers::{
@@ -30,10 +35,18 @@ use alloy::{
 use axum::http::StatusCode;
 use chrono::TimeDelta;
 use sqlx::PgPool;
-use tokio::task::JoinHandle;
+use tokio::{
+    sync::{
+        OwnedRwLockReadGuard,
+        OwnedRwLockWriteGuard,
+        RwLock,
+    },
+    task::JoinHandle,
+};
 use tokio_util::sync::CancellationToken;
 use usernames_core::{
     api::model::{
+        ErrorCode,
         HandleHistory,
         HandleResolution,
         Stats,
@@ -41,6 +54,7 @@ use usernames_core::{
     },
     db::{
         self,
+        sql,
         ChainState,
         ChainStore,
         ChainWriter,
@@ -67,9 +81,10 @@ use usernames_fixtures::{
         Proof,
     },
     relay::Relay,
+    ChainId,
     ChainWatch,
     Reads,
-    Seed,
+    Reply,
     Sessions,
     PATIENCE,
 };
@@ -85,6 +100,41 @@ struct Chain {
     pool: PgPool,
     writer: ChainWriter,
     lease: WriterLease,
+    schema: Schema,
+}
+
+/// The `names.chains` triggers this binary's tests run under. A test that
+/// creates or drops one takes them alone: its DDL queues every later read and
+/// write of the table behind a lock another test's window may hold while it
+/// waits on that test, and neither ends.
+static TRIGGERS: LazyLock<Arc<RwLock<()>>> = LazyLock::new(Arc::default);
+
+/// A test's hold of [`TRIGGERS`].
+enum Schema {
+    /// Runs beside every other test that leaves the triggers as they are.
+    Shared(OwnedRwLockReadGuard<()>),
+    /// Changes a trigger, alone.
+    Changing(OwnedRwLockWriteGuard<()>),
+}
+
+impl Schema {
+    /// A hold beside the other tests.
+    async fn shared() -> Self {
+        Self::Shared(TRIGGERS.clone().read_owned().await)
+    }
+
+    /// The one hold, once every other test has ended.
+    async fn changing() -> Self {
+        Self::Changing(TRIGGERS.clone().write_owned().await)
+    }
+
+    /// Let the tests that wait on this hold start.
+    fn release(self) {
+        match self {
+            Self::Shared(shared) => drop(shared),
+            Self::Changing(alone) => drop(alone),
+        }
+    }
 }
 
 /// The indexer task a test runs, and the token that stops it.
@@ -106,12 +156,28 @@ fn x_proof(handle: &'static str) -> Proof {
 impl Chain {
     /// A fresh chain with id `chain_id` and its rows cleared.
     async fn start(chain_id: u64) -> Self {
-        Self::start_on(chain_id, Node::spawn(chain_id)).await
+        let schema = Schema::shared().await;
+        Self::start_under(chain_id, Node::spawn(chain_id), schema).await
     }
 
-    /// A fresh chain on `node`, whose chain id is `chain_id`, with its rows
-    /// cleared.
-    async fn start_on(chain_id: u64, node: Node) -> Self {
+    /// A fresh chain with id `chain_id`, for a test that changes a
+    /// `names.chains` trigger: it starts once every other test has ended.
+    async fn start_changing_triggers(chain_id: u64) -> Self {
+        let schema = Schema::changing().await;
+        Self::start_under(chain_id, Node::spawn(chain_id), schema).await
+    }
+
+    /// A fresh chain with id `chain_id` whose node finalizes every `epoch`
+    /// slots, with its rows cleared.
+    async fn start_with_epoch(chain_id: u64, epoch: u64) -> Self {
+        let schema = Schema::shared().await;
+        Self::start_under(chain_id, Node::spawn_with_epoch(chain_id, epoch), schema).await
+    }
+
+    /// A fresh chain on `node` under `schema`, with its rows cleared. The
+    /// caller takes `schema` before it spawns `node`, so a test queued
+    /// behind the lock holds no idle node.
+    async fn start_under(chain_id: u64, node: Node, schema: Schema) -> Self {
         let url = database_url();
 
         let pool = db::connect_and_migrate(&url).await.expect("database");
@@ -130,7 +196,7 @@ impl Chain {
 
         let mut lease = store.acquire_writer().await.expect("writer lease");
         let writer = store
-            .prepare(&mut lease, libid.contracts())
+            .prepare(&mut lease, &libid.contracts())
             .await
             .expect("prepare");
         Self {
@@ -140,6 +206,7 @@ impl Chain {
             pool,
             writer,
             lease,
+            schema,
         }
     }
 
@@ -231,6 +298,18 @@ impl Chain {
             .await
     }
 
+    /// The hash of block `number` on the node.
+    async fn block_hash(&self, number: u64) -> B256 {
+        self.node
+            .provider
+            .get_block_by_number(number.into())
+            .await
+            .expect("eth_getBlockByNumber")
+            .expect("the block")
+            .header
+            .hash
+    }
+
     /// The number of the block the node tags `tag`.
     async fn tagged(&self, tag: BlockNumberOrTag) -> u64 {
         self.node
@@ -259,6 +338,79 @@ impl Chain {
         }
     }
 
+    /// `handle` on X under `?view=final`, as this chain answers it.
+    async fn final_read(&self, handle: &str) -> Reply<HandleResolution> {
+        self.pool
+            .get_on(
+                self.writer.store().chain_id(),
+                &format!("/v1/resolve/handle/x/{handle}?view=final"),
+            )
+            .await
+    }
+
+    /// Stop the indexer and claim the chain again, as the next process
+    /// does: a new writer, with no final block until it stores one.
+    async fn restart(&mut self, running: Running) {
+        running.cancel.cancel();
+        running
+            .task
+            .await
+            .expect("the indexer task")
+            .expect("the indexer stops cleanly");
+        self.writer = self
+            .writer
+            .store()
+            .prepare(&mut self.lease, &self.libid.contracts())
+            .await
+            .expect("prepare");
+        assert_eq!(
+            self.writer
+                .store()
+                .state()
+                .await
+                .expect("the chain's row")
+                .final_block(),
+            None
+        );
+    }
+
+    /// The settings of a restart suite: `finalized`, two blocks behind the
+    /// head, so a window's hash is read by a call the relay can refuse.
+    fn finalized_config(&self) -> IndexerConfig {
+        IndexerConfig {
+            finality: Finality::Finalized,
+            ..self.config(2)
+        }
+    }
+
+    /// Index alice's bind, final, and bob's after it, then restart with the
+    /// cursor at bob's block, which the restarted process has not yet
+    /// compared with the chain. bob's block.
+    async fn index_and_restart(&mut self) -> u64 {
+        let (alice, bob) = (self.accounts()[0], self.accounts()[1]);
+        let running = self.run(self.finalized_config());
+        self.bind("alice", alice).await;
+        self.mine(3 * EPOCH).await;
+        let cursor = self.bind("bob", bob).await;
+        self.mine(2).await;
+        self.wait_for_catch_up(cursor + 2, cursor).await;
+        self.restart(running).await;
+        cursor
+    }
+
+    /// Run the restarted indexer two blocks further on, with the head held
+    /// and the block at its target answered as absent: every window fails.
+    async fn run_with_failing_windows(&mut self) -> Running {
+        self.mine(2).await;
+        let head = self.head().await;
+        self.relay.pin_latest(Some(head));
+        self.relay.forget(Some(head - 2));
+        let mut watch = ChainWatch::new(&self.pool, self.writer.store()).await;
+        let running = self.run(self.finalized_config());
+        watch.until(|state| state.window_error.is_some()).await;
+        running
+    }
+
     /// Stop the indexer and give the writer lease back.
     async fn stop(self, running: Running) {
         running.cancel.cancel();
@@ -268,6 +420,717 @@ impl Chain {
             .expect("the indexer task")
             .expect("the indexer stops cleanly");
         self.lease.release().await.expect("the lease releases");
+        self.schema.release();
+    }
+}
+
+/// A steady poll records the chain's final block with its one window, so a
+/// final read while that window is open answers from the last commit: the
+/// chain is never named as behind its final block between a poll's start and
+/// its commit.
+#[tokio::test]
+async fn a_final_read_during_a_poll_answers_from_the_last_commit() {
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopAFinalReadDuringAPollAnswersFromTheLastCommit.id();
+    let mut chain = Chain::start(CHAIN_ID).await;
+    let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
+    let first = chain.bind("alice", alice).await;
+    let running = chain.run(chain.config(0));
+    chain.wait_for_index(first).await;
+
+    // The rollups are held, so a window that folds a bind waits on them with
+    // the window open.
+    let hold = Hold::of_rollups(&chain).await;
+    let second = chain.bind("bob", bob).await;
+    hold.waited_on(&chain, CHAIN_ID).await;
+
+    let reply = chain.final_read("alice").await;
+    hold.end().await;
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    assert_eq!(reply.answer().bindings[0].owner, alice);
+    chain.wait_for_index(second).await;
+    chain.stop(running).await;
+}
+
+/// A catch-up of several windows records the final block with each, ahead of
+/// the cursor until the last commits: a final read in between withholds the
+/// chain rather than answer from a partial index (arch-1, rev-1).
+#[tokio::test]
+async fn a_final_read_during_a_catch_up_withholds_the_chain() {
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopAFinalReadDuringACatchUpWithholdsTheChain.id();
+    let mut chain = Chain::start(CHAIN_ID).await;
+    let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
+    let first = chain.bind("alice", alice).await;
+    let running = chain.run(chain.config(0));
+    chain.wait_for_index(first).await;
+
+    // Bob binds past a window of empty blocks: the poll's first window
+    // commits, and its second, with bob's bind, waits on the hold.
+    let hold = Hold::of_rollups(&chain).await;
+    chain.relay.pin_latest(Some(chain.head().await));
+    chain.mine(6).await;
+    let second = chain.bind("bob", bob).await;
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    chain.relay.pin_latest(None);
+    hold.waited_on(&chain, CHAIN_ID).await;
+    watch.until(|state| state.final_block > state.cursor).await;
+
+    let reply = chain.final_read("alice").await;
+    hold.end().await;
+    assert_eq!(reply.refusal().1, ErrorCode::HandleNotFinal);
+    chain.wait_for_index(second).await;
+    chain.stop(running).await;
+}
+
+/// A window that fails leaves the final block where the last commit put
+/// it: a final read keeps answering while the loop retries.
+#[tokio::test]
+async fn a_final_read_after_a_failed_window_answers_from_the_last_commit() {
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopAFinalReadAfterAFailedWindowAnswersFromTheLastCommit.id();
+    let mut chain = Chain::start(CHAIN_ID).await;
+    let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
+    let first = chain.bind("alice", alice).await;
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    let running = chain.run(chain.config(0));
+    chain.wait_for_index(first).await;
+
+    // The head held while bob binds, then the logs of his block name another
+    // fork, so each window through it fails and is read again.
+    chain.relay.pin_latest(Some(chain.head().await));
+    let second = chain.bind("bob", bob).await;
+    chain.relay.fork_logs(Some(second));
+    chain.relay.pin_latest(None);
+    watch.until(|state| state.window_error.is_some()).await;
+
+    let reply = chain.final_read("alice").await;
+    chain.relay.fork_logs(None);
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    assert_eq!(reply.answer().bindings[0].owner, alice);
+    chain.wait_for_index(second).await;
+    chain.stop(running).await;
+}
+
+/// An endpoint behind the one a poll read its final block from answers an
+/// older head, still at or above the cursor, so its poll stores a final
+/// block: the stored one stays, and a handle once final stays final (red-1
+/// goal 105). Break: write each poll's final block as read, and the second
+/// pin finds it lowered below alice's bind and the handle withheld.
+#[tokio::test]
+async fn a_lagging_endpoint_leaves_the_final_block_where_it_was() {
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopALaggingEndpointLeavesTheFinalBlockWhereItWas.id();
+    const CONFIRMATIONS: u64 = 5;
+    let mut chain = Chain::start(CHAIN_ID).await;
+    let alice = chain.accounts()[0];
+    let bound = chain.bind("alice", alice).await;
+    chain.mine(CONFIRMATIONS).await;
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    let running = chain.run(chain.config(CONFIRMATIONS));
+    chain.wait_for_index(bound).await;
+    let committed = watch
+        .until(|state| state.final_block().is_some_and(|block| block >= bound))
+        .await
+        .final_block();
+
+    // Both heads stand above the cursor at `bound`, and their final blocks
+    // below it. The poll that reads the second head starts after the one
+    // that read the first has written its final block.
+    chain.relay.pin_latest(Some(bound + 2));
+    watch
+        .until(|state| state.head == i64::try_from(bound + 2).ok())
+        .await;
+    chain.relay.pin_latest(Some(bound + 1));
+    let state = watch
+        .until(|state| state.head == i64::try_from(bound + 1).ok())
+        .await;
+
+    assert_eq!(state.final_block(), committed);
+    let reply = chain.final_read("alice").await;
+    chain.relay.pin_latest(None);
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    assert_eq!(reply.answer().bindings[0].owner, alice);
+    chain.stop(running).await;
+}
+
+/// A shorter fork whose head stands below the stored final block withdraws
+/// it on its first poll, though an older kept hash still matches: the bind
+/// it removed is withheld (red-1 goal 111). Break: keep the final block on a
+/// head below the newest kept block, and alice answers until a block at her
+/// height shows the changed hash.
+#[tokio::test]
+async fn a_shorter_fork_below_the_final_block_withdraws_it() {
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopAShorterForkBelowTheFinalBlockWithdrawsIt.id();
+    const CONFIRMATIONS: u64 = 5;
+    let mut chain = Chain::start(CHAIN_ID).await;
+    let alice = chain.accounts()[0];
+    let bound = chain.bind("alice", alice).await;
+    chain.mine(CONFIRMATIONS).await;
+    let head = chain.head().await;
+    let running = chain.run(chain.config(CONFIRMATIONS));
+    chain.wait_for_catch_up(head, bound).await;
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    watch
+        .until(|state| state.final_block() == Some(bound))
+        .await;
+
+    // The fork ends at the bind's parent; its poll sets the target after it
+    // withdrew the final block.
+    let provider = &chain.node.provider;
+    provider
+        .anvil_rollback(Some(head - bound + 1))
+        .await
+        .expect("the shorter fork");
+    provider
+        .anvil_drop_all_transactions()
+        .await
+        .expect("the bind dropped");
+    let state = watch
+        .until(|state| state.target == i64::try_from(bound - 1 - CONFIRMATIONS).ok())
+        .await;
+    let reply = chain.final_read("alice").await;
+
+    assert_eq!(reply.refusal().1, ErrorCode::HandleNotFinal);
+    assert_eq!(state.final_block(), None);
+    chain.stop(running).await;
+}
+
+/// Under a tag the final block stands between kept blocks: a shorter fork
+/// whose head stands at or past it, below the next kept block, matches only
+/// the kept block below it, and its first poll withdraws the final block
+/// (arch-1, lead-2 on E2f). Break: withdraw only past the head, and alice's
+/// removed bind stays final.
+#[tokio::test]
+async fn a_shorter_fork_past_a_tagged_final_block_withdraws_it() {
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopAShorterForkPastATaggedFinalBlockWithdrawsIt.id();
+    let mut chain = Chain::start(CHAIN_ID).await;
+    let alice = chain.accounts()[0];
+    chain.mine(2).await;
+    let kept = chain.head().await;
+    chain.relay.pin_tagged(Some(kept));
+    let running = chain.run(IndexerConfig {
+        finality: Finality::Safe,
+        ..chain.config(0)
+    });
+    chain.wait_for_catch_up(kept, kept).await;
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    watch.until(|state| state.final_block() == Some(kept)).await;
+
+    // One window past the kept block keeps only its last block's hash; the
+    // tag stands one below it, past alice's bind.
+    chain.relay.pin_latest(Some(kept));
+    let bound = chain.bind("alice", alice).await;
+    let newest = kept + 5;
+    chain.mine(newest - chain.head().await).await;
+    let tagged = newest - 1;
+    assert!(bound <= tagged, "alice bound at {bound}");
+    chain.relay.pin_tagged(Some(tagged));
+    chain.relay.pin_latest(None);
+    watch
+        .until(|state| state.final_block() == Some(tagged))
+        .await;
+    assert_eq!(chain.final_read("alice").await.status, StatusCode::OK);
+
+    // The fork replaces every block past the kept one and ends at the tag:
+    // polls meanwhile find no latest block.
+    chain.relay.pin_latest(Some(newest));
+    let provider = &chain.node.provider;
+    provider
+        .anvil_rollback(Some(newest - kept))
+        .await
+        .expect("the shorter fork");
+    provider
+        .anvil_drop_all_transactions()
+        .await
+        .expect("the bind dropped");
+    chain.mine(tagged - kept).await;
+    chain.relay.pin_latest(None);
+    let state = watch
+        .until(|state| state.target == i64::try_from(tagged).ok())
+        .await;
+    let reply = chain.final_read("alice").await;
+    chain.relay.pin_tagged(None);
+
+    assert_eq!(reply.refusal().1, ErrorCode::HandleNotFinal);
+    assert_eq!(state.final_block(), None, "{state:?}");
+    chain.stop(running).await;
+}
+
+/// A window committed under an endpoint whose `finalized` tag trails the one
+/// an earlier poll read: the stored final block stays, and a handle once
+/// final stays final. Break: write each window's final block as read
+/// (`set_window_final.sql`), and bob's window lowers it below alice's block.
+#[tokio::test]
+async fn a_window_under_a_lagging_tag_leaves_the_final_block_where_it_was() {
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopAWindowUnderALaggingTagLeavesTheFinalBlockWhereItWas.id();
+    let mut chain = Chain::start_with_epoch(CHAIN_ID, EPOCH).await;
+    let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
+    let running = chain.run(IndexerConfig {
+        finality: Finality::Finalized,
+        ..chain.config(0)
+    });
+    let bound = chain.bind("alice", alice).await;
+    chain.mine(2 * EPOCH + 1).await;
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    watch
+        .until(|state| state.final_block().is_some_and(|block| block >= bound))
+        .await;
+
+    chain.relay.pin_tagged(Some(bound - 1));
+    let second = chain.bind("bob", bob).await;
+    chain.wait_for_index(second).await;
+    let state = chain.writer.store().state().await.expect("the chain's row");
+
+    assert!(
+        state.final_block() >= Some(bound),
+        "{:?}",
+        state.final_block()
+    );
+    let reply = chain.final_read("alice").await;
+    chain.relay.pin_tagged(None);
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    assert_eq!(reply.answer().bindings[0].owner, alice);
+    chain.stop(running).await;
+}
+
+/// A rollback below the final block a former process stored leaves the new
+/// one with no final block while its windows need a replay: the floor keeps
+/// nothing across a process start, so the handle stays withheld.
+#[tokio::test]
+async fn a_rollback_below_a_former_process_s_final_block_stays_withheld() {
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopARollbackBelowAFormerProcessSFinalBlockStaysWithheld.id();
+    let mut chain = Chain::start(CHAIN_ID).await;
+    let alice = chain.accounts()[0];
+    let bound = chain.bind("alice", alice).await;
+    let running = chain.run(chain.config(0));
+    chain.wait_for_index(bound).await;
+    chain.restart(running).await;
+
+    let head = chain.head().await;
+    let orphaned = chain.block_hash(bound).await;
+    let provider = &chain.node.provider;
+    provider
+        .anvil_rollback(Some(head - bound + 1))
+        .await
+        .expect("the rollback");
+    provider
+        .anvil_drop_all_transactions()
+        .await
+        .expect("the bind dropped");
+    provider
+        .anvil_mine(Some(head - bound + 1), None)
+        .await
+        .expect("the replacement blocks");
+    assert_ne!(chain.block_hash(bound).await, orphaned);
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    let running = chain.run(chain.config(0));
+    let state = watch.until(|state| state.window_error.is_some()).await;
+
+    assert!(
+        state
+            .window_error
+            .as_deref()
+            .is_some_and(|error| error.contains("needs a replay")),
+        "{state:?}"
+    );
+    assert_eq!(state.final_block(), None);
+    assert_eq!(
+        chain.final_read("alice").await.refusal().1,
+        ErrorCode::HandleNotFinal
+    );
+    chain.stop(running).await;
+}
+
+/// A reorg that replaced every kept block stops the chain for a replay and
+/// withdraws its final block in the same process: the orphaned bind is not
+/// served as final while the chain waits. Break: leave the final block in
+/// place when `fork` bails, and the final read answers alice.
+#[tokio::test]
+async fn a_reorg_that_needs_a_replay_withdraws_the_final_block() {
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopAReorgThatNeedsAReplayWithdrawsTheFinalBlock.id();
+    let mut chain = Chain::start(CHAIN_ID).await;
+    let alice = chain.accounts()[0];
+    let running = chain.run(chain.config(0));
+    let bound = chain.bind("alice", alice).await;
+    chain.wait_for_index(bound).await;
+    assert_eq!(
+        chain
+            .writer
+            .store()
+            .state()
+            .await
+            .expect("the chain's row")
+            .final_block(),
+        Some(bound)
+    );
+
+    let head = chain.head().await;
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    let provider = &chain.node.provider;
+    provider
+        .anvil_rollback(Some(head - bound + 1))
+        .await
+        .expect("the rollback");
+    provider
+        .anvil_drop_all_transactions()
+        .await
+        .expect("the bind dropped");
+    provider
+        .anvil_mine(Some(head - bound + 1), None)
+        .await
+        .expect("the replacement blocks");
+    let state = watch.until(|state| state.window_error.is_some()).await;
+
+    assert!(
+        state
+            .window_error
+            .as_deref()
+            .is_some_and(|error| error.contains("needs a replay")),
+        "{state:?}"
+    );
+    assert_eq!(
+        chain.final_read("alice").await.refusal().1,
+        ErrorCode::HandleNotFinal
+    );
+    assert_eq!(state.final_block(), None);
+    chain.stop(running).await;
+}
+
+/// After a stop for a replay, a poll whose endpoint answers a head below
+/// every kept block stores no final block: nothing vouches for the cursor,
+/// and the orphaned bind stays withheld. Break: store the final block in
+/// every poll with no window, and the lagging poll serves alice as final.
+#[tokio::test]
+async fn a_lagging_poll_after_a_replay_stop_stores_no_final_block() {
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopALaggingPollAfterAReplayStopStoresNoFinalBlock.id();
+    let mut chain = Chain::start(CHAIN_ID).await;
+    let alice = chain.accounts()[0];
+    let running = chain.run(chain.config(0));
+    let bound = chain.bind("alice", alice).await;
+    chain.mine(2).await;
+    let head = chain.head().await;
+    chain.wait_for_catch_up(head, head).await;
+
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    let provider = &chain.node.provider;
+    provider
+        .anvil_rollback(Some(head - bound + 1))
+        .await
+        .expect("the rollback");
+    provider
+        .anvil_drop_all_transactions()
+        .await
+        .expect("the bind dropped");
+    provider
+        .anvil_mine(Some(head - bound + 1), None)
+        .await
+        .expect("the replacement blocks");
+    watch.until(|state| state.window_error.is_some()).await;
+
+    // Two polls behind every kept block in turn: once the second sets its
+    // target, the first has finished writing.
+    chain.relay.pin_latest(Some(bound));
+    watch
+        .until(|state| state.target == Some(bound as i64))
+        .await;
+    chain.relay.pin_latest(Some(bound - 1));
+    let state = watch
+        .until(|state| state.target == Some(bound as i64 - 1))
+        .await;
+    let reply = chain.final_read("alice").await;
+    chain.relay.pin_latest(None);
+
+    assert_eq!(reply.refusal().1, ErrorCode::HandleNotFinal);
+    assert_eq!(state.final_block(), None);
+    chain.stop(running).await;
+}
+
+/// A stop for a replay whose withdrawal of the final block failed tries it
+/// again at each poll, one whose head stands below every kept block too, so
+/// the orphaned bind is withheld once the write succeeds. Break: withdraw
+/// only at the stop, and the lagging polls leave the removed fork's final
+/// block stored and alice served as final.
+#[tokio::test]
+async fn a_failed_withdrawal_is_retried_by_a_lagging_poll() {
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopAFailedWithdrawalIsRetriedByALaggingPoll.id();
+    let mut chain = Chain::start_changing_triggers(CHAIN_ID).await;
+    let alice = chain.accounts()[0];
+    let running = chain.run(chain.config(0));
+    let bound = chain.bind("alice", alice).await;
+    chain.mine(2).await;
+    let head = chain.head().await;
+    chain.wait_for_catch_up(head, head).await;
+
+    sqlx::raw_sql(include_str!("sql/refuse_final_clear.sql"))
+        .execute(&chain.pool)
+        .await
+        .expect("the clear refused");
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    let provider = &chain.node.provider;
+    provider
+        .anvil_rollback(Some(head - bound + 1))
+        .await
+        .expect("the rollback");
+    provider
+        .anvil_drop_all_transactions()
+        .await
+        .expect("the bind dropped");
+    provider
+        .anvil_mine(Some(head - bound + 1), None)
+        .await
+        .expect("the replacement blocks");
+    watch.until(|state| state.window_error.is_some()).await;
+
+    // A lagging poll fails its retry while the clear is refused; once it
+    // is allowed, the next lagging poll withdraws the block before it sets
+    // its target.
+    chain.relay.pin_latest(Some(bound));
+    let refused = watch
+        .until(|state| state.target == Some(bound as i64))
+        .await;
+    sqlx::raw_sql(include_str!("sql/allow_final_clear.sql"))
+        .execute(&chain.pool)
+        .await
+        .expect("the clear allowed");
+    chain.relay.pin_latest(Some(bound - 1));
+    let state = watch
+        .until(|state| state.target == Some(bound as i64 - 1))
+        .await;
+    let reply = chain.final_read("alice").await;
+    chain.relay.pin_latest(None);
+
+    assert!(refused.final_block().is_some(), "{refused:?}");
+    assert_eq!(reply.refusal().1, ErrorCode::HandleNotFinal);
+    assert_eq!(state.final_block(), None);
+    chain.stop(running).await;
+}
+
+/// A reorg below the stored final block, which a lagging `finalized` tag let
+/// through, rolls back and clears it: the window after the rollback stores
+/// the tag's block, and bob's bind on the new fork stays withheld. Break:
+/// keep the final block through the rollback (`roll_back_chain.sql`), and
+/// bob's bind reads as final under the old block.
+#[tokio::test]
+async fn a_rollback_below_the_final_block_clears_it() {
+    const CHAIN_ID: u64 = ChainId::IndexerLoopARollbackBelowTheFinalBlockClearsIt.id();
+    let mut chain = Chain::start_with_epoch(CHAIN_ID, EPOCH).await;
+    let bob = chain.accounts()[1];
+    let running = chain.run(IndexerConfig {
+        finality: Finality::Finalized,
+        ..chain.config(0)
+    });
+    chain.mine(1).await;
+    let kept = chain.head().await;
+    chain.wait_for_catch_up(kept, kept).await;
+    // One window over the next 3 * EPOCH blocks: its end is kept, and the
+    // final block lands EPOCH above `kept`, the newest kept block at or below
+    // it, room for the blocks bob's bind takes.
+    chain.mine(3 * EPOCH).await;
+    let head = chain.head().await;
+    // Caught up to the head, no poll still holds a window it read the honest
+    // tag for, which the rollback below would fill with bob's bind.
+    chain.wait_for_catch_up(head, head).await;
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    let stored = watch
+        .until(|state| state.final_block().is_some_and(|block| block > kept))
+        .await
+        .final_block()
+        .expect("a final block");
+
+    chain.relay.pin_tagged(Some(kept));
+    let provider = &chain.node.provider;
+    provider
+        .anvil_rollback(Some(head - kept))
+        .await
+        .expect("the rollback to the kept block");
+    let replaced = chain.bind("bob", bob).await;
+    assert!(
+        replaced <= stored,
+        "bob's bind at {replaced}, final {stored}"
+    );
+    chain.mine(head - kept).await;
+    let state = watch
+        .until(|state| {
+            state.window_error.is_none()
+                && state.position().cursor.is_some_and(|at| at > head)
+        })
+        .await;
+    let reply = chain.final_read("bob").await;
+    chain.relay.pin_tagged(None);
+
+    assert_eq!(reply.refusal().1, ErrorCode::HandleNotFinal);
+    assert_eq!(state.final_block(), Some(kept), "{state:?}");
+    chain.stop(running).await;
+}
+
+/// A reorg a window of a catch-up finds, below the stored final block, ends
+/// the poll: its final block was read on the replaced fork, and the next
+/// poll stores the new fork's tag. Break: go on with the poll's windows, and
+/// they store the old tag over bob's bind on the new fork, which `GREATEST`
+/// then keeps against the lower tag.
+#[tokio::test]
+async fn a_rollback_inside_a_catch_up_ends_the_poll() {
+    const CHAIN_ID: u64 = ChainId::IndexerLoopARollbackInsideACatchUpEndsThePoll.id();
+    const WINDOWS: u64 = 20;
+    let mut chain = Chain::start_with_epoch(CHAIN_ID, EPOCH).await;
+    let bob = chain.accounts()[1];
+    let running = chain.run(IndexerConfig {
+        finality: Finality::Finalized,
+        ..chain.config(0)
+    });
+    chain.mine(3 * EPOCH).await;
+    let top = chain.head().await;
+    chain.wait_for_catch_up(top, top).await;
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    let stored = watch
+        .until(|state| state.final_block().is_some())
+        .await
+        .final_block()
+        .expect("a final block");
+    let kept = chain
+        .writer
+        .kept_blocks()
+        .await
+        .expect("the kept blocks")
+        .iter()
+        .map(|kept| u64::try_from(kept.block_number).expect("a block number"))
+        .filter(|&block| block <= stored)
+        .max()
+        .expect("a kept block at or below the final block");
+
+    // Polls behind every kept block store nothing while the tag is pinned
+    // at the head; the catch-up past it then holds its first window, which
+    // keeps a hash, until the reorg below the stored block has landed.
+    chain.relay.pin_latest(Some(kept - 1));
+    watch
+        .until(|state| state.head == i64::try_from(kept - 1).ok())
+        .await;
+    chain.relay.hold_block(top + 5);
+    chain.relay.pin_tagged(Some(top));
+    chain.mine(WINDOWS).await;
+    chain.relay.pin_latest(None);
+    chain.relay.holding().await;
+
+    let provider = &chain.node.provider;
+    provider
+        .anvil_rollback(Some(top + WINDOWS - kept))
+        .await
+        .expect("the rollback to the kept block");
+    let replaced = chain.bind("bob", bob).await;
+    assert!(
+        replaced <= top,
+        "bob's bind at {replaced}, the old tag {top}"
+    );
+    chain.mine(top + WINDOWS - replaced).await;
+    let head = chain.head().await;
+    chain.relay.pin_tagged(Some(kept));
+    chain.relay.release();
+    let state = chain.wait_for_catch_up(head, head).await;
+    let reply = chain.final_read("bob").await;
+    chain.relay.pin_tagged(None);
+
+    assert_eq!(reply.refusal().1, ErrorCode::HandleNotFinal);
+    assert_eq!(state.final_block(), Some(kept), "{state:?}");
+    chain.stop(running).await;
+}
+
+/// After a restart whose windows keep failing, a chain whose cursor stands
+/// past its final block, on a block the chain still holds, keeps answering
+/// final reads: its index holds every block through the final block.
+#[tokio::test]
+async fn a_restart_whose_windows_fail_answers_final_reads() {
+    let mut chain = Chain::start_with_epoch(
+        ChainId::IndexerLoopARestartWhoseWindowsFailAnswersFinalReads.id(),
+        EPOCH,
+    )
+    .await;
+    chain.index_and_restart().await;
+    let running = chain.run_with_failing_windows().await;
+
+    let reply = chain.final_read("alice").await;
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    assert_eq!(reply.answer().bindings[0].owner, chain.accounts()[0]);
+    chain.stop(running).await;
+}
+
+/// The same restart with the cursor's block replaced while no indexer ran:
+/// the chain stays withheld, since no window has compared the blocks it
+/// holds with the chain's.
+#[tokio::test]
+async fn a_restart_on_a_replaced_cursor_block_withholds_the_chain() {
+    let mut chain = Chain::start_with_epoch(
+        ChainId::IndexerLoopARestartOnAReplacedCursorBlockWithholdsTheChain.id(),
+        EPOCH,
+    )
+    .await;
+    let cursor = chain.index_and_restart().await;
+    let bobs = chain.block_hash(cursor).await;
+    let provider = &chain.node.provider;
+    provider
+        .anvil_rollback(Some(3))
+        .await
+        .expect("the blocks from the cursor's go");
+    provider
+        .anvil_drop_all_transactions()
+        .await
+        .expect("bob's bind goes with them");
+    provider
+        .anvil_mine(Some(3), None)
+        .await
+        .expect("empty blocks in their place");
+    assert_ne!(chain.block_hash(cursor).await, bobs);
+    let running = chain.run_with_failing_windows().await;
+
+    let reply = chain.final_read("alice").await;
+    assert_eq!(reply.refusal().1, ErrorCode::HandleNotFinal);
+    chain.stop(running).await;
+}
+
+/// A session holding the rollups, as a clear of them does until it commits:
+/// the next window that folds a bind waits on it, open. Held through the
+/// clear's lock rather than a rollup row, which another suite's start can
+/// clear meanwhile. Named by its chain: every suite's hold takes the same
+/// lock, and a wait on another suite's says nothing of this one.
+struct Hold {
+    tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    session: String,
+}
+
+impl Hold {
+    /// The rollups, held for the indexer of `chain`.
+    async fn of_rollups(chain: &Chain) -> Self {
+        let session = format!(
+            "hold of the rollups for chain {}",
+            chain.writer.store().chain_id()
+        );
+        let holding = chain.pool.named(&session).await;
+        let mut tx = holding.begin().await.expect("a transaction");
+        sqlx::query(sql::STATS_CLEAR_LOCK)
+            .execute(&mut *tx)
+            .await
+            .expect("the rollups are held");
+        Self { tx, session }
+    }
+
+    /// Return once the indexer of chain `chain_id` waits on the hold.
+    async fn waited_on(&self, chain: &Chain, chain_id: u64) {
+        chain
+            .pool
+            .waits_on(&Chain::indexer_session(chain_id), &self.session)
+            .await;
+    }
+
+    /// Let the waiting window go on.
+    async fn end(self) {
+        self.tx.rollback().await.expect("the hold ends");
     }
 }
 
@@ -288,7 +1151,10 @@ fn spaced(times: &[Instant], interval: Duration) {
 /// no logs.
 #[tokio::test]
 async fn an_idle_chain_is_polled_once_an_interval_without_logs() {
-    let chain = Chain::start(43151).await;
+    let chain = Chain::start(
+        ChainId::IndexerLoopAnIdleChainIsPolledOnceAnIntervalWithoutLogs.id(),
+    )
+    .await;
     let interval = Duration::from_millis(200);
     let running = chain.run(IndexerConfig {
         poll_interval: interval,
@@ -323,7 +1189,9 @@ async fn an_idle_chain_is_polled_once_an_interval_without_logs() {
 /// in a tight loop.
 #[tokio::test]
 async fn a_refusing_endpoint_is_retried_once_an_interval() {
-    let chain = Chain::start(43152).await;
+    let chain =
+        Chain::start(ChainId::IndexerLoopARefusingEndpointIsRetriedOnceAnInterval.id())
+            .await;
     let interval = Duration::from_millis(200);
     let running = chain.run(IndexerConfig {
         poll_interval: interval,
@@ -354,7 +1222,10 @@ async fn a_refusing_endpoint_is_retried_once_an_interval() {
 /// again the next session catches up from the cursor.
 #[tokio::test]
 async fn a_deaf_endpoint_is_left_and_the_next_session_catches_up() {
-    let mut chain = Chain::start(43141).await;
+    let mut chain = Chain::start(
+        ChainId::IndexerLoopADeafEndpointIsLeftAndTheNextSessionCatchesUp.id(),
+    )
+    .await;
     // A block a second, as a live chain makes them, so the head stays
     // younger than the report while the endpoint is deaf.
     chain
@@ -401,7 +1272,10 @@ async fn a_deaf_endpoint_is_left_and_the_next_session_catches_up() {
 /// `/v1/status` name the endpoint by its setting alone.
 #[tokio::test]
 async fn a_failed_window_names_an_endpoint_with_userinfo_by_its_setting() {
-    let chain = Chain::start(43182).await;
+    let chain = Chain::start(
+        ChainId::IndexerLoopAFailedWindowNamesAnEndpointWithUserinfoByItsSetting.id(),
+    )
+    .await;
     let rpc = "http://u:MARKER-A@127.0.0.1:1/v2/MARKER-B"
         .parse()
         .expect("an http URL");
@@ -419,7 +1293,7 @@ async fn a_failed_window_names_an_endpoint_with_userinfo_by_its_setting() {
     let shown = status
         .chains
         .iter()
-        .find(|c| c.chain_id == 43182)
+        .find(|c| c.chain_id == ChainId::IndexerLoopAFailedWindowNamesAnEndpointWithUserinfoByItsSetting.row())
         .and_then(|c| c.last_window_error.clone())
         .unwrap_or_else(|| panic!("the chain shows its error: {status:?}"));
     assert!(!shown.contains("MARKER"), "{shown}");
@@ -432,7 +1306,9 @@ async fn a_failed_window_names_an_endpoint_with_userinfo_by_its_setting() {
 /// refuses the chain; a head that moves again brings the report back.
 #[tokio::test]
 async fn a_head_older_than_the_report_lets_the_report_expire() {
-    let chain = Chain::start(43171).await;
+    let chain =
+        Chain::start(ChainId::IndexerLoopAHeadOlderThanTheReportLetsTheReportExpire.id())
+            .await;
     chain.mine(1).await;
     let running = chain.run(IndexerConfig {
         stale_after: Duration::from_secs(2),
@@ -491,7 +1367,8 @@ async fn a_head_older_than_the_report_lets_the_report_expire() {
 /// rather than retrying a chain that is no longer its to write.
 #[tokio::test]
 async fn an_indexer_whose_chain_was_taken_stops() {
-    let chain = Chain::start(43127).await;
+    let chain =
+        Chain::start(ChainId::IndexerLoopAnIndexerWhoseChainWasTakenStops.id()).await;
     let running = chain.run(chain.config(1));
     chain.wait_for_index(chain.head().await - 1).await;
 
@@ -503,7 +1380,12 @@ async fn an_indexer_whose_chain_was_taken_stops() {
         .execute(&chain.pool)
         .await
         .expect("the lease's session ends");
-    store.writer().await;
+    let mut lease = store.acquire_writer().await.expect("the next lease");
+    store
+        .prepare(&mut lease, &chain.libid.contracts())
+        .await
+        .expect("the next holder prepares");
+    lease.release().await.expect("the lease goes back");
     chain.mine(2).await;
 
     let stopped = tokio::time::timeout(PATIENCE, running.task)
@@ -521,23 +1403,23 @@ async fn an_indexer_whose_chain_was_taken_stops() {
 /// its rows count once.
 #[tokio::test]
 async fn a_window_aborted_in_its_fold_is_retried_and_counts_once() {
-    const CHAIN_ID: u64 = 43181;
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopAWindowAbortedInItsFoldIsRetriedAndCountsOnce.id();
     let mut chain = Chain::start(CHAIN_ID).await;
     let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
     let first = chain.bind("alice", alice).await;
     let running = chain.run(chain.config(0));
     chain.wait_for_index(first).await;
 
-    // The chain's users total is held, so the next window's fold waits on
-    // it; the wait is cancelled, which fails the window as a deadlock does.
-    const HOLD: &str = "hold of the chain's users total";
+    // The rollups are held, so the next window's fold waits on them; the
+    // wait is cancelled, which fails the window as a deadlock does.
+    const HOLD: &str = "hold of the rollups";
     let holding = chain.pool.named(HOLD).await;
     let mut hold = holding.begin().await.expect("a transaction");
-    sqlx::query(include_str!("sql/hold_chain_users.sql"))
-        .bind(CHAIN_ID as i64)
-        .fetch_one(&mut *hold)
+    sqlx::query(sql::STATS_CLEAR_LOCK)
+        .execute(&mut *hold)
         .await
-        .expect("the chain's users total is held");
+        .expect("the rollups are held");
     let second = chain.bind("bob", bob).await;
     let indexer = Chain::indexer_session(CHAIN_ID);
     chain.pool.waits_on(&indexer, HOLD).await;
@@ -547,7 +1429,7 @@ async fn a_window_aborted_in_its_fold_is_retried_and_counts_once() {
         .fetch_one(&chain.pool)
         .await
         .expect("the window's wait is cancelled");
-    assert!(cancelled, "the window waited on the chain's users total");
+    assert!(cancelled, "the window waited on the rollups");
     hold.rollback().await.expect("the hold ends");
     chain.wait_for_index(second).await;
 
@@ -575,7 +1457,10 @@ async fn a_window_aborted_in_its_fold_is_retried_and_counts_once() {
 /// a replay never asks an endpoint for state at blocks it may have pruned.
 #[tokio::test]
 async fn a_catch_up_reads_the_protocol_values_once_at_its_target() {
-    let chain = Chain::start(43132).await;
+    let chain = Chain::start(
+        ChainId::IndexerLoopACatchUpReadsTheProtocolValuesOnceAtItsTarget.id(),
+    )
+    .await;
     let head = chain.head().await;
     let running = chain.run(chain.config(0));
     chain.wait_for_index(head).await;
@@ -607,7 +1492,9 @@ async fn a_catch_up_reads_the_protocol_values_once_at_its_target() {
 /// or of ten, wherever it comes from, asks a different number of times.
 #[tokio::test]
 async fn a_window_asks_once_per_max_log_addresses_contracts() {
-    let chain = Chain::start(43133).await;
+    let chain =
+        Chain::start(ChainId::IndexerLoopAWindowAsksOncePerMaxLogAddressesContracts.id())
+            .await;
     let head = chain.head().await;
     let limit = NonZeroUsize::new(2).expect("two");
     let running = chain.run(IndexerConfig {
@@ -630,7 +1517,9 @@ async fn a_window_asks_once_per_max_log_addresses_contracts() {
 /// has every event indexed, at its block's time.
 #[tokio::test]
 async fn logs_without_block_times_take_their_blocks_time() {
-    let mut chain = Chain::start(43131).await;
+    let mut chain =
+        Chain::start(ChainId::IndexerLoopLogsWithoutBlockTimesTakeTheirBlocksTime.id())
+            .await;
     chain.relay.strip_block_times(true);
     let running = chain.run(chain.config(1));
     let holder = chain.accounts()[0];
@@ -693,7 +1582,11 @@ const EPOCH: u64 = 4;
 /// node's finalized block still trails it, and calls that same block final.
 #[tokio::test]
 async fn the_count_rule_commits_and_calls_final_at_the_confirmation_depth() {
-    let mut chain = Chain::start_on(43191, Node::spawn_with_epoch(43191, EPOCH)).await;
+    let mut chain = Chain::start_with_epoch(
+        ChainId::IndexerLoopTheCountRuleCommitsAndCallsFinalAtTheConfirmationDepth.id(),
+        EPOCH,
+    )
+    .await;
     let running = chain.run(chain.config(1));
     let holder = chain.accounts()[0];
 
@@ -714,7 +1607,7 @@ async fn the_count_rule_commits_and_calls_final_at_the_confirmation_depth() {
 /// finalized block until the node finalizes the bind's.
 #[tokio::test]
 async fn the_finalized_rule_sets_the_final_block_and_commits_at_the_confirmation_depth() {
-    let mut chain = Chain::start_on(43192, Node::spawn_with_epoch(43192, EPOCH)).await;
+    let mut chain = Chain::start_with_epoch(ChainId::IndexerLoopTheFinalizedRuleSetsTheFinalBlockAndCommitsAtTheConfirmationDepth.id(), EPOCH).await;
     let running = chain.run(IndexerConfig {
         finality: Finality::Finalized,
         ..chain.config(1)
@@ -755,7 +1648,11 @@ async fn the_finalized_rule_sets_the_final_block_and_commits_at_the_confirmation
 #[tokio::test]
 async fn a_tagged_block_older_than_its_limit_lets_the_report_expire() {
     // An epoch longer than the test: the finalized block stays at genesis.
-    let chain = Chain::start_on(43193, Node::spawn_with_epoch(43193, 1_000_000)).await;
+    let chain = Chain::start_with_epoch(
+        ChainId::IndexerLoopATaggedBlockOlderThanItsLimitLetsTheReportExpire.id(),
+        1_000_000,
+    )
+    .await;
     chain
         .node
         .provider

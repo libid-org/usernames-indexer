@@ -175,6 +175,7 @@ impl Entry {
                 .map(Identifier::Wallet),
             self.x_id
                 .as_deref()
+                .and_then(decimal)
                 .and_then(|id| PLATFORM_X.id_node(id).ok())
                 .map(|node| Identifier::IdNode(B256::from(node))),
             self.x_username
@@ -188,6 +189,7 @@ impl Entry {
                 .map(Identifier::HandleNode),
             self.telegram_id
                 .as_deref()
+                .and_then(decimal)
                 .and_then(|id| PLATFORM_TELEGRAM.id_node(id).ok())
                 .map(|node| Identifier::IdNode(B256::from(node))),
         ]
@@ -195,6 +197,13 @@ impl Entry {
         .flatten()
         .collect()
     }
+}
+
+/// An account id with no leading zero, as a platform writes it: the chain
+/// hashes the digits as sent, so `07051836294` would name another node than
+/// `7051836294`'s.
+fn decimal(id: &str) -> Option<&str> {
+    (!id.starts_with('0')).then_some(id)
 }
 
 /// A wallet as `0x` and 40 hex digits, any case.

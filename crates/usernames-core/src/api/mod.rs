@@ -268,8 +268,10 @@ impl AppState {
         handle_node: B256,
         view: View,
     ) -> Result<Json<HandleResolution>, ApiError> {
-        let (rows, withheld) =
-            view.split(self.store.resolve_handle(chain, handle_node).await?);
+        let (rows, withheld) = self
+            .store
+            .resolve_handle_in(view, chain, handle_node)
+            .await?;
         let Some(first) = rows.first() else {
             return Err(match withheld.is_empty() {
                 false => ApiError::handle_not_final(),

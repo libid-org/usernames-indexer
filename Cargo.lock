@@ -3436,9 +3436,9 @@ checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
 name = "libid-contracts"
-version = "0.23.0"
+version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e44fb3344adca6ae607b9097fb096a539744af5aaea2e7310b3c6765385c4d4f"
+checksum = "b32ed5cc59efe9842a1cfc50843d0e7ddd2909296d10c827f864d81443092031"
 dependencies = [
  "alloy",
  "include_dir",
@@ -3446,22 +3446,23 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "tower",
 ]
 
 [[package]]
 name = "libid-identity"
-version = "0.23.0"
+version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "14490de629605c21f437a2b43aa5b89b612c90b08a7ca6d2c0904245942cded9"
+checksum = "1e70537346eab1965710050edaebf31cd2f6d6b8b4002eca976ea838d4eed691"
 dependencies = [
  "sha2 0.10.9",
 ]
 
 [[package]]
 name = "libid-profiles"
-version = "0.23.0"
+version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d6e87edb239e45fe0817b7ab55d143bb5b06b26ad24f73a9b2c2a43908e5c80e"
+checksum = "f537d2abdeaf5ba3c1bd178a9d68739d6cc1a05dd50b1a949df9505bf1bfd34d"
 
 [[package]]
 name = "libid-signer"
@@ -5676,7 +5677,7 @@ checksum = "daf8dba3b7eb870caf1ddeed7bc9d2a049f3cfdfae7cb521b087cc33ae4c49da"
 
 [[package]]
 name = "usernames-api"
-version = "0.18.1"
+version = "0.20.2"
 dependencies = [
  "alloy",
  "anyhow",
@@ -5708,7 +5709,7 @@ dependencies = [
 
 [[package]]
 name = "usernames-core"
-version = "0.18.1"
+version = "0.20.2"
 dependencies = [
  "alloy",
  "alloy-primitives",
@@ -5744,7 +5745,7 @@ dependencies = [
 
 [[package]]
 name = "usernames-fixtures"
-version = "0.18.1"
+version = "0.20.2"
 dependencies = [
  "alloy",
  "axum",
@@ -5765,7 +5766,7 @@ dependencies = [
 
 [[package]]
 name = "usernames-indexer"
-version = "0.18.1"
+version = "0.20.2"
 dependencies = [
  "alloy",
  "anyhow",

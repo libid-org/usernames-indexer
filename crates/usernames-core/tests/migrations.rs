@@ -1,19 +1,25 @@
 //! The schema on databases of their own: the migrations build an empty one,
-//! a database an earlier release built takes the later ones in place, and a
-//! database that applied other migrations, or another `001`, is refused
-//! untouched.
+//! a database an earlier release built takes the later ones in place, one
+//! that applied a later migration is taken, and one that applied another
+//! `001` is refused untouched. A v0.17.1 writer still writes the migrated
+//! tables, and the chain's first start sets what it left out.
 //!
 //! Runs against the Postgres at `DATABASE_URL`, and fails without it; each
 //! test creates and drops its own database there.
 
 use std::{
     borrow::Cow,
+    fs,
+    path::Path,
     str::FromStr,
 };
 
 use alloy::{
     hex,
-    primitives::Address,
+    primitives::{
+        Address,
+        B256,
+    },
 };
 use sqlx::{
     migrate::{
@@ -23,19 +29,28 @@ use sqlx::{
         Migrator,
     },
     postgres::PgConnectOptions,
+    ConnectOptions,
     Executor,
     PgPool,
 };
 use usernames_core::{
+    chain::{
+        Contracts,
+        Splitter,
+        Splitters,
+    },
     db::{
+        connect_and_migrate,
         ChainStore,
         MIGRATOR,
+        STATS_RULE,
     },
     events::NamesEvent,
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
     database_url,
+    ChainId,
     Events,
     Seed,
     Writes,
@@ -43,11 +58,61 @@ use usernames_fixtures::{
 
 /// One chain as v0.17.1's indexer left it on the schema of migration 001.
 const V0_17_1_INDEX: &str = include_str!("fixtures/v0_17_1_index.sql");
+/// Fees v0.17.1 folded on the fixture's chain, its splitter's among them.
+const V0_17_1_SPLITTER_FEES: &str = include_str!("fixtures/v0_17_1_splitter_fees.sql");
+/// The fixture chain's registry, escrow and referral splitter.
+const FIXTURE_REGISTRY: Address = Address::repeat_byte(0x1D);
+const FIXTURE_ESCROW: Address = Address::repeat_byte(0xE5);
+const FIXTURE_SPLITTER: Address = Address::repeat_byte(0x5B);
 /// The fixture's chain.
-const UPGRADED_CHAIN: i64 = 31390;
-/// sqlx's checksum (SHA-384) of the migration 001 every release from v0.17.1
-/// to v0.18.1 applied: a database any of them built refuses another.
-const RELEASED_001_CHECKSUM: &str = "dde811d1b7e2bfcb38f06e655c8afdee9605b7bff43da36b0ab68ce8933d23f683af969ba2e7e17fbe88ddd1b2c7098c";
+const UPGRADED_CHAIN: i64 = ChainId::MigrationsUpgradedChain.row();
+/// v0.17.1's statement that writes a bind into `names.handles`.
+const V0_17_1_UPSERT_HANDLE: &str =
+    include_str!("fixtures/v0_17_1_writes/upsert_handle.sql");
+/// v0.17.1's statement that records a referral, which 0.17.2 and 0.20.0
+/// keep.
+const V0_17_1_RECORD_REFERRAL: &str =
+    include_str!("fixtures/v0_17_1_writes/record_referral.sql");
+/// Every statement of v0.17.1 that writes the read model, one file each, and
+/// the parts its stats fold is composed of. Regenerate: for each file
+/// `git grep -l -i -E "(insert into|update names|delete from)" v0.17.1 --
+/// crates/usernames-core/sql` lists, and `stats_fold_window.sql`,
+/// `stats_fold_page.sql` and `stats_fold_facts.sql`, `git show
+/// v0.17.1:<file>` into this folder under its base name.
+const V0_17_1_WRITES: &str = "tests/fixtures/v0_17_1_writes";
+/// v0.17.1's stats fold: either head, what the rows count, then the fold.
+const V0_17_1_FOLD_HEADS: [&str; 2] = ["stats_fold_window.sql", "stats_fold_page.sql"];
+const V0_17_1_FOLD_PARTS: [&str; 2] = ["stats_fold_facts.sql", "stats_fold.sql"];
+/// sqlx's checksum (SHA-384) of each migration a released database applied:
+/// 001 from v0.17.1 on, 002 as v0.19.1 carries it, 003-006 as v0.20.0 carries
+/// them. A build whose copy differs refuses that database, which
+/// `ignore_missing` does not cover.
+const RELEASED_CHECKSUMS: [(i64, &str); 6] = [
+    (
+        1,
+        "dde811d1b7e2bfcb38f06e655c8afdee9605b7bff43da36b0ab68ce8933d23f683af969ba2e7e17fbe88ddd1b2c7098c",
+    ),
+    (
+        2,
+        "9006893f3c9475d53f58ffd0bff3bd9caeaa326ad357cc9dc34a6cbd7f0fff25e18d6600e31762dcc5bed72ee03df026",
+    ),
+    (
+        3,
+        "e189bcbf07bb06b9c059f043a62299ef0a2f1ab12d06b4303efe31e3df525f7f0308f4fa547b4deb8306acbd39a31afb",
+    ),
+    (
+        4,
+        "7235bdef164ba22fa13b14231cd7af98c30cfac8203860afda8325c3f87bee2733354052009be2117b769a2b328559d2",
+    ),
+    (
+        5,
+        "88c50f91d2b055dea40c1f13c04ea1919ae3d25087d08ff66db4eb48e77c08fa6c47a2c3cfb5774bf7aa38eddd19b1b8",
+    ),
+    (
+        6,
+        "22657b65ed61965749a09cecedf89179341468f2917bedc71df9996f1dbf85ebc529d11b465352b6f573a9294b1b244f",
+    ),
+];
 
 /// A database of one test's own, created empty.
 struct Empty {
@@ -159,7 +224,21 @@ trait Schema {
     /// Each table's name, then its rows, in an order that does not depend
     /// on the order its columns were added in.
     async fn contents(&self) -> Vec<String>;
+    /// Each chain, the fold rule its rollups hold its journal by, and
+    /// whether its writer last checked it.
+    async fn stats_rules(&self) -> Vec<(i64, i32, bool)>;
+    /// Each listed splitter: its chain, address and first block.
+    async fn listed_splitters(&self) -> Vec<(i64, Vec<u8>, i64)>;
+    /// The fixture chain's daily rows of `measure`.
+    async fn measure_counts(&self, measure: &str) -> Vec<CountRow>;
+    /// The fixture chain's all-time rows of `measure`.
+    async fn measure_totals(&self, measure: &str) -> Vec<TotalRow>;
 }
+
+/// A daily rollup row: key, day, count, amount, wallets and new wallets.
+type CountRow = (Vec<u8>, i64, i64, String, i64, i64);
+/// An all-time rollup row: key, count, amount and wallets.
+type TotalRow = (Vec<u8>, i64, String, i64);
 
 impl Schema for PgPool {
     async fn applied(&self) -> Vec<i64> {
@@ -193,6 +272,38 @@ impl Schema for PgPool {
             contents.extend(rows);
         }
         contents
+    }
+
+    async fn stats_rules(&self) -> Vec<(i64, i32, bool)> {
+        sqlx::query_as(include_str!("sql/stats_rules.sql"))
+            .fetch_all(self)
+            .await
+            .expect("the fold rules")
+    }
+
+    async fn listed_splitters(&self) -> Vec<(i64, Vec<u8>, i64)> {
+        sqlx::query_as(include_str!("sql/listed_splitters.sql"))
+            .fetch_all(self)
+            .await
+            .expect("the listed splitters")
+    }
+
+    async fn measure_counts(&self, measure: &str) -> Vec<CountRow> {
+        sqlx::query_as(include_str!("sql/measure_counts.sql"))
+            .bind(UPGRADED_CHAIN)
+            .bind(measure)
+            .fetch_all(self)
+            .await
+            .expect("the measure's daily rows")
+    }
+
+    async fn measure_totals(&self, measure: &str) -> Vec<TotalRow> {
+        sqlx::query_as(include_str!("sql/measure_totals.sql"))
+            .bind(UPGRADED_CHAIN)
+            .bind(measure)
+            .fetch_all(self)
+            .await
+            .expect("the measure's all-time rows")
     }
 }
 
@@ -243,23 +354,252 @@ async fn two_first_starts_on_an_empty_database_build_it_once() {
     built_b.expect("the second start");
     MIGRATOR.run(&a).await.expect("a restart");
 
-    assert_eq!(a.applied().await, [1, 2]);
+    assert_eq!(a.applied().await, [1, 2, 3, 4, 5, 6]);
     assert!(a.built().await);
     db.close().await;
 }
 
+/// A newer release on another chain applied a migration this build lacks:
+/// this build still migrates and starts its chain. Break: run sqlx's default
+/// migrator, which refuses the database with `VersionMissing(99)`.
 #[tokio::test]
-async fn a_database_with_migrations_this_build_lacks_is_refused() {
-    let db = Empty::open("usernames_migrations_earlier").await;
+async fn a_database_a_later_release_migrated_still_starts_this_build() {
+    let db = Empty::open("usernames_migrations_later").await;
     let pool = db.pool().await;
-    Release::of(&[1, 3, 4, 5, 6, 7]).migrate(&pool).await;
+    let mut later = MIGRATOR.migrations.to_vec();
+    later.push(Migration::new(
+        99,
+        Cow::Borrowed("a later release"),
+        MigrationType::Simple,
+        Cow::Borrowed("SELECT 1"),
+        false,
+    ));
+    Release(Migrator {
+        migrations: Cow::Owned(later),
+        ..Migrator::DEFAULT
+    })
+    .migrate(&pool)
+    .await;
+
+    MIGRATOR.run(&pool).await.expect("this build's migrations");
+    let url = database_url();
+    let url = PgConnectOptions::from_str(&url)
+        .expect("DATABASE_URL")
+        .database(db.name);
+    let started = connect_and_migrate(url.to_url_lossy().as_ref())
+        .await
+        .expect("this build's start");
+    ChainStore::new(started.clone(), UPGRADED_CHAIN)
+        .writer()
+        .await;
+
+    let versions: Vec<i64> = MIGRATOR
+        .migrations
+        .iter()
+        .map(|migration| migration.version)
+        .chain([99])
+        .collect();
+    assert_eq!(pool.applied().await, versions);
+    started.close().await;
+    pool.close().await;
+    db.close().await;
+}
+
+/// v0.17.1 ran sqlx's default migrator over its `001` alone: on a database
+/// this build migrated it refuses to start, so no v0.17.1 starts after 002.
+#[tokio::test]
+async fn v0_17_1_refuses_a_database_this_build_migrated() {
+    let db = Empty::open("usernames_migrations_v0_17_1_after").await;
+    let pool = db.pool().await;
+    MIGRATOR.run(&pool).await.expect("this build's migrations");
 
     assert!(matches!(
-        MIGRATOR.run(&pool).await,
-        Err(MigrateError::VersionMissing(3))
+        Release::first_of_this_build().0.run(&pool).await,
+        Err(MigrateError::VersionMissing(2))
     ));
-    assert_eq!(pool.applied().await, [1, 3, 4, 5, 6, 7]);
-    assert!(!pool.built().await);
+    pool.close().await;
+    db.close().await;
+}
+
+/// Each of v0.17.1's writes still parses and plans against the migrated
+/// tables, so every column it names exists, and each insert names every
+/// column that has neither a default nor a NULL. Break: add a column
+/// v0.17.1 does not write as `NOT NULL` with no default.
+#[tokio::test]
+async fn every_v0_17_1_write_plans_on_the_migrated_tables() {
+    let db = Empty::open("usernames_migrations_v0_17_1_writes").await;
+    let pool = db.pool().await;
+    MIGRATOR.run(&pool).await.expect("this build's migrations");
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(V0_17_1_WRITES);
+    let read =
+        |name: &str| fs::read_to_string(folder.join(name)).expect("a v0.17.1 statement");
+    let parts: Vec<String> = V0_17_1_FOLD_PARTS.iter().map(|part| read(part)).collect();
+    let mut statements: Vec<(String, String)> = V0_17_1_FOLD_HEADS
+        .iter()
+        .map(|head| {
+            (
+                format!("{head} + fold"),
+                [read(head), parts.concat()].concat(),
+            )
+        })
+        .collect();
+    for file in fs::read_dir(&folder).expect("the fixture folder") {
+        let name = file
+            .expect("a fixture file")
+            .file_name()
+            .to_string_lossy()
+            .into_owned();
+        if !V0_17_1_FOLD_HEADS.contains(&name.as_str())
+            && !V0_17_1_FOLD_PARTS.contains(&name.as_str())
+        {
+            statements.push((name.clone(), read(&name)));
+        }
+    }
+    let mut inserts = 0;
+    for (name, statement) in &statements {
+        pool.describe(statement)
+            .await
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        for insert in Insert::all(statement) {
+            let required: Vec<String> =
+                sqlx::query_scalar(include_str!("sql/required_columns.sql"))
+                    .bind(insert.table)
+                    .fetch_all(&pool)
+                    .await
+                    .expect("the table's required columns");
+            let missing: Vec<&String> = required
+                .iter()
+                .filter(|column| !insert.columns.contains(&column.as_str()))
+                .collect();
+            assert!(
+                missing.is_empty(),
+                "{name} leaves out {}.{missing:?}",
+                insert.table
+            );
+            inserts += 1;
+        }
+    }
+    assert_eq!(statements.len(), 37);
+    assert_eq!(inserts, 19);
+    pool.close().await;
+    db.close().await;
+}
+
+/// A v0.17.1 pod still running when 002 applied keeps writing its chain,
+/// with no block on the handles it adds: the chain's first start on this
+/// build sets each from the journal, as a fresh index has them. Breaks: keep
+/// 002's `SET NOT NULL`, and the v0.17.1 writes fail; skip the start's fill,
+/// and the blocks stay NULL.
+#[tokio::test]
+async fn handles_v0_17_1_added_after_002_take_their_blocks_at_the_chain_s_first_start() {
+    let upgraded = Empty::open("usernames_migrations_added_after").await;
+    let upgraded_pool = upgraded.pool().await;
+    // The index before the upgrade, so 003 lists the chain's splitter and
+    // the start takes the path that keeps the chain's rows.
+    Release::first_of_this_build().migrate(&upgraded_pool).await;
+    sqlx::raw_sql(V0_17_1_INDEX)
+        .execute(&upgraded_pool)
+        .await
+        .expect("v0.17.1's index");
+    MIGRATOR.run(&upgraded_pool).await.expect("the upgrade");
+    sqlx::query(include_str!("sql/unset_handle_blocks.sql"))
+        .bind(UPGRADED_CHAIN)
+        .execute(&upgraded_pool)
+        .await
+        .expect("v0.17.1's writes after 002");
+    ChainStore::new(upgraded_pool.clone(), UPGRADED_CHAIN)
+        .writer()
+        .await;
+
+    let fresh = Empty::open("usernames_migrations_added_fresh").await;
+    let fresh_pool = fresh.pool().await;
+    MIGRATOR.run(&fresh_pool).await.expect("a fresh database");
+    fresh_pool.index_the_fixture_chain().await;
+
+    let blocks = include_str!("sql/handle_blocks.sql");
+    let blocks_of = |pool: PgPool| async move {
+        sqlx::query_as::<_, (Vec<u8>, Option<i64>)>(blocks)
+            .bind(UPGRADED_CHAIN)
+            .fetch_all(&pool)
+            .await
+            .expect("the handles' blocks")
+    };
+    let upgraded_blocks = blocks_of(upgraded_pool.clone()).await;
+    assert_eq!(upgraded_blocks.len(), 4);
+    assert_eq!(upgraded_blocks, blocks_of(fresh_pool.clone()).await);
+    upgraded_pool.close().await;
+    fresh_pool.close().await;
+    upgraded.close().await;
+    fresh.close().await;
+}
+
+/// A v0.17.1 rebind after 002 updates the row and keeps its earlier block,
+/// so a final read would serve the new bind as final at the old block. The
+/// chain's next start on this build sets the block of the newest bind, also
+/// where a poll of this build had set the chain's final block before it.
+/// Break: fill only the handles with no block, or choose the
+/// fill by the final block.
+#[tokio::test]
+async fn a_rebind_v0_17_1_wrote_after_002_takes_its_block_at_the_chain_s_first_start() {
+    let db = Empty::open("usernames_migrations_rebind_after").await;
+    let pool = db.pool().await;
+    Release::first_of_this_build().migrate(&pool).await;
+    sqlx::raw_sql(V0_17_1_INDEX)
+        .execute(&pool)
+        .await
+        .expect("v0.17.1's index");
+    MIGRATOR.run(&pool).await.expect("the upgrade");
+    ChainStore::new(pool.clone(), UPGRADED_CHAIN)
+        .writer()
+        .await
+        .set_chain_final(9)
+        .await;
+    let (node, platform, holder, id_node, observed_at, ceremony): (
+        Vec<u8>,
+        Vec<u8>,
+        Vec<u8>,
+        Vec<u8>,
+        i64,
+        i32,
+    ) = sqlx::query_as(include_str!("sql/rejournal_bind.sql"))
+        .bind(UPGRADED_CHAIN)
+        .bind(8_i64)
+        .bind(9_i64)
+        .fetch_one(&pool)
+        .await
+        .expect("block 8's re-proof again at block 9");
+    sqlx::query(V0_17_1_UPSERT_HANDLE)
+        .bind(UPGRADED_CHAIN)
+        .bind(&node)
+        .bind(&platform)
+        .bind(&holder)
+        .bind(observed_at)
+        .bind(ceremony)
+        .bind(&id_node)
+        .execute(&pool)
+        .await
+        .expect("v0.17.1's rebind");
+    let block_of = |pool: PgPool| {
+        let node = node.clone();
+        async move {
+            sqlx::query_as::<_, (Vec<u8>, Option<i64>)>(include_str!(
+                "sql/handle_blocks.sql"
+            ))
+            .bind(UPGRADED_CHAIN)
+            .fetch_all(&pool)
+            .await
+            .expect("the handles' blocks")
+            .into_iter()
+            .find(|(handle, _)| *handle == node)
+            .map(|(_, block)| block)
+        }
+    };
+    assert_eq!(block_of(pool.clone()).await, Some(Some(8)));
+
+    ChainStore::new(pool.clone(), UPGRADED_CHAIN).writer().await;
+
+    assert_eq!(block_of(pool.clone()).await, Some(Some(9)));
+    pool.close().await;
     db.close().await;
 }
 
@@ -296,20 +636,157 @@ async fn a_database_v0_17_1_indexed_upgrades_to_a_fresh_index() {
     MIGRATOR.run(&fresh_pool).await.expect("a fresh database");
     fresh_pool.index_the_fixture_chain().await;
 
-    assert_eq!(upgraded_pool.applied().await, [1, 2]);
+    assert_eq!(upgraded_pool.applied().await, [1, 2, 3, 4, 5, 6]);
     assert_eq!(upgraded_pool.contents().await, fresh_pool.contents().await);
+    // The upgraded chain folds its journal again at its next start.
+    assert_eq!(
+        upgraded_pool.stats_rules().await,
+        [(UPGRADED_CHAIN, 0, false)]
+    );
+    assert_eq!(
+        fresh_pool.stats_rules().await,
+        [(UPGRADED_CHAIN, STATS_RULE, true)]
+    );
     upgraded_pool.close().await;
     fresh_pool.close().await;
     upgraded.close().await;
     fresh.close().await;
 }
 
+/// A database a release with one configured splitter indexed lists that
+/// splitter from block 0 and keeps the fees already folded for it, so the
+/// indexer configured as before keeps the chain and `collected` stays.
+#[tokio::test]
+async fn a_database_with_one_splitter_keeps_its_chain_and_its_fees() {
+    let db = Empty::open("usernames_migrations_one_splitter").await;
+    let pool = db.pool().await;
+    Release::first_of_this_build().migrate(&pool).await;
+    sqlx::raw_sql(V0_17_1_INDEX)
+        .execute(&pool)
+        .await
+        .expect("v0.17.1's index");
+    sqlx::raw_sql(V0_17_1_SPLITTER_FEES)
+        .execute(&pool)
+        .await
+        .expect("v0.17.1's folded fees");
+    MIGRATOR.run(&pool).await.expect("the upgrade");
+
+    assert_eq!(
+        pool.listed_splitters().await,
+        [(UPGRADED_CHAIN, FIXTURE_SPLITTER.to_vec(), 0)]
+    );
+    let splitter_days: Vec<CountRow> = pool
+        .measure_counts("fees")
+        .await
+        .into_iter()
+        .filter(|row| row.0 == FIXTURE_SPLITTER.to_vec())
+        .collect();
+    assert_eq!(splitter_days.len(), 1);
+    assert_eq!(pool.measure_counts("splitter_fees").await, splitter_days);
+    assert_eq!(
+        pool.measure_totals("splitter_fees").await,
+        [(FIXTURE_SPLITTER.to_vec(), 2, "3000".to_owned(), 0)]
+    );
+
+    let store = ChainStore::new(pool.clone(), UPGRADED_CHAIN);
+    let mut lease = store.acquire_writer().await.expect("lease");
+    let contracts = Contracts {
+        registry: FIXTURE_REGISTRY,
+        escrow: Some(FIXTURE_ESCROW),
+        referral_splitters: Splitters::from(Splitter::from(FIXTURE_SPLITTER)),
+    };
+    store
+        .prepare(&mut lease, &contracts)
+        .await
+        .expect("configured as before");
+    assert_eq!(
+        store.cursor().await.expect("the cursor"),
+        Some(8),
+        "the chain is kept"
+    );
+    lease.release().await.expect("the lease releases");
+    pool.close().await;
+    db.close().await;
+}
+
 #[test]
-fn migration_001_is_the_one_released_databases_applied() {
-    let first = MIGRATOR
-        .migrations
-        .iter()
-        .find(|migration| migration.version == 1)
-        .expect("migration 001");
-    assert_eq!(hex::encode(&first.checksum), RELEASED_001_CHECKSUM);
+fn each_released_migration_is_the_one_released_databases_applied() {
+    for (version, released) in RELEASED_CHECKSUMS {
+        let migration = MIGRATOR
+            .migrations
+            .iter()
+            .find(|migration| migration.version == version)
+            .unwrap_or_else(|| panic!("migration {version}"));
+        assert_eq!(
+            hex::encode(&migration.checksum),
+            released,
+            "migration {version}"
+        );
+    }
+}
+
+/// One `INSERT INTO names.<table> (...)` of a statement.
+struct Insert<'a> {
+    /// The table it writes.
+    table: &'a str,
+    /// The columns it names.
+    columns: Vec<&'a str>,
+}
+
+impl<'a> Insert<'a> {
+    /// Each insert in `statement`, in order.
+    fn all(statement: &'a str) -> Vec<Self> {
+        statement
+            .split("INSERT INTO names.")
+            .skip(1)
+            .map(|rest| {
+                let table = rest
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .next()
+                    .unwrap_or_default();
+                let columns = rest
+                    .split_once('(')
+                    .and_then(|(_, list)| list.split_once(')'))
+                    .map(|(list, _)| list.split(',').map(str::trim).collect())
+                    .unwrap_or_default();
+                Insert { table, columns }
+            })
+            .collect()
+    }
+}
+
+/// An older writer keeps recording `Referred` rows on tables 006 migrated:
+/// a paid share with where the escrow put it, and a self-referral without.
+/// Break: tie a delivery to `outcome = 'paid'` alone and require `paid`, as
+/// a `BindFee` row has it, and both inserts fail.
+#[tokio::test]
+async fn a_v0_17_1_referral_records_on_the_migrated_tables() {
+    let db = Empty::open("usernames_migrations_v0_17_1_referrals").await;
+    let pool = db.pool().await;
+    MIGRATOR.run(&pool).await.expect("this build's migrations");
+
+    let forwarded = (1i64, "paid", Some("forwarded"), Some(FIXTURE_ESCROW));
+    let own = (2i64, "self_referral", None, None);
+    for (log_index, outcome, delivery, token) in [forwarded, own] {
+        sqlx::query(V0_17_1_RECORD_REFERRAL)
+            .bind(UPGRADED_CHAIN)
+            .bind(7i64)
+            .bind(log_index)
+            .bind(1_700_000_000i64)
+            .bind(B256::repeat_byte(0x0A))
+            .bind(Address::repeat_byte(0xB1))
+            .bind(B256::repeat_byte(0x01))
+            .bind(B256::repeat_byte(0x0B))
+            .bind("10")
+            .bind("3")
+            .bind(outcome)
+            .bind(delivery)
+            .bind(token)
+            .bind(None::<String>)
+            .execute(&pool)
+            .await
+            .expect(outcome);
+    }
+    pool.close().await;
+    db.close().await;
 }

@@ -31,14 +31,14 @@ fn the_shared_bucket_serves_its_burst_then_one_each_interval() {
     // 43,200 a month is one a minute.
     let mut budget = Budget::new(43_200, 3, 1_000, now);
     for _ in 0..3 {
-        assert_eq!(budget.page(now), Ok(()));
+        assert_eq!(budget.charge(Client::Unnamed, now), Ok(()));
     }
-    assert_eq!(budget.page(now), Err(Spent::Shared));
+    assert_eq!(budget.charge(Client::Unnamed, now), Err(Spent::Shared));
     let later = now + Duration::from_secs(59);
-    assert_eq!(budget.page(later), Err(Spent::Shared));
+    assert_eq!(budget.charge(Client::Unnamed, later), Err(Spent::Shared));
     let later = now + Duration::from_secs(60);
-    assert_eq!(budget.page(later), Ok(()));
-    assert_eq!(budget.page(later), Err(Spent::Shared));
+    assert_eq!(budget.charge(Client::Unnamed, later), Ok(()));
+    assert_eq!(budget.charge(Client::Unnamed, later), Err(Spent::Shared));
 }
 
 #[test]
@@ -47,14 +47,14 @@ fn a_client_spends_its_share_and_not_another_clients() {
     let mut budget = Budget::new(43_200 * 60, 100, 2, now);
     let alice = Client::V4(Ipv4Addr::new(192, 0, 2, 1));
     let bob = Client::V4(Ipv4Addr::new(192, 0, 2, 2));
-    assert_eq!(budget.answer(alice, now), Ok(()));
-    assert_eq!(budget.answer(alice, now), Ok(()));
-    assert_eq!(budget.answer(alice, now), Err(Spent::Client));
-    assert_eq!(budget.answer(bob, now), Ok(()));
+    assert_eq!(budget.charge(alice, now), Ok(()));
+    assert_eq!(budget.charge(alice, now), Ok(()));
+    assert_eq!(budget.charge(alice, now), Err(Spent::Client));
+    assert_eq!(budget.charge(bob, now), Ok(()));
     // Half an hour refills one of alice's two an hour.
     let later = now + HOUR / 2;
-    assert_eq!(budget.answer(alice, later), Ok(()));
-    assert_eq!(budget.answer(alice, later), Err(Spent::Client));
+    assert_eq!(budget.charge(alice, later), Ok(()));
+    assert_eq!(budget.charge(alice, later), Err(Spent::Client));
 }
 
 #[test]
@@ -63,15 +63,16 @@ fn a_refused_call_charges_neither_bucket() {
     let mut budget = Budget::new(43_200, 1, 1, now);
     let alice = Client::V4(Ipv4Addr::new(192, 0, 2, 1));
     let bob = Client::V4(Ipv4Addr::new(192, 0, 2, 2));
-    assert_eq!(budget.answer(alice, now), Ok(()));
+    assert_eq!(budget.charge(alice, now), Ok(()));
     // The shared bucket is empty: bob's share stays whole.
-    assert_eq!(budget.answer(bob, now), Err(Spent::Shared));
+    assert_eq!(budget.charge(bob, now), Err(Spent::Shared));
     let later = now + Duration::from_secs(60);
-    assert_eq!(budget.answer(bob, later), Ok(()));
+    assert_eq!(budget.charge(bob, later), Ok(()));
     // alice's share is empty: the shared call refilled since stays.
     let later = later + Duration::from_secs(60);
-    assert_eq!(budget.answer(alice, later), Err(Spent::Client));
-    assert_eq!(budget.page(later), Ok(()));
+    assert_eq!(budget.charge(alice, later), Err(Spent::Client));
+    let carol = Client::V4(Ipv4Addr::new(192, 0, 2, 3));
+    assert_eq!(budget.charge(carol, later), Ok(()));
 }
 
 #[test]
@@ -80,13 +81,13 @@ fn a_full_share_is_forgotten() {
     let mut budget = Budget::new(43_200 * 60, 100, 5, now);
     for host in 1..=3 {
         let client = Client::V4(Ipv4Addr::new(192, 0, 2, host));
-        assert_eq!(budget.answer(client, now), Ok(()));
+        assert_eq!(budget.charge(client, now), Ok(()));
     }
     assert_eq!(budget.shares(), 3);
     // A fifth of an hour refills each share's one call.
     let later = now + HOUR / 5;
     let client = Client::V4(Ipv4Addr::new(192, 0, 2, 9));
-    assert_eq!(budget.answer(client, later), Ok(()));
+    assert_eq!(budget.charge(client, later), Ok(()));
     assert_eq!(budget.shares(), 1);
 }
 

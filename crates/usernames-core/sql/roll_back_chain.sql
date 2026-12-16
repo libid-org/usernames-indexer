@@ -2,7 +2,9 @@
 -- and every projection, which the journal that remains rebuilds in the same
 -- transaction, but the handle nodes a reveal that remains disclosed, whose
 -- text the journal does not hold. The stats rollups go after the rebuild
--- (stats_clear.sql).
+-- (stats_clear.sql). A final block above the target goes too: the
+-- target is not final under a tag that fell below it, and the next window
+-- stores the node's value.
 WITH events AS (DELETE FROM names.events WHERE chain_id = $1 AND block_number > $2),
      blocks AS (DELETE FROM names.blocks WHERE chain_id = $1 AND block_number > $2),
      ids AS (DELETE FROM names.ids WHERE chain_id = $1),
@@ -22,5 +24,8 @@ WITH events AS (DELETE FROM names.events WHERE chain_id = $1 AND block_number > 
                  AND event.chain_id = $1
                  AND event.kind = 'handle_revealed'
                  AND event.block_number <= $2)),
-     referrals AS (DELETE FROM names.referrals WHERE chain_id = $1)
+     referrals AS (DELETE FROM names.referrals WHERE chain_id = $1),
+     final AS (
+         UPDATE names.chains SET final_block = NULL
+         WHERE chain_id = $1 AND final_block > $2)
 SELECT 1

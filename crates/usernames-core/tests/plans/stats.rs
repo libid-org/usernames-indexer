@@ -3,6 +3,8 @@
 use crate::{
     explain,
     Plan,
+    CHAIN,
+    CHAINS,
     RUN,
 };
 use alloy::primitives::Address;
@@ -11,7 +13,10 @@ use usernames_core::{
     db::sql,
 };
 
-use sqlx::PgConnection;
+use sqlx::{
+    PgConnection,
+    Row,
+};
 
 use usernames_core::db::{
     fold::{
@@ -39,7 +44,7 @@ impl StatsPlans for PgConnection {
         let all_days: Vec<i64> = (1..=200).map(|day| day * 86_400).collect();
         let listed = |byte| {
             vec![ListedAddress {
-                chain_id: 1,
+                chain_id: CHAIN,
                 address: Address::repeat_byte(byte),
             }]
         };
@@ -47,22 +52,22 @@ impl StatsPlans for PgConnection {
             tokens: listed(0xEE),
             fee_receivers: listed(0xFE),
         };
-        let chains = [1i64, 2, 3, 4, 5];
+        let chains = CHAINS;
         let chain_measures = Measure::ALL
             .into_iter()
             .filter(|measure| *measure != Measure::AllChainsUsers);
-        let chain_keys = Keys::of(&[1], chain_measures.clone(), &listing);
+        let chain_keys = Keys::of(&[CHAIN], chain_measures.clone(), &listing);
         // Production's listing: Ethereum names 90 tokens beside its coin.
         let production = Listing {
             tokens: (1..=90u8)
                 .map(|byte| ListedAddress {
-                    chain_id: 1,
+                    chain_id: CHAIN,
                     address: Address::repeat_byte(byte),
                 })
                 .collect(),
             fee_receivers: listed(0xFE),
         };
-        let production_keys = Keys::of(&[1], chain_measures.clone(), &production);
+        let production_keys = Keys::of(&[CHAIN], chain_measures.clone(), &production);
         let all_chains = Keys::of(&chains, [Measure::AllChainsUsers], &listing);
         let every = Keys::of(&chains, Measure::ALL, &listing);
         let measures: Vec<&str> = Measure::ALL.iter().map(|m| m.as_str()).collect();
@@ -106,7 +111,7 @@ impl StatsPlans for PgConnection {
                 &["stats_totals_pkey:chain_id,measure"][..],
                 sqlx::query_scalar(&explain(sql::STATS_CANDIDATES))
                     .bind(NATIVE_COIN.to_vec())
-                    .bind(&[1i64][..])
+                    .bind(&[CHAIN][..])
                     .bind(vec![Address::repeat_byte(0xEE).to_vec()])
                     .bind(CANDIDATES_PER_CHAIN)
                     .fetch_all(&mut *self)
@@ -123,7 +128,7 @@ impl StatsPlans for PgConnection {
                 "a chain's days",
                 &["stats_counts_pkey"][..],
                 sqlx::query_scalar(&explain(sql::STATS_CHAIN_DAYS))
-                    .bind(1i64)
+                    .bind(CHAIN)
                     .bind(before)
                     .bind(31i64)
                     .fetch_all(&mut *self)
@@ -142,7 +147,7 @@ impl StatsPlans for PgConnection {
                 "a chain's day page",
                 &["stats_counts_pkey"][..],
                 sqlx::query_scalar(&explain(sql::STATS_DAY_COUNTS))
-                    .bind(&[1i64][..])
+                    .bind(&[CHAIN][..])
                     .bind(&days)
                     .bind(&chain_keys.every)
                     .bind(&chain_keys.chains)
@@ -155,7 +160,7 @@ impl StatsPlans for PgConnection {
                 "a chain's longest day page",
                 &["stats_counts_pkey"][..],
                 sqlx::query_scalar(&explain(sql::STATS_DAY_COUNTS))
-                    .bind(&[1i64][..])
+                    .bind(&[CHAIN][..])
                     .bind(&all_days)
                     .bind(&chain_keys.every)
                     .bind(&chain_keys.chains)
@@ -181,7 +186,7 @@ impl StatsPlans for PgConnection {
                 "a journal's next page",
                 &["events_pkey"][..],
                 sqlx::query_scalar(&explain(sql::STATS_PAGE_END))
-                    .bind(1i64)
+                    .bind(CHAIN)
                     .bind(after.block_number)
                     .bind(after.log_index)
                     .bind(10_000i64)
@@ -197,7 +202,7 @@ impl StatsPlans for PgConnection {
                     "referrals_pkey",
                 ][..],
                 sqlx::query_scalar(&explain(&window.statement()))
-                    .bind(1i64)
+                    .bind(CHAIN)
                     .bind(&measures)
                     .bind(&blocks[..])
                     .bind(&logs[..])
@@ -213,7 +218,7 @@ impl StatsPlans for PgConnection {
                     "referrals_pkey",
                 ][..],
                 sqlx::query_scalar(&explain(&page.statement()))
-                    .bind(1i64)
+                    .bind(CHAIN)
                     .bind(&measures)
                     .bind(after.block_number)
                     .bind(after.log_index)
@@ -239,7 +244,7 @@ impl StatsPlans for PgConnection {
         let name = "a chain's longest day page under production's listing";
         let text: Vec<String> =
             sqlx::query_scalar(&format!("{RUN}{}", sql::STATS_DAY_COUNTS))
-                .bind(&[1i64][..])
+                .bind(&[CHAIN][..])
                 .bind(&all_days)
                 .bind(&production_keys.every)
                 .bind(&production_keys.chains)
@@ -256,6 +261,28 @@ impl StatsPlans for PgConnection {
                 text: text.join("\n"),
             }
             .searching_at_most("stats_counts_pkey", searches as i64),
+        );
+        // The accounts per platform read names.ids whole, once per stats
+        // period: the one read over a big table that scans it. Its rows are
+        // one per chain and id node ever bound, at most the binds every chain
+        // logged: 134 in names.handles.link's /v1/stats on 2026-12-16.
+        let name = "the accounts per platform";
+        let text = sqlx::raw_sql(&format!(
+            "SAVEPOINT accounts; SET LOCAL enable_seqscan = on; {}; ROLLBACK TO SAVEPOINT accounts",
+            explain(sql::STATS_ACCOUNTS)
+        ))
+        .fetch_all(&mut *self)
+        .await
+        .unwrap_or_else(|e| panic!("{name}: {e}"))
+        .iter()
+        .map(|row| row.get::<String, _>(0))
+        .collect::<Vec<_>>()
+        .join("\n");
+        let scans: Vec<&str> =
+            text.lines().filter(|line| line.contains("Scan")).collect();
+        assert!(
+            !scans.is_empty() && scans.iter().all(|line| line.contains(" on ids")),
+            "{name} reads a table besides names.ids:\n{text}"
         );
         plans
     }
