@@ -616,8 +616,9 @@ contract's bindings.
 ## Deploying
 
 Every push to `main` and every `v*.*.*` tag publishes **two** linux/amd64
-images (`:main`, `:latest`, `:<version>`, `:sha-<commit>`); PRs build both
-without pushing so packaging cannot rot:
+images (`:main`, `:latest`, `:<version>`, `:sha-<commit>`; a 0.17 tag pushes
+no `:latest`, which stays on the newest release); PRs build both without
+pushing so packaging cannot rot:
 
 | Image | Runs | Listens | Needs |
 |---|---|---|---|
