@@ -1221,6 +1221,8 @@ pub struct AllChains {
     /// Distinct wallets that linked, sent through the escrow, or claimed
     /// from it, on any chain.
     pub users: i64,
+    /// The accounts bound per platform, by platform id.
+    pub accounts: Vec<PlatformAccounts>,
     /// What senders paid through the escrow, deposits and forwards, on
     /// every chain.
     pub payments: UsdTotal,
@@ -1434,6 +1436,19 @@ pub struct DayActivity {
     /// What the chain recorded that day.
     #[serde(flatten)]
     pub activity: Activity,
+}
+
+/// The accounts one platform has bound, over every chain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformAccounts {
+    /// The platform's short key, when this build knows the id.
+    pub platform: Option<KnownPlatform>,
+    /// The platform id the chain keys by.
+    pub platform_id: B256,
+    /// Distinct accounts (id nodes) ever bound on any chain: one bound on two
+    /// chains, or renamed, is one.
+    pub accounts: i64,
 }
 
 /// The bindings made on one platform.

@@ -14,9 +14,14 @@ use serde::{
     Serialize,
 };
 use sqlx::{
-    postgres::PgRow,
+    postgres::{
+        PgArguments,
+        PgRow,
+    },
+    query::QueryAs,
     FromRow,
     PgConnection,
+    Postgres,
 };
 
 use super::{
@@ -24,6 +29,7 @@ use super::{
     stats::Deadline,
     Store,
 };
+use crate::nodes::KnownPlatform;
 
 /// How long one batch's statements may take together. The partner's client
 /// gives up after 30 s, and a statement it abandoned holds a connection of
@@ -143,8 +149,14 @@ pub struct Activity {
     /// Paid referral shares: forwarded to it as the referrer node's holder at
     /// the bind, or held and then claimed by it, at the claim.
     pub referrals: i64,
+    /// Of the binds whose shares `referrals` counts, the distinct X accounts
+    /// (id nodes) bound: one X account bound on two chains is one.
+    pub referred_x_accounts: i64,
     /// Identities bound, once per wallet, id node and chain.
     pub links: i64,
+    /// The distinct X accounts (id nodes) it bound, over every chain: one X
+    /// account bound on two chains is one, and a renamed one stays one.
+    pub x_accounts: i64,
     /// Names published, once per wallet, handle node and chain.
     pub published: i64,
 }
@@ -173,12 +185,21 @@ struct CountRow {
     count: i64,
 }
 
-/// One entry's links and published names.
+/// One entry's paid referrals, and the X accounts their binds bound.
+#[derive(FromRow)]
+struct ReferralsRow {
+    entry: i32,
+    referrals: i64,
+    accounts: i64,
+}
+
+/// One entry's links, published names and X accounts bound.
 #[derive(FromRow)]
 struct ActsRow {
     entry: i32,
     links: i64,
     published: i64,
+    accounts: i64,
 }
 
 /// The entries of a batch as one statement's arrays, and the activity
@@ -216,13 +237,34 @@ impl Batch {
     where
         T: for<'r> FromRow<'r, PgRow> + Send + Unpin,
     {
+        self.query(statement).fetch_all(conn).await
+    }
+
+    /// `statement` over the batch, counting the accounts of X, its fifth
+    /// parameter.
+    async fn x_rows<T>(
+        &self,
+        conn: &mut PgConnection,
+        statement: &str,
+    ) -> Result<Vec<T>, sqlx::Error>
+    where
+        T: for<'r> FromRow<'r, PgRow> + Send + Unpin,
+    {
+        self.query(statement)
+            .bind(KnownPlatform::X.id())
+            .fetch_all(conn)
+            .await
+    }
+
+    fn query<'q, T>(&'q self, statement: &'q str) -> QueryAs<'q, Postgres, T, PgArguments>
+    where
+        T: for<'r> FromRow<'r, PgRow>,
+    {
         sqlx::query_as(statement)
             .bind(&self.entries)
             .bind(&self.wallets)
             .bind(self.period.from)
             .bind(self.period.to)
-            .fetch_all(conn)
-            .await
     }
 
     /// The activity of `entry`.
@@ -249,11 +291,21 @@ impl Batch {
         }
     }
 
+    fn referrals(&mut self, rows: Vec<ReferralsRow>) {
+        for row in rows {
+            if let Some(found) = self.entry(row.entry) {
+                found.referrals = row.referrals;
+                found.referred_x_accounts = row.accounts;
+            }
+        }
+    }
+
     fn acts(&mut self, rows: Vec<ActsRow>) {
         for row in rows {
             if let Some(found) = self.entry(row.entry) {
                 found.links = row.links;
                 found.published = row.published;
+                found.x_accounts = row.accounts;
             }
         }
     }
@@ -319,15 +371,15 @@ impl Store {
             .rows(deadline.bound(&mut tx).await?, sql::CAMPAIGN_RECEIVED)
             .await?;
         let referrals = batch
-            .rows(deadline.bound(&mut tx).await?, sql::CAMPAIGN_REFERRALS)
+            .x_rows(deadline.bound(&mut tx).await?, sql::CAMPAIGN_REFERRALS)
             .await?;
         let acts = batch
-            .rows(deadline.bound(&mut tx).await?, sql::CAMPAIGN_ACTS)
+            .x_rows(deadline.bound(&mut tx).await?, sql::CAMPAIGN_ACTS)
             .await?;
         tx.commit().await?;
         batch.paid(paid);
         batch.counts(received, |found| &mut found.received);
-        batch.counts(referrals, |found| &mut found.referrals);
+        batch.referrals(referrals);
         batch.acts(acts);
         Ok(batch.found)
     }

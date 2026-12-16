@@ -12,7 +12,10 @@ use sqlx::{
     PgConnection,
     Row,
 };
-use usernames_core::db::sql;
+use usernames_core::{
+    db::sql,
+    nodes::KnownPlatform,
+};
 
 /// What `reach` seeks: a wallet's own history, an identity's or a handle's
 /// rows, each bind by its handle, a rename's retire by its block, and a
@@ -81,7 +84,8 @@ impl CampaignPlans for PgConnection {
         // Of these, only `received` reads a node's history, between a claimed
         // round's first deposit and its claim; `paid` reaches a deposit's claim
         // through the node's binds and the binders' own claims.
-        for (name, generic, statement, seeks, walks_nodes) in [
+        // `x`: the statement counts X's accounts, its fifth parameter.
+        for (name, generic, statement, seeks, walks_nodes, x) in [
             (
                 "campaign paid",
                 "campaign paid, generic",
@@ -91,6 +95,7 @@ impl CampaignPlans for PgConnection {
                     "events_pkey",
                     "events_binds_idx:handle_node,chain_id",
                 ][..],
+                false,
                 false,
             ),
             (
@@ -104,6 +109,7 @@ impl CampaignPlans for PgConnection {
                     "events_handle_history_idx:handle_node,block_time",
                 ][..],
                 true,
+                false,
             ),
             (
                 "campaign referrals",
@@ -117,6 +123,7 @@ impl CampaignPlans for PgConnection {
                     "events_first_deposit_idx:handle_node,chain_id,token,round",
                 ][..],
                 false,
+                true,
             ),
             (
                 "campaign acts",
@@ -124,13 +131,21 @@ impl CampaignPlans for PgConnection {
                 sql::CAMPAIGN_ACTS,
                 history,
                 false,
+                true,
             ),
         ] {
-            let text = sqlx::query_scalar::<_, String>(&explain(statement))
+            let explained = explain(statement);
+            let query = sqlx::query_scalar::<_, String>(&explained)
                 .bind(entries)
                 .bind(&wallets)
                 .bind(99_000_i64)
-                .bind(200_000_i64)
+                .bind(200_000_i64);
+            let query = if x {
+                query.bind(KnownPlatform::X.id())
+            } else {
+                query
+            };
+            let text = query
                 .fetch_all(&mut *self)
                 .await
                 .unwrap_or_else(|e| panic!("{name}: {e}"))

@@ -53,6 +53,7 @@ use super::{
         FeesPaid,
         OtherFees,
         OtherTokens,
+        PlatformAccounts,
         PlatformHandles,
         PlatformLinks,
         PriceList,
@@ -78,6 +79,7 @@ use super::{
 use crate::{
     chain::NATIVE_COIN,
     db::{
+        stats::AccountsRow,
         CountRow,
         FeeReceivers,
         Flow,
@@ -404,7 +406,14 @@ impl Report {
                 .handles
                 .push(PlatformHandles::of(row));
         }
-        let mut total = AllChains::default();
+        let mut total = AllChains {
+            accounts: snapshot
+                .accounts
+                .into_iter()
+                .map(PlatformAccounts::of)
+                .collect(),
+            ..AllChains::default()
+        };
         let mut days = BTreeMap::new();
         let receivers = &snapshot.fee_receivers;
         for row in &snapshot.counts {
@@ -640,6 +649,16 @@ impl AllChainsFeeIncome {
         self.collected.count(&chain.collected);
         self.shared.count(&chain.forwarded);
         self.shared.count(&chain.escrowed);
+    }
+}
+
+impl PlatformAccounts {
+    fn of(row: AccountsRow) -> Self {
+        Self {
+            platform: Platform::known_of(row.platform_id),
+            platform_id: row.platform_id,
+            accounts: row.accounts,
+        }
     }
 }
 
