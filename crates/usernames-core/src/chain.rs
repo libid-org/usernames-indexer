@@ -303,11 +303,43 @@ impl Contracts {
             let filter = window.clone().address(addresses.to_vec());
             async move { provider.get_logs(&filter).await }
         });
-        let mut logs: Vec<Log> = future::try_join_all(reads)
+        let logs: Vec<Log> = future::try_join_all(reads)
             .await?
             .into_iter()
             .flatten()
             .collect();
+        self.timed(provider, logs).await
+    }
+
+    /// The logs `splitter` emitted over the window `blocks` from its start
+    /// on, each with its block's time, in no set order: the logs a splitter
+    /// added to the list brings to blocks the chain already indexed. One
+    /// `eth_getLogs`; the caller sizes windows with its `max_block_range`.
+    pub async fn splitter_logs(
+        &self,
+        provider: &impl Provider,
+        splitter: &Splitter,
+        blocks: RangeInclusive<u64>,
+    ) -> Result<Vec<Log>, TransportError> {
+        let from = (*blocks.start()).max(splitter.from_block);
+        if from > *blocks.end() {
+            return Ok(Vec::new());
+        }
+        let filter = Filter::new()
+            .from_block(BlockNumberOrTag::Number(from))
+            .to_block(BlockNumberOrTag::Number(*blocks.end()))
+            .address(splitter.address);
+        let logs = provider.get_logs(&filter).await?;
+        self.timed(provider, logs).await
+    }
+
+    /// `logs` with the block time of each log the index reads, asked of the
+    /// block's header where the endpoint left it out.
+    async fn timed(
+        &self,
+        provider: &impl Provider,
+        mut logs: Vec<Log>,
+    ) -> Result<Vec<Log>, TransportError> {
         let untimed: BTreeSet<B256> = logs
             .iter()
             .filter(|log| log.block_timestamp.is_none() && self.reads(log))

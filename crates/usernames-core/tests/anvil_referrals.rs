@@ -7,6 +7,8 @@
 //! Runs against the Postgres at `DATABASE_URL` and `anvil` on PATH, and
 //! fails without either.
 
+use std::collections::BTreeSet;
+
 use alloy::{
     primitives::{
         Address,
@@ -15,6 +17,7 @@ use alloy::{
         U512,
     },
     providers::Provider,
+    rpc::types::Filter,
 };
 use sqlx::PgPool;
 use usernames_core::{
@@ -42,6 +45,7 @@ use usernames_core::{
     chain::{
         self,
         Contracts,
+        Splitters,
         NATIVE_COIN,
     },
     db::{
@@ -50,6 +54,7 @@ use usernames_core::{
         PrepareError,
         Store,
     },
+    indexer,
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
@@ -65,6 +70,7 @@ use usernames_fixtures::{
         SHARE_BPS,
         TREASURY,
     },
+    relay::Relay,
     ChainEntry,
     IndexedChain,
     Reads,
@@ -86,6 +92,9 @@ const CHAIN_B: u64 = 43146;
 
 /// The chain whose splitter is replaced.
 const REPLACED_CHAIN: u64 = 43147;
+
+/// The chain where a splitter with past logs joins the list.
+const ADDED_CHAIN: u64 = 43241;
 
 /// The two chains where one address is a wallet on the first and a splitter
 /// on the second.
@@ -571,6 +580,176 @@ async fn a_replaced_splitter_keeps_its_referrals_and_the_new_one_names_the_fee()
             (bob, Outcome::Paid, Some(Delivery::Forwarded)),
         ],
         "the rows stay"
+    );
+}
+
+/// A splitter added to the list of an indexed chain, with logs below its
+/// cursor, keeps every row the chain holds and gains exactly its own: its
+/// referrals pair with the escrow deposits it sent, and its fee is the bind
+/// fee from then on.
+#[tokio::test]
+async fn an_added_splitter_keeps_the_rows_and_backfills_its_own_logs() {
+    let pool = db::connect_and_migrate(&database_url())
+        .await
+        .expect("database");
+    let mut chain = IndexedChain::start(&pool, ADDED_CHAIN).await;
+    let &[_, alice, bob, carol, ..] = chain.node.accounts() else {
+        panic!("anvil has fewer than four accounts");
+    };
+    let x = KnownPlatform::X;
+    let fee = U256::from(BIND_FEE);
+    let proof = |handle, id| Proof {
+        handle,
+        id,
+        observed_at: 1000,
+    };
+    let alice_r = Handle(x, "alice_add");
+    chain
+        .libid
+        .bind(alice, proof(alice_r, "111"), Disclose::Name, U256::ZERO)
+        .await;
+    chain
+        .libid
+        .bind_referred(bob, proof(Handle(x, "bob_add"), "222"), alice_r, fee)
+        .await;
+    chain.libid.replace_splitter().await;
+    let price = fee * U256::from(3u64);
+    chain.libid.set_bind_fee(price).await;
+    chain
+        .libid
+        .bind_referred(carol, proof(Handle(x, "carol_add"), "333"), alice_r, price)
+        .await;
+    let new = *chain.libid.splitter.address();
+    let listed = chain.libid.contracts();
+    let (_, old) = listed
+        .referral_splitters
+        .all()
+        .split_last()
+        .expect("two splitters listed");
+    let without_new = Contracts {
+        referral_splitters: Splitters::try_from(old.to_vec()).expect("a list"),
+        ..listed.clone()
+    };
+    chain
+        .index_listing(&pool, indexer::Finality::Count, without_new)
+        .await;
+
+    let referrals = |pool: PgPool| async move {
+        let alices: AddressReferrals = pool
+            .get_on(
+                ADDED_CHAIN as i64,
+                &format!("/v1/referrals/address/{alice}"),
+            )
+            .await
+            .answer();
+        alices.outcomes()
+    };
+    let history = |pool: PgPool, of: Address| async move {
+        let entries: AddressHistory = pool
+            .get_on(
+                ADDED_CHAIN as i64,
+                &format!("/v1/history/address/{of}?limit=100"),
+            )
+            .await
+            .answer();
+        let keys: BTreeSet<(i64, i64)> = entries
+            .entries
+            .iter()
+            .map(|entry| (entry.block_number, entry.log_index))
+            .collect();
+        assert_eq!(keys.len(), entries.entries.len(), "no entry twice");
+        keys
+    };
+    assert_eq!(
+        referrals(pool.clone()).await,
+        [(bob, Outcome::Paid, Some(Delivery::Forwarded))],
+        "carol's referral is the unlisted splitter's"
+    );
+    let cursor = chain.store.cursor().await.expect("the cursor");
+    let before = history(pool.clone(), carol).await;
+
+    let mut lease = chain.store.acquire_writer().await.expect("writer lease");
+    let writer = chain
+        .store
+        .prepare(&mut lease, &listed)
+        .await
+        .expect("a list adding a splitter starts");
+    lease.release().await.expect("the lease releases");
+    assert_eq!(
+        chain.store.cursor().await.expect("the cursor"),
+        cursor,
+        "the chain is not replayed"
+    );
+    assert_eq!(
+        writer
+            .added_splitters()
+            .iter()
+            .map(|s| s.address)
+            .collect::<Vec<_>>(),
+        [new]
+    );
+    assert_eq!(
+        referrals(pool.clone()).await,
+        [(bob, Outcome::Paid, Some(Delivery::Forwarded))],
+        "the rows stay"
+    );
+
+    // A process that stops before its backfill commits leaves the chain as
+    // it was; the next start backfills again.
+    let relay = Relay::start(chain.node.rpc()).await;
+    relay.refuse(true);
+    let following = chain
+        .follow_over(&pool, indexer::Finality::Count, relay.url())
+        .await;
+    relay.called("eth_getLogs", 1).await;
+    following.stop().await;
+    assert_eq!(chain.store.cursor().await.expect("the cursor"), cursor);
+    assert_eq!(
+        referrals(pool.clone()).await,
+        [(bob, Outcome::Paid, Some(Delivery::Forwarded))],
+        "a backfill that did not finish lists nothing"
+    );
+    assert_eq!(history(pool.clone(), carol).await, before);
+
+    chain.index(&pool).await;
+    assert_eq!(
+        referrals(pool.clone()).await,
+        [
+            (carol, Outcome::Paid, Some(Delivery::Forwarded)),
+            (bob, Outcome::Paid, Some(Delivery::Forwarded)),
+        ],
+        "the new splitter's referral pairs with its deposit"
+    );
+    let emitted: BTreeSet<(i64, i64)> = chain
+        .node
+        .provider
+        .get_logs(&Filter::new().address(new).from_block(0))
+        .await
+        .expect("the new splitter's logs")
+        .into_iter()
+        .map(|log| {
+            (
+                log.block_number.expect("a mined log") as i64,
+                log.log_index.expect("a mined log") as i64,
+            )
+        })
+        .collect();
+    let after = history(pool.clone(), carol).await;
+    assert!(before.is_subset(&after), "every row stays");
+    let gained: BTreeSet<(i64, i64)> = after.difference(&before).copied().collect();
+    assert!(
+        !gained.is_empty() && gained.is_subset(&emitted),
+        "carol's history gains the new splitter's logs and nothing else: {gained:?} of {emitted:?}"
+    );
+    let status: Status = pool.get("/v1/status").await.answer();
+    let indexed = status
+        .chains
+        .into_iter()
+        .find(|c| c.chain_id == ADDED_CHAIN as i64)
+        .expect("the indexed chain");
+    assert_eq!(
+        (indexed.referral_splitter, indexed.bind_fee),
+        (Some(new), Some(price))
     );
 }
 

@@ -1763,7 +1763,8 @@ async fn the_deployment_block_survives_a_replay_of_the_same_registry() {
 
 /// A splitter list that leaves out one the chain indexed, or moves its block,
 /// refuses the start and keeps the chain's rows: a replay would drop its
-/// referrals while its logs stay on chain. Adding one replays.
+/// referrals while its logs stay on chain. Adding one keeps them too, and
+/// the writer backfills its logs.
 #[tokio::test]
 async fn a_list_dropping_or_moving_an_indexed_splitter_refuses_the_start() {
     let chains = Chains::open(2).await;
@@ -1827,14 +1828,15 @@ async fn a_list_dropping_or_moving_an_indexed_splitter_refuses_the_start() {
         address: Address::repeat_byte(0x5C),
         from_block: 20,
     };
-    chains
+    let writer = chains
         .store
         .prepare(&mut lease, &listing(vec![old, new, third]))
         .await
         .expect("a splitter added");
+    assert_eq!(writer.added_splitters(), [third]);
     assert!(
-        chains.store.cursor().await.unwrap().is_none(),
-        "an added splitter replays the chain"
+        chains.store.cursor().await.unwrap().is_some(),
+        "an added splitter keeps the chain's rows"
     );
     lease.release().await.expect("the lease releases");
     chains.done();

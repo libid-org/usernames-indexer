@@ -261,7 +261,7 @@ pub trait Seed {
     fn writer(&self) -> impl Future<Output = ChainWriter> + Send;
 
     /// [`Seed::writer`], with the chain listing `splitters` in place of
-    /// [`SPLITTER`] alone.
+    /// [`SPLITTER`] alone; one added to a seeded chain is listed at once.
     fn listing(&self, splitters: Splitters) -> impl Future<Output = ChainWriter> + Send;
 
     /// One disclosing X binding: its `IdentityBound`, `HandleRevealed` and
@@ -304,6 +304,15 @@ impl Seed for ChainStore {
             )
             .await
             .expect("the chain is prepared");
+        // The chain is seeded event by event, with no logs to read: an added
+        // splitter is listed as an indexer's start lists it.
+        if !writer.added_splitters().is_empty() {
+            let cursor = self.cursor().await.expect("the cursor");
+            writer
+                .backfill(cursor, &[])
+                .await
+                .expect("the added splitters are listed");
+        }
         lease.release().await.expect("the lease goes back");
         writer
     }

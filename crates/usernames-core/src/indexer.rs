@@ -44,6 +44,7 @@ pub use self::{
 use crate::{
     chain::Contracts,
     db::{
+        BackfillError,
         ChainWriter,
         Superseded,
         WindowError,
@@ -176,16 +177,21 @@ pub struct Indexer {
     /// replay or a poll whose head stands below every kept block: each poll
     /// tries again, as such a poll never reaches the stop.
     clear_pending: AtomicBool,
+    /// The splitters the list added to the chain are listed beside its rows,
+    /// their logs through the cursor taken in: no session backfills again.
+    backfilled: AtomicBool,
 }
 
 impl Indexer {
     /// The indexer of `writer`'s chain over `rpc`.
     pub fn new(writer: ChainWriter, rpc: RpcUrl, config: IndexerConfig) -> Self {
+        let none_added = writer.added_splitters().is_empty();
         Self {
             writer,
             rpc,
             config,
             clear_pending: AtomicBool::new(false),
+            backfilled: AtomicBool::new(none_added),
         }
     }
 
@@ -385,6 +391,7 @@ impl<'a> Session<'a> {
             .await
             .context("reading the protocol values")?
             .protocol();
+        self.backfill().await?;
         loop {
             self.catch_up(cancel).await?;
             if cancel
@@ -395,6 +402,81 @@ impl<'a> Session<'a> {
                 return Ok(());
             }
         }
+    }
+
+    /// Take in the logs each splitter the list added to the indexed chain
+    /// emitted from its start through the cursor, before any window commits
+    /// past it: one `eth_getLogs` per `max_block_range` blocks of each, then
+    /// [`ChainWriter::backfill`] lists them and rebuilds the chain from its
+    /// journal in one transaction. A failure ends the session, and the next
+    /// one reads them again; nothing was committed.
+    async fn backfill(&mut self) -> anyhow::Result<()> {
+        let indexer = self.indexer;
+        if indexer.backfilled.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let (config, writer) = (&indexer.config, &indexer.writer);
+        let cursor = writer
+            .store()
+            .cursor()
+            .await
+            .context("reading the cursor")?;
+        let mut logs = Vec::new();
+        for splitter in writer.added_splitters() {
+            let mut from = splitter.from_block;
+            while let Some(through) = cursor.filter(|cursor| from <= *cursor) {
+                let to = config.window_end(from, through);
+                logs.extend(
+                    config
+                        .contracts
+                        .splitter_logs(&self.provider, splitter, from..=to)
+                        .await
+                        .with_context(|| {
+                            format!(
+                                "the logs of splitter {} in blocks {from}..{to}",
+                                splitter.address
+                            )
+                        })?,
+                );
+                from = to + 1;
+            }
+        }
+        logs.sort_by_key(|log| (log.block_number, log.log_index));
+        let mut events = Vec::with_capacity(logs.len());
+        for log in logs.iter().filter(|log| config.contracts.reads(log)) {
+            match config.contracts.decode(log) {
+                Ok(Some(event)) => events.push(event),
+                Ok(None) => tracing::debug!(
+                    emitter = %log.address(),
+                    block = log.block_number,
+                    "splitter event the index does not read; skipped"
+                ),
+                Err(e) => {
+                    anyhow::bail!("undecodable log at block {:?}: {e}", log.block_number)
+                }
+            }
+        }
+        let withdrawn =
+            writer
+                .backfill(cursor, &events)
+                .await
+                .map_err(|error| match error {
+                    // Bare, so `run` finds a lost lease and stops.
+                    BackfillError::Window(error) => anyhow::Error::from(error),
+                    error => anyhow::Error::from(error),
+                })?;
+        if withdrawn {
+            self.stale = true;
+            self.outdated = true;
+        }
+        indexer.backfilled.store(true, Ordering::Relaxed);
+        tracing::info!(
+            splitters = ?writer.added_splitters(),
+            events = events.len(),
+            ?cursor,
+            "the added referral splitters are listed, with their logs through the cursor"
+        );
+        Ok(())
     }
 
     /// Read the head, and the finality rule's tagged block, and commit every
