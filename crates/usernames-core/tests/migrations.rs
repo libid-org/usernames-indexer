@@ -83,9 +83,10 @@ const V0_17_1_WRITES: &str = "tests/fixtures/v0_17_1_writes";
 const V0_17_1_FOLD_HEADS: [&str; 2] = ["stats_fold_window.sql", "stats_fold_page.sql"];
 const V0_17_1_FOLD_PARTS: [&str; 2] = ["stats_fold_facts.sql", "stats_fold.sql"];
 /// sqlx's checksum (SHA-384) of each migration a released database applied:
-/// 001 from v0.17.1 on, 002 as v0.19.1 carries it. A build whose copy differs
-/// refuses that database, which `ignore_missing` does not cover.
-const RELEASED_CHECKSUMS: [(i64, &str); 2] = [
+/// 001 from v0.17.1 on, 002 as v0.19.1 carries it, 003-006 as v0.20.0 carries
+/// them. A build whose copy differs refuses that database, which
+/// `ignore_missing` does not cover.
+const RELEASED_CHECKSUMS: [(i64, &str); 6] = [
     (
         1,
         "dde811d1b7e2bfcb38f06e655c8afdee9605b7bff43da36b0ab68ce8933d23f683af969ba2e7e17fbe88ddd1b2c7098c",
@@ -93,6 +94,22 @@ const RELEASED_CHECKSUMS: [(i64, &str); 2] = [
     (
         2,
         "9006893f3c9475d53f58ffd0bff3bd9caeaa326ad357cc9dc34a6cbd7f0fff25e18d6600e31762dcc5bed72ee03df026",
+    ),
+    (
+        3,
+        "e189bcbf07bb06b9c059f043a62299ef0a2f1ab12d06b4303efe31e3df525f7f0308f4fa547b4deb8306acbd39a31afb",
+    ),
+    (
+        4,
+        "7235bdef164ba22fa13b14231cd7af98c30cfac8203860afda8325c3f87bee2733354052009be2117b769a2b328559d2",
+    ),
+    (
+        5,
+        "88c50f91d2b055dea40c1f13c04ea1919ae3d25087d08ff66db4eb48e77c08fa6c47a2c3cfb5774bf7aa38eddd19b1b8",
+    ),
+    (
+        6,
+        "22657b65ed61965749a09cecedf89179341468f2917bedc71df9996f1dbf85ebc529d11b465352b6f573a9294b1b244f",
     ),
 ];
 
