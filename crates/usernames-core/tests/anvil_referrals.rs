@@ -848,8 +848,12 @@ async fn a_backfill_stopped_part_way_runs_again_and_lists_each_row_once() {
     chain
         .index_listing(&pool, indexer::Finality::Count, without_new)
         .await;
-    let cursor = chain.store.cursor().await.expect("the cursor");
-    let last = cursor.expect("an indexed chain has a cursor");
+    let last = chain
+        .store
+        .cursor()
+        .await
+        .expect("the cursor")
+        .expect("an indexed chain has a cursor");
 
     let referrals = |pool: PgPool| async move {
         let alices: AddressReferrals = pool
@@ -881,12 +885,17 @@ async fn a_backfill_stopped_part_way_runs_again_and_lists_each_row_once() {
 
     // The backfill's window holding the cursor is its last: held there, the
     // windows before it are read and nothing is committed. Refused, it waits
-    // to read again, and the stop ends it.
+    // to read again, and the stop ends it. The loop follows the chain beside
+    // the reads: they wait until it commits the block the start confirmed,
+    // which it could otherwise commit before or after the hold.
     let relay = Relay::start(chain.node.rpc()).await;
     relay.hold_logs_of(last);
-    let following = chain
+    relay.slow_logs_of(Some((new, last)));
+    let mut following = chain
         .follow_over(&pool, indexer::Finality::Count, relay.url())
         .await;
+    following.watch.cursor_at(last + 1).await;
+    relay.slow_logs_of(None);
     relay.holding().await;
     assert!(
         relay.count("eth_getLogs") >= 2,
@@ -897,8 +906,8 @@ async fn a_backfill_stopped_part_way_runs_again_and_lists_each_row_once() {
     following.stop().await;
     assert_eq!(
         chain.store.cursor().await.expect("the cursor"),
-        cursor,
-        "the chain is not replayed"
+        Some(last + 1),
+        "the held reads commit nothing and the chain is not replayed"
     );
     assert_eq!(
         referrals(pool.clone()).await,
