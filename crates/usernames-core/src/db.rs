@@ -25,6 +25,7 @@ use alloy::primitives::{
 use chrono::TimeDelta;
 use sqlx::{
     migrate::{
+        Migrate,
         MigrateError,
         Migrator,
     },
@@ -392,6 +393,22 @@ pub async fn connect_and_migrate(database_url: &str) -> Result<PgPool, ConnectEr
         .max_connections(INDEXER_CONNECTIONS)
         .connect(database_url)
         .await?;
+    // A database that applied migrations but never this crate's `001` is
+    // another service's: the migrator, ignoring versions it lacks, would build
+    // `001` into it, so it keeps v0.17.1's refusal.
+    let mut conn = pool.acquire().await?;
+    if sqlx::query_scalar::<_, bool>(sql::MIGRATIONS_TABLE)
+        .fetch_one(&mut *conn)
+        .await?
+    {
+        let applied = conn.list_applied_migrations().await?;
+        if !applied.iter().any(|m| m.version == 1) {
+            if let Some(foreign) = applied.first() {
+                return Err(MigrateError::VersionMissing(foreign.version).into());
+            }
+        }
+    }
+    drop(conn);
     MIGRATOR.run(&pool).await?;
     Ok(pool)
 }
