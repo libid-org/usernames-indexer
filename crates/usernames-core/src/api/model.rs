@@ -1162,8 +1162,9 @@ pub struct HandleReferrals {
 /// `GET /v1/stats`: what the chains this store holds recorded, chain by
 /// chain, and the users across them, since the index's first block; the
 /// same day by day is `GET /v1/stats/days`. Every address counts but a
-/// referral splitter any chain watches, which sends every paid share: its
-/// deposits and forwards count, its wallet does not. Amounts are token
+/// referral splitter on the activity's own chain, which sends every paid
+/// share there: its deposits and forwards count, its wallet does not; on
+/// another chain it counts as any wallet. Amounts are token
 /// units; a priced token also carries them after its decimals and in USD,
 /// valued at the prices of [`Stats::priced_at`]. Tokens are named only
 /// when they are the chain's own coin, EIP-7528
