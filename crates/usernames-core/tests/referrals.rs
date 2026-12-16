@@ -40,6 +40,7 @@ use usernames_core::{
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
+    ChainId,
     Events,
     Reads,
     Seed,
@@ -48,8 +49,8 @@ use usernames_fixtures::{
     SPLITTER,
 };
 
-const CHAIN: i64 = 31601;
-const OTHER_CHAIN: i64 = 31602;
+const CHAIN: i64 = ChainId::ReferralsChain.row();
+const OTHER_CHAIN: i64 = ChainId::ReferralsOtherChain.row();
 
 static SUITE: Mutex<()> = Mutex::const_new(());
 

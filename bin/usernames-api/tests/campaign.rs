@@ -86,12 +86,13 @@ use usernames_core::{
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
+    ChainId,
     Events,
     Sessions,
     Suite,
 };
 
-const CHAIN: i64 = 31701;
+const CHAIN: i64 = ChainId::CampaignChain.row();
 
 static SUITE: Mutex<()> = Mutex::const_new(());
 

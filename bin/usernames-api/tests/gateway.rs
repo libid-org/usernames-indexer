@@ -66,6 +66,7 @@ use usernames_core::{
 use usernames_fixtures::{
     database_url,
     resolve_call,
+    ChainId,
     Labels,
     Reads,
     Seed,
@@ -73,9 +74,9 @@ use usernames_fixtures::{
 };
 
 /// This suite's own chain, so it does not collide with the others.
-const CHAIN: i64 = 31341;
+const CHAIN: i64 = ChainId::GatewayChain.row();
 /// A second chain in the same store, for the multi-chain cases.
-const OTHER: i64 = 31342;
+const OTHER: i64 = ChainId::GatewayOther.row();
 /// The eden testnet: chain id `0xDEADBFEE`, bit 31 already set, so its
 /// ENSIP-11 coin type is the id itself.
 const EDEN: i64 = 3_735_928_814;

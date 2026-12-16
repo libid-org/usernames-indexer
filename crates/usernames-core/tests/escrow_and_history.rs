@@ -65,6 +65,7 @@ use usernames_core::{
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
+    ChainId,
     Entries,
     Events,
     Reads,
@@ -76,12 +77,12 @@ use usernames_fixtures::{
     SPLITTER,
 };
 
-const CHAIN: i64 = 31401;
+const CHAIN: i64 = ChainId::EscrowAndHistoryChain.row();
 
 /// The chain's own coin, as the escrow names it (EIP-7528).
 const NATIVE: Address = address!("EeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE");
 /// A chain another suite's test writes beside [`CHAIN`].
-const BESIDE_CHAIN: i64 = 31402;
+const BESIDE_CHAIN: i64 = ChainId::EscrowAndHistoryBesideChain.row();
 const USDC: Address = Address::repeat_byte(0x05);
 const DAI: Address = Address::repeat_byte(0x0D);
 

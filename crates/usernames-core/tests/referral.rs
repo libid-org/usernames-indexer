@@ -25,6 +25,7 @@ use usernames_core::{
     referral::Code,
 };
 use usernames_fixtures::{
+    ChainId,
     Events,
     Reads,
     Reply,
@@ -33,8 +34,8 @@ use usernames_fixtures::{
     Writes,
 };
 
-const CHAIN: i64 = 31501;
-const OTHER_CHAIN: i64 = 31502;
+const CHAIN: i64 = ChainId::ReferralChain.row();
+const OTHER_CHAIN: i64 = ChainId::ReferralOtherChain.row();
 
 static SUITE: Mutex<()> = Mutex::const_new(());
 

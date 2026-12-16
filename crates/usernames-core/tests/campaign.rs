@@ -40,38 +40,39 @@ use usernames_fixtures::{
         BIND_FEE,
         FEE_RECEIVER,
     },
+    ChainId,
     IdNode,
     IndexedChain,
 };
 
 /// The chains of this file's tests, apart from every other suite's.
-const WORKED: u64 = 43201;
-const SELF_PAY: u64 = 43202;
-const REFUNDED: u64 = 43203;
-const REBOUND: u64 = 43204;
-const REFERRER_MOVES: u64 = 43205;
-const THREE_WAYS: u64 = 43206;
-const HELD_SHARE: u64 = 43207;
-const ACROSS_A: u64 = 43208;
-const ACROSS_B: u64 = 43209;
-const PAYMENTS: u64 = 43210;
-const EDGES: u64 = 43211;
-const NEW_PEOPLE: u64 = 43212;
-const SAME_SECOND: u64 = 43213;
-const RENAMED: u64 = 43214;
-const TWO_BINDS: u64 = 43215;
-const REACH_AT: u64 = 43216;
-const TAKEN: u64 = 43217;
-const BACK: u64 = 43218;
-const SAME_SECOND_RETIRE: u64 = 43219;
-const TWO_TOKENS: u64 = 43220;
-const REACH_A: u64 = 43221;
-const REACH_B: u64 = 43222;
-const WALLET_HERE: u64 = 43228;
-const SPLITTER_THERE: u64 = 43229;
-const REFERRED_A: u64 = 43230;
-const REFERRED_B: u64 = 43241;
-const SELF_INVITE: u64 = 43242;
+const WORKED: u64 = ChainId::CampaignWorked.id();
+const SELF_PAY: u64 = ChainId::CampaignSelfPay.id();
+const REFUNDED: u64 = ChainId::CampaignRefunded.id();
+const REBOUND: u64 = ChainId::CampaignRebound.id();
+const REFERRER_MOVES: u64 = ChainId::CampaignReferrerMoves.id();
+const THREE_WAYS: u64 = ChainId::CampaignThreeWays.id();
+const HELD_SHARE: u64 = ChainId::CampaignHeldShare.id();
+const ACROSS_A: u64 = ChainId::CampaignAcrossA.id();
+const ACROSS_B: u64 = ChainId::CampaignAcrossB.id();
+const PAYMENTS: u64 = ChainId::CampaignPayments.id();
+const EDGES: u64 = ChainId::CampaignEdges.id();
+const NEW_PEOPLE: u64 = ChainId::CampaignNewPeople.id();
+const SAME_SECOND: u64 = ChainId::CampaignSameSecond.id();
+const RENAMED: u64 = ChainId::CampaignRenamed.id();
+const TWO_BINDS: u64 = ChainId::CampaignTwoBinds.id();
+const REACH_AT: u64 = ChainId::CampaignReachAt.id();
+const TAKEN: u64 = ChainId::CampaignTaken.id();
+const BACK: u64 = ChainId::CampaignBack.id();
+const SAME_SECOND_RETIRE: u64 = ChainId::CampaignSameSecondRetire.id();
+const TWO_TOKENS: u64 = ChainId::CampaignTwoTokens.id();
+const REACH_A: u64 = ChainId::CampaignReachA.id();
+const REACH_B: u64 = ChainId::CampaignReachB.id();
+const WALLET_HERE: u64 = ChainId::CampaignWalletHere.id();
+const SPLITTER_THERE: u64 = ChainId::CampaignSplitterThere.id();
+const REFERRED_A: u64 = ChainId::CampaignReferredA.id();
+const REFERRED_B: u64 = ChainId::CampaignReferredB.id();
+const SELF_INVITE: u64 = ChainId::CampaignSelfInvite.id();
 
 /// What a proof reports for `handle` under user id `id`, read at `observed_at`.
 fn proof(handle: Handle, id: &'static str, observed_at: u64) -> Proof {

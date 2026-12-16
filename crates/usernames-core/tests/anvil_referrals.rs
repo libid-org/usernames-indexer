@@ -76,6 +76,7 @@ use usernames_fixtures::{
     },
     relay::Relay,
     ChainEntry,
+    ChainId,
     IndexedChain,
     Reads,
     Seed,
@@ -84,51 +85,51 @@ use usernames_fixtures::{
 };
 
 /// The indexed chain, apart from every other suite's.
-const CHAIN: u64 = 43118;
+const CHAIN: u64 = ChainId::AnvilReferralsChain.id();
 
 /// A chain only the store knows, where a handle's holder is seeded: what
 /// the splitter holds on the indexed chain waits for that holder there.
-const SEEDED_CHAIN: i64 = 43119;
+const SEEDED_CHAIN: i64 = ChainId::AnvilReferralsSeededChain.row();
 
 /// The two chains of the journey across chains, apart from every other
 /// suite's.
-const CHAIN_A: u64 = 43145;
-const CHAIN_B: u64 = 43146;
+const CHAIN_A: u64 = ChainId::AnvilReferralsChainA.id();
+const CHAIN_B: u64 = ChainId::AnvilReferralsChainB.id();
 
 /// The chain whose splitter is replaced.
-const REPLACED_CHAIN: u64 = 43147;
+const REPLACED_CHAIN: u64 = ChainId::AnvilReferralsReplacedChain.id();
 
 /// The chain where a splitter with past logs joins the list.
-const ADDED_CHAIN: u64 = 43241;
+const ADDED_CHAIN: u64 = ChainId::AnvilReferralsAddedChain.id();
 
 /// The chain whose added splitter's backfill stops part way.
-const RESUMED_CHAIN: u64 = 43242;
+const RESUMED_CHAIN: u64 = ChainId::AnvilReferralsResumedChain.id();
 
 /// The chain whose backfilled rows are checked against a full replay.
-const REPLAYED_CHAIN: u64 = 43243;
+const REPLAYED_CHAIN: u64 = ChainId::AnvilReferralsReplayedChain.id();
 
 /// The chain followed while an added splitter's backfill reads slowly.
-const SLOW_CHAIN: u64 = 43244;
+const SLOW_CHAIN: u64 = ChainId::AnvilReferralsSlowChain.id();
 
 /// The chain stopped while an added splitter's backfill read waits.
-const CANCELLED_CHAIN: u64 = 43245;
+const CANCELLED_CHAIN: u64 = ChainId::AnvilReferralsCancelledChain.id();
 
 /// The chain whose added splitter is read from an endpoint behind the
 /// cursor.
-const LAGGING_CHAIN: u64 = 43247;
+const LAGGING_CHAIN: u64 = ChainId::AnvilReferralsLaggingChain.id();
 
 /// The chain indexed from a set start block.
-const STARTED_CHAIN: u64 = 43246;
+const STARTED_CHAIN: u64 = ChainId::AnvilReferralsStartedChain.id();
 
 /// The two chains where one address is a wallet on the first and a splitter
 /// on the second.
-const WALLET_CHAIN: u64 = 43148;
-const SPLITTER_CHAIN: u64 = 43149;
+const WALLET_CHAIN: u64 = ChainId::AnvilReferralsWalletChain.id();
+const SPLITTER_CHAIN: u64 = ChainId::AnvilReferralsSplitterChain.id();
 /// The chain whose splitter is replaced by a `ReferralSplitterV2`.
-const V2_CHAIN: u64 = 43153;
+const V2_CHAIN: u64 = ChainId::AnvilReferralsV2Chain.id();
 /// The chains where a bind names nobody's node: waived, and at the full fee.
-const WAIVED_CHAIN: u64 = 43170;
-const ZERO_NODE_CHAIN: u64 = 43187;
+const WAIVED_CHAIN: u64 = ChainId::AnvilReferralsWaivedChain.id();
+const ZERO_NODE_CHAIN: u64 = ChainId::AnvilReferralsZeroNodeChain.id();
 
 /// The share of [`BIND_FEE`] at the splitter's rate.
 fn share() -> U256 {

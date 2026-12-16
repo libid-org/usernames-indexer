@@ -80,6 +80,7 @@ use usernames_fixtures::{
         Proof,
     },
     relay::Relay,
+    ChainId,
     ChainWatch,
     Reads,
     Reply,
@@ -423,7 +424,8 @@ impl Chain {
 /// its commit.
 #[tokio::test]
 async fn a_final_read_during_a_poll_answers_from_the_last_commit() {
-    const CHAIN_ID: u64 = 43223;
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopAFinalReadDuringAPollAnswersFromTheLastCommit.id();
     let mut chain = Chain::start(CHAIN_ID).await;
     let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
     let first = chain.bind("alice", alice).await;
@@ -449,7 +451,8 @@ async fn a_final_read_during_a_poll_answers_from_the_last_commit() {
 /// chain rather than answer from a partial index (arch-1, rev-1).
 #[tokio::test]
 async fn a_final_read_during_a_catch_up_withholds_the_chain() {
-    const CHAIN_ID: u64 = 43225;
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopAFinalReadDuringACatchUpWithholdsTheChain.id();
     let mut chain = Chain::start(CHAIN_ID).await;
     let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
     let first = chain.bind("alice", alice).await;
@@ -478,7 +481,8 @@ async fn a_final_read_during_a_catch_up_withholds_the_chain() {
 /// it: a final read keeps answering while the loop retries.
 #[tokio::test]
 async fn a_final_read_after_a_failed_window_answers_from_the_last_commit() {
-    const CHAIN_ID: u64 = 43224;
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopAFinalReadAfterAFailedWindowAnswersFromTheLastCommit.id();
     let mut chain = Chain::start(CHAIN_ID).await;
     let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
     let first = chain.bind("alice", alice).await;
@@ -509,7 +513,8 @@ async fn a_final_read_after_a_failed_window_answers_from_the_last_commit() {
 /// pin finds it lowered below alice's bind and the handle withheld.
 #[tokio::test]
 async fn a_lagging_endpoint_leaves_the_final_block_where_it_was() {
-    const CHAIN_ID: u64 = 43231;
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopALaggingEndpointLeavesTheFinalBlockWhereItWas.id();
     const CONFIRMATIONS: u64 = 5;
     let mut chain = Chain::start(CHAIN_ID).await;
     let alice = chain.accounts()[0];
@@ -550,7 +555,8 @@ async fn a_lagging_endpoint_leaves_the_final_block_where_it_was() {
 /// height shows the changed hash.
 #[tokio::test]
 async fn a_shorter_fork_below_the_final_block_withdraws_it() {
-    const CHAIN_ID: u64 = 43239;
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopAShorterForkBelowTheFinalBlockWithdrawsIt.id();
     const CONFIRMATIONS: u64 = 5;
     let mut chain = Chain::start(CHAIN_ID).await;
     let alice = chain.accounts()[0];
@@ -592,7 +598,8 @@ async fn a_shorter_fork_below_the_final_block_withdraws_it() {
 /// removed bind stays final.
 #[tokio::test]
 async fn a_shorter_fork_past_a_tagged_final_block_withdraws_it() {
-    const CHAIN_ID: u64 = 43240;
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopAShorterForkPastATaggedFinalBlockWithdrawsIt.id();
     let mut chain = Chain::start(CHAIN_ID).await;
     let alice = chain.accounts()[0];
     chain.mine(2).await;
@@ -652,7 +659,8 @@ async fn a_shorter_fork_past_a_tagged_final_block_withdraws_it() {
 /// (`set_window_final.sql`), and bob's window lowers it below alice's block.
 #[tokio::test]
 async fn a_window_under_a_lagging_tag_leaves_the_final_block_where_it_was() {
-    const CHAIN_ID: u64 = 43233;
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopAWindowUnderALaggingTagLeavesTheFinalBlockWhereItWas.id();
     let mut chain =
         Chain::start_on(CHAIN_ID, Node::spawn_with_epoch(CHAIN_ID, EPOCH)).await;
     let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
@@ -689,7 +697,8 @@ async fn a_window_under_a_lagging_tag_leaves_the_final_block_where_it_was() {
 /// nothing across a process start, so the handle stays withheld.
 #[tokio::test]
 async fn a_rollback_below_a_former_process_s_final_block_stays_withheld() {
-    const CHAIN_ID: u64 = 43232;
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopARollbackBelowAFormerProcessSFinalBlockStaysWithheld.id();
     let mut chain = Chain::start(CHAIN_ID).await;
     let alice = chain.accounts()[0];
     let bound = chain.bind("alice", alice).await;
@@ -738,7 +747,8 @@ async fn a_rollback_below_a_former_process_s_final_block_stays_withheld() {
 /// place when `fork` bails, and the final read answers alice.
 #[tokio::test]
 async fn a_reorg_that_needs_a_replay_withdraws_the_final_block() {
-    const CHAIN_ID: u64 = 43234;
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopAReorgThatNeedsAReplayWithdrawsTheFinalBlock.id();
     let mut chain = Chain::start(CHAIN_ID).await;
     let alice = chain.accounts()[0];
     let running = chain.run(chain.config(0));
@@ -793,7 +803,8 @@ async fn a_reorg_that_needs_a_replay_withdraws_the_final_block() {
 /// every poll with no window, and the lagging poll serves alice as final.
 #[tokio::test]
 async fn a_lagging_poll_after_a_replay_stop_stores_no_final_block() {
-    const CHAIN_ID: u64 = 43236;
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopALaggingPollAfterAReplayStopStoresNoFinalBlock.id();
     let mut chain = Chain::start(CHAIN_ID).await;
     let alice = chain.accounts()[0];
     let running = chain.run(chain.config(0));
@@ -843,7 +854,8 @@ async fn a_lagging_poll_after_a_replay_stop_stores_no_final_block() {
 /// block stored and alice served as final.
 #[tokio::test]
 async fn a_failed_withdrawal_is_retried_by_a_lagging_poll() {
-    const CHAIN_ID: u64 = 43237;
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopAFailedWithdrawalIsRetriedByALaggingPoll.id();
     let mut chain = Chain::start_changing_triggers(CHAIN_ID).await;
     let alice = chain.accounts()[0];
     let running = chain.run(chain.config(0));
@@ -903,7 +915,7 @@ async fn a_failed_withdrawal_is_retried_by_a_lagging_poll() {
 /// bob's bind reads as final under the old block.
 #[tokio::test]
 async fn a_rollback_below_the_final_block_clears_it() {
-    const CHAIN_ID: u64 = 43235;
+    const CHAIN_ID: u64 = ChainId::IndexerLoopARollbackBelowTheFinalBlockClearsIt.id();
     let mut chain =
         Chain::start_on(CHAIN_ID, Node::spawn_with_epoch(CHAIN_ID, EPOCH)).await;
     let bob = chain.accounts()[1];
@@ -962,7 +974,7 @@ async fn a_rollback_below_the_final_block_clears_it() {
 /// then keeps against the lower tag.
 #[tokio::test]
 async fn a_rollback_inside_a_catch_up_ends_the_poll() {
-    const CHAIN_ID: u64 = 43238;
+    const CHAIN_ID: u64 = ChainId::IndexerLoopARollbackInsideACatchUpEndsThePoll.id();
     const WINDOWS: u64 = 20;
     let mut chain =
         Chain::start_on(CHAIN_ID, Node::spawn_with_epoch(CHAIN_ID, EPOCH)).await;
@@ -1032,7 +1044,14 @@ async fn a_rollback_inside_a_catch_up_ends_the_poll() {
 /// final reads: its index holds every block through the final block.
 #[tokio::test]
 async fn a_restart_whose_windows_fail_answers_final_reads() {
-    let mut chain = Chain::start_on(43226, Node::spawn_with_epoch(43226, EPOCH)).await;
+    let mut chain = Chain::start_on(
+        ChainId::IndexerLoopARestartWhoseWindowsFailAnswersFinalReads.id(),
+        Node::spawn_with_epoch(
+            ChainId::IndexerLoopARestartWhoseWindowsFailAnswersFinalReads.id(),
+            EPOCH,
+        ),
+    )
+    .await;
     chain.index_and_restart().await;
     let running = chain.run_with_failing_windows().await;
 
@@ -1047,7 +1066,14 @@ async fn a_restart_whose_windows_fail_answers_final_reads() {
 /// holds with the chain's.
 #[tokio::test]
 async fn a_restart_on_a_replaced_cursor_block_withholds_the_chain() {
-    let mut chain = Chain::start_on(43227, Node::spawn_with_epoch(43227, EPOCH)).await;
+    let mut chain = Chain::start_on(
+        ChainId::IndexerLoopARestartOnAReplacedCursorBlockWithholdsTheChain.id(),
+        Node::spawn_with_epoch(
+            ChainId::IndexerLoopARestartOnAReplacedCursorBlockWithholdsTheChain.id(),
+            EPOCH,
+        ),
+    )
+    .await;
     let cursor = chain.index_and_restart().await;
     let bobs = chain.block_hash(cursor).await;
     let provider = &chain.node.provider;
@@ -1128,7 +1154,10 @@ fn spaced(times: &[Instant], interval: Duration) {
 /// no logs.
 #[tokio::test]
 async fn an_idle_chain_is_polled_once_an_interval_without_logs() {
-    let chain = Chain::start(43151).await;
+    let chain = Chain::start(
+        ChainId::IndexerLoopAnIdleChainIsPolledOnceAnIntervalWithoutLogs.id(),
+    )
+    .await;
     let interval = Duration::from_millis(200);
     let running = chain.run(IndexerConfig {
         poll_interval: interval,
@@ -1163,7 +1192,9 @@ async fn an_idle_chain_is_polled_once_an_interval_without_logs() {
 /// in a tight loop.
 #[tokio::test]
 async fn a_refusing_endpoint_is_retried_once_an_interval() {
-    let chain = Chain::start(43152).await;
+    let chain =
+        Chain::start(ChainId::IndexerLoopARefusingEndpointIsRetriedOnceAnInterval.id())
+            .await;
     let interval = Duration::from_millis(200);
     let running = chain.run(IndexerConfig {
         poll_interval: interval,
@@ -1194,7 +1225,10 @@ async fn a_refusing_endpoint_is_retried_once_an_interval() {
 /// again the next session catches up from the cursor.
 #[tokio::test]
 async fn a_deaf_endpoint_is_left_and_the_next_session_catches_up() {
-    let mut chain = Chain::start(43141).await;
+    let mut chain = Chain::start(
+        ChainId::IndexerLoopADeafEndpointIsLeftAndTheNextSessionCatchesUp.id(),
+    )
+    .await;
     // A block a second, as a live chain makes them, so the head stays
     // younger than the report while the endpoint is deaf.
     chain
@@ -1241,7 +1275,10 @@ async fn a_deaf_endpoint_is_left_and_the_next_session_catches_up() {
 /// `/v1/status` name the endpoint by its setting alone.
 #[tokio::test]
 async fn a_failed_window_names_an_endpoint_with_userinfo_by_its_setting() {
-    let chain = Chain::start(43182).await;
+    let chain = Chain::start(
+        ChainId::IndexerLoopAFailedWindowNamesAnEndpointWithUserinfoByItsSetting.id(),
+    )
+    .await;
     let rpc = "http://u:MARKER-A@127.0.0.1:1/v2/MARKER-B"
         .parse()
         .expect("an http URL");
@@ -1259,7 +1296,7 @@ async fn a_failed_window_names_an_endpoint_with_userinfo_by_its_setting() {
     let shown = status
         .chains
         .iter()
-        .find(|c| c.chain_id == 43182)
+        .find(|c| c.chain_id == ChainId::IndexerLoopAFailedWindowNamesAnEndpointWithUserinfoByItsSetting.row())
         .and_then(|c| c.last_window_error.clone())
         .unwrap_or_else(|| panic!("the chain shows its error: {status:?}"));
     assert!(!shown.contains("MARKER"), "{shown}");
@@ -1272,7 +1309,9 @@ async fn a_failed_window_names_an_endpoint_with_userinfo_by_its_setting() {
 /// refuses the chain; a head that moves again brings the report back.
 #[tokio::test]
 async fn a_head_older_than_the_report_lets_the_report_expire() {
-    let chain = Chain::start(43171).await;
+    let chain =
+        Chain::start(ChainId::IndexerLoopAHeadOlderThanTheReportLetsTheReportExpire.id())
+            .await;
     chain.mine(1).await;
     let running = chain.run(IndexerConfig {
         stale_after: Duration::from_secs(2),
@@ -1331,7 +1370,8 @@ async fn a_head_older_than_the_report_lets_the_report_expire() {
 /// rather than retrying a chain that is no longer its to write.
 #[tokio::test]
 async fn an_indexer_whose_chain_was_taken_stops() {
-    let chain = Chain::start(43127).await;
+    let chain =
+        Chain::start(ChainId::IndexerLoopAnIndexerWhoseChainWasTakenStops.id()).await;
     let running = chain.run(chain.config(1));
     chain.wait_for_index(chain.head().await - 1).await;
 
@@ -1366,7 +1406,8 @@ async fn an_indexer_whose_chain_was_taken_stops() {
 /// its rows count once.
 #[tokio::test]
 async fn a_window_aborted_in_its_fold_is_retried_and_counts_once() {
-    const CHAIN_ID: u64 = 43181;
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopAWindowAbortedInItsFoldIsRetriedAndCountsOnce.id();
     let mut chain = Chain::start(CHAIN_ID).await;
     let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
     let first = chain.bind("alice", alice).await;
@@ -1419,7 +1460,10 @@ async fn a_window_aborted_in_its_fold_is_retried_and_counts_once() {
 /// a replay never asks an endpoint for state at blocks it may have pruned.
 #[tokio::test]
 async fn a_catch_up_reads_the_protocol_values_once_at_its_target() {
-    let chain = Chain::start(43132).await;
+    let chain = Chain::start(
+        ChainId::IndexerLoopACatchUpReadsTheProtocolValuesOnceAtItsTarget.id(),
+    )
+    .await;
     let head = chain.head().await;
     let running = chain.run(chain.config(0));
     chain.wait_for_index(head).await;
@@ -1451,7 +1495,9 @@ async fn a_catch_up_reads_the_protocol_values_once_at_its_target() {
 /// or of ten, wherever it comes from, asks a different number of times.
 #[tokio::test]
 async fn a_window_asks_once_per_max_log_addresses_contracts() {
-    let chain = Chain::start(43133).await;
+    let chain =
+        Chain::start(ChainId::IndexerLoopAWindowAsksOncePerMaxLogAddressesContracts.id())
+            .await;
     let head = chain.head().await;
     let limit = NonZeroUsize::new(2).expect("two");
     let running = chain.run(IndexerConfig {
@@ -1474,7 +1520,9 @@ async fn a_window_asks_once_per_max_log_addresses_contracts() {
 /// has every event indexed, at its block's time.
 #[tokio::test]
 async fn logs_without_block_times_take_their_blocks_time() {
-    let mut chain = Chain::start(43131).await;
+    let mut chain =
+        Chain::start(ChainId::IndexerLoopLogsWithoutBlockTimesTakeTheirBlocksTime.id())
+            .await;
     chain.relay.strip_block_times(true);
     let running = chain.run(chain.config(1));
     let holder = chain.accounts()[0];
@@ -1537,7 +1585,15 @@ const EPOCH: u64 = 4;
 /// node's finalized block still trails it, and calls that same block final.
 #[tokio::test]
 async fn the_count_rule_commits_and_calls_final_at_the_confirmation_depth() {
-    let mut chain = Chain::start_on(43191, Node::spawn_with_epoch(43191, EPOCH)).await;
+    let mut chain = Chain::start_on(
+        ChainId::IndexerLoopTheCountRuleCommitsAndCallsFinalAtTheConfirmationDepth.id(),
+        Node::spawn_with_epoch(
+            ChainId::IndexerLoopTheCountRuleCommitsAndCallsFinalAtTheConfirmationDepth
+                .id(),
+            EPOCH,
+        ),
+    )
+    .await;
     let running = chain.run(chain.config(1));
     let holder = chain.accounts()[0];
 
@@ -1558,7 +1614,7 @@ async fn the_count_rule_commits_and_calls_final_at_the_confirmation_depth() {
 /// finalized block until the node finalizes the bind's.
 #[tokio::test]
 async fn the_finalized_rule_sets_the_final_block_and_commits_at_the_confirmation_depth() {
-    let mut chain = Chain::start_on(43192, Node::spawn_with_epoch(43192, EPOCH)).await;
+    let mut chain = Chain::start_on(ChainId::IndexerLoopTheFinalizedRuleSetsTheFinalBlockAndCommitsAtTheConfirmationDepth.id(), Node::spawn_with_epoch(ChainId::IndexerLoopTheFinalizedRuleSetsTheFinalBlockAndCommitsAtTheConfirmationDepth.id(), EPOCH)).await;
     let running = chain.run(IndexerConfig {
         finality: Finality::Finalized,
         ..chain.config(1)
@@ -1599,7 +1655,14 @@ async fn the_finalized_rule_sets_the_final_block_and_commits_at_the_confirmation
 #[tokio::test]
 async fn a_tagged_block_older_than_its_limit_lets_the_report_expire() {
     // An epoch longer than the test: the finalized block stays at genesis.
-    let chain = Chain::start_on(43193, Node::spawn_with_epoch(43193, 1_000_000)).await;
+    let chain = Chain::start_on(
+        ChainId::IndexerLoopATaggedBlockOlderThanItsLimitLetsTheReportExpire.id(),
+        Node::spawn_with_epoch(
+            ChainId::IndexerLoopATaggedBlockOlderThanItsLimitLetsTheReportExpire.id(),
+            1_000_000,
+        ),
+    )
+    .await;
     chain
         .node
         .provider

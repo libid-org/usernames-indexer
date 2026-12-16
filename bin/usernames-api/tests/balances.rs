@@ -99,14 +99,15 @@ use usernames_core::{
     },
 };
 use usernames_fixtures::{
+    ChainId,
     Seed,
     Suite,
 };
 
 /// Covered: Alchemy reads it as [`NETWORK`].
-const CHAIN: i64 = 31801;
+const CHAIN: i64 = ChainId::BalancesChain.row();
 /// Indexed, with no Alchemy network.
-const UNCOVERED: i64 = 31802;
+const UNCOVERED: i64 = ChainId::BalancesUncovered.row();
 const NETWORK: &str = "test-mainnet";
 /// The suite chain's entry in the price source's chain list.
 const LISTED_NAME: &str = "BalanceChain";
