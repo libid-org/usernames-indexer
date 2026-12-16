@@ -57,14 +57,18 @@ async fn an_account_bound_on_two_chains_is_one() {
     let x = keccak256("stats_store: one X account");
     let github = keccak256("stats_store: one GitHub account");
     for (chain_id, id_node, platform) in [
-        (31901_i64, x, KnownPlatform::X),
         (
-            ChainId::StatsStoreAnAccountBoundOnTwoChainsIsOne.row(),
+            ChainId::StatsStoreBothAccountsChain.row(),
             x,
             KnownPlatform::X,
         ),
         (
-            ChainId::StatsStoreAnAccountBoundOnTwoChainsIsOneSecond.row(),
+            ChainId::StatsStoreXAccountAgainChain.row(),
+            x,
+            KnownPlatform::X,
+        ),
+        (
+            ChainId::StatsStoreBothAccountsChain.row(),
             github,
             KnownPlatform::GitHub,
         ),

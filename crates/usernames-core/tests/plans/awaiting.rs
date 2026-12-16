@@ -9,7 +9,10 @@ use usernames_core::db::{
 use alloy::primitives::B256;
 use sqlx::PgConnection;
 
-use crate::Plan;
+use crate::{
+    Plan,
+    CHAIN,
+};
 
 /// What waits for a holder, planned.
 pub(crate) trait AwaitingPlans {
@@ -25,7 +28,7 @@ impl AwaitingPlans for PgConnection {
         // A cursor high in the node and token ranges, where a list read
         // backwards has most of its rows still ahead of it.
         let before = Some(SlotCursor {
-            chain_id: 1,
+            chain_id: CHAIN,
             handle_node: B256::repeat_byte(0xEE),
             token: Address::repeat_byte(0xEE),
         });
@@ -45,7 +48,7 @@ impl AwaitingPlans for PgConnection {
             (
                 "awaiting, one chain, past a cursor",
                 holder,
-                Some(1),
+                Some(CHAIN),
                 before,
             ),
             ("awaiting many handles", many, None, None),
@@ -53,7 +56,7 @@ impl AwaitingPlans for PgConnection {
             (
                 "awaiting many handles, one chain, past a cursor",
                 many,
-                Some(1),
+                Some(CHAIN),
                 before,
             ),
         ] {

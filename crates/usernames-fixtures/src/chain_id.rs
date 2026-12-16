@@ -3,12 +3,16 @@
 //! Suites share one test database and clear or forget a chain's rows by its
 //! id, so two suites under one id break each other when they run together.
 //! Each id is a variant of [`ChainId`]: the compiler refuses two variants with
-//! one value.
+//! one value. Chain 0, the stats' key for every chain together, is the
+//! one id outside it: production writes it beside each chain.
 
 /// A chain a test writes under, named by its suite and its test or constant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u64)]
 pub enum ChainId {
+    /// Ethereum mainnet, which the gateway suite clears as a chain it may
+    /// serve.
+    EthereumMainnet = 1,
     /// Limits chain.
     LimitsChain = 31281,
     /// Read model chain.
@@ -27,7 +31,9 @@ pub enum ChainId {
     StatsOtherChain = 31352,
     /// Stats prices chain.
     StatsPricesChain = 31353,
-    /// Migrations upgraded chain.
+    /// Migrations upgraded chain, which the fixtures
+    /// `tests/fixtures/v0_17_1_index.sql` and
+    /// `tests/fixtures/v0_17_1_splitter_fees.sql` hold.
     MigrationsUpgradedChain = 31390,
     /// Escrow and history chain.
     EscrowAndHistoryChain = 31401,
@@ -57,10 +63,22 @@ pub enum ChainId {
     BalancesUncovered = 31802,
     /// Balances log chain.
     BalancesLogChain = 31803,
-    /// Stats store an account bound on two chains is one2.
-    StatsStoreAnAccountBoundOnTwoChainsIsOneSecond = 31901,
-    /// Stats store an account bound on two chains is one.
-    StatsStoreAnAccountBoundOnTwoChainsIsOne = 31902,
+    /// Stats store's two-chain account test: the chain written twice, with
+    /// the X account and with the GitHub account.
+    StatsStoreBothAccountsChain = 31901,
+    /// Stats store's two-chain account test: the chain that binds the X
+    /// account again.
+    StatsStoreXAccountAgainChain = 31902,
+    /// Plans: the chain every probe names, holding the volume.
+    PlansProbedChain = 31911,
+    /// Plans: the second of the five chains the volume spreads over.
+    PlansSecondChain = 31912,
+    /// Plans: the third of the five chains.
+    PlansThirdChain = 31913,
+    /// Plans: the fourth of the five chains.
+    PlansFourthChain = 31914,
+    /// Plans: the fifth of the five chains.
+    PlansFifthChain = 31915,
     /// Anvil chain.
     AnvilChain = 43117,
     /// Hashed identities chain.
@@ -101,7 +119,8 @@ pub enum ChainId {
     AnvilReferralsV2Chain = 43153,
     /// Stop a start refused for a taken name keeps the chain.
     StopAStartRefusedForATakenNameKeepsTheChain = 43161,
-    /// Stop a start refused for a taken name keeps the chain2.
+    /// Stop's taken-name test: the chain that holds the writer name the
+    /// refused start asks for.
     StopAStartRefusedForATakenNameKeepsTheChainTaker = 43162,
     /// Anvil protocol unread chain.
     AnvilProtocolUnreadChain = 43165,
@@ -215,7 +234,8 @@ pub enum ChainId {
     CampaignReferredA = 43230,
     /// Indexer loop a lagging endpoint leaves the final block where it was.
     IndexerLoopALaggingEndpointLeavesTheFinalBlockWhereItWas = 43231,
-    /// Indexer loop a rollback below a former process s final block stays withheld.
+    /// Indexer loop a rollback below a former process's final block stays
+    /// withheld.
     IndexerLoopARollbackBelowAFormerProcessSFinalBlockStaysWithheld = 43232,
     /// Indexer loop a window under a lagging tag leaves the final block where it was.
     IndexerLoopAWindowUnderALaggingTagLeavesTheFinalBlockWhereItWas = 43233,
@@ -225,7 +245,8 @@ pub enum ChainId {
     IndexerLoopARollbackBelowTheFinalBlockClearsIt = 43235,
     /// Indexer loop a lagging poll after a replay stop stores no final block.
     IndexerLoopALaggingPollAfterAReplayStopStoresNoFinalBlock = 43236,
-    /// Indexer loop a failed withdrawal is retried by a lagging poll.
+    /// Indexer loop a failed withdrawal is retried by a lagging poll: the
+    /// one chain the trigger in `tests/sql/refuse_final_clear.sql` refuses.
     IndexerLoopAFailedWithdrawalIsRetriedByALaggingPoll = 43237,
     /// Indexer loop a rollback inside a catch up ends the poll.
     IndexerLoopARollbackInsideACatchUpEndsThePoll = 43238,
@@ -263,6 +284,11 @@ pub enum ChainId {
     IndexerLoopAFailedWindowNamesAnEndpointWithUserinfoByItsSetting = 43304,
     /// Indexer loop a window aborted in its fold is retried and counts once.
     IndexerLoopAWindowAbortedInItsFoldIsRetriedAndCountsOnce = 43305,
+    /// The chain id whose ENSIP-11 coin type, set with bit 31, is eden's.
+    EdenCoinTypeTwin = 1_588_445_166,
+    /// The eden testnet, `0xDEADBFEE`: bit 31 is already set, so its
+    /// ENSIP-11 coin type is the id itself.
+    EdenTestnet = 3_735_928_814,
 }
 
 impl ChainId {
