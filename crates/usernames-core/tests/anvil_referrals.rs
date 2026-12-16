@@ -110,6 +110,9 @@ const REPLAYED_CHAIN: u64 = 43243;
 /// The chain followed while an added splitter's backfill reads slowly.
 const SLOW_CHAIN: u64 = 43244;
 
+/// The chain stopped while an added splitter's backfill read waits.
+const CANCELLED_CHAIN: u64 = 43245;
+
 /// The two chains where one address is a wallet on the first and a splitter
 /// on the second.
 const WALLET_CHAIN: u64 = 43148;
@@ -1167,6 +1170,98 @@ async fn the_chain_follows_new_blocks_while_a_backfill_reads() {
         .await
         .answer();
     assert_eq!(again, daves, "the backfill keeps what followed it");
+}
+
+/// A stop while an added splitter's backfill read waits ends the indexer
+/// without waiting for the read, and lists nothing; the next start lists
+/// the splitter's referral once.
+#[tokio::test]
+async fn a_stop_during_a_backfill_read_ends_it_and_the_next_start_lists_once() {
+    let pool = db::connect_and_migrate(&database_url())
+        .await
+        .expect("database");
+    let mut chain = IndexedChain::start(&pool, CANCELLED_CHAIN).await;
+    let on = CANCELLED_CHAIN as i64;
+    let &[_, alice, bob, carol, ..] = chain.node.accounts() else {
+        panic!("anvil has fewer than four accounts");
+    };
+    let x = KnownPlatform::X;
+    let fee = U256::from(BIND_FEE);
+    let proof = |handle, id| Proof {
+        handle,
+        id,
+        observed_at: 1000,
+    };
+    let alice_r = Handle(x, "alice_stop");
+    chain
+        .libid
+        .bind(alice, proof(alice_r, "111"), Disclose::Name, U256::ZERO)
+        .await;
+    chain
+        .libid
+        .bind_referred(bob, proof(Handle(x, "bob_stop"), "222"), alice_r, fee)
+        .await;
+    chain.libid.replace_splitter().await;
+    chain
+        .libid
+        .bind_referred(carol, proof(Handle(x, "carol_stop"), "333"), alice_r, fee)
+        .await;
+    let new = *chain.libid.splitter.address();
+    let listed = chain.libid.contracts();
+    let (_, old) = listed
+        .referral_splitters
+        .all()
+        .split_last()
+        .expect("two splitters listed");
+    let without_new = Contracts {
+        referral_splitters: Splitters::try_from(old.to_vec()).expect("a list"),
+        ..listed.clone()
+    };
+    chain
+        .index_listing(&pool, indexer::Finality::Count, without_new)
+        .await;
+    let start = chain
+        .store
+        .cursor()
+        .await
+        .expect("the cursor")
+        .expect("an indexed chain has a cursor");
+    let referrals = |pool: PgPool| async move {
+        let alices: AddressReferrals = pool
+            .get_on(on, &format!("/v1/referrals/address/{alice}"))
+            .await
+            .answer();
+        alices.outcomes()
+    };
+
+    let relay = Relay::start(chain.node.rpc()).await;
+    relay.slow_logs_of(Some((new, start)));
+    let following = chain
+        .follow_over(&pool, indexer::Finality::Count, relay.url())
+        .await;
+    relay.slowed(new).await;
+    tokio::time::timeout(PATIENCE, following.stop())
+        .await
+        .expect("the stop ends a waiting backfill read");
+    assert_eq!(
+        referrals(pool.clone()).await,
+        [(bob, Outcome::Paid, Some(Delivery::Forwarded))],
+        "a stopped backfill lists nothing"
+    );
+
+    let resumed = [
+        (carol, Outcome::Paid, Some(Delivery::Forwarded)),
+        (bob, Outcome::Paid, Some(Delivery::Forwarded)),
+    ];
+    let mut following = chain.follow(&pool, indexer::Finality::Count).await;
+    tokio::time::timeout(PATIENCE, async {
+        while referrals(pool.clone()).await != resumed {
+            following.watch.next().await;
+        }
+    })
+    .await
+    .expect("the next start lists carol's referral");
+    following.stop().await;
 }
 
 /// A splitter is followed only beside the escrow it pays through, of the
