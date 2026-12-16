@@ -1221,9 +1221,10 @@ async fn an_invite_within_one_entry_counts_nowhere() {
 }
 
 /// A contract wallet binds the invited handle as three X accounts in one
-/// transaction: before its referred bind, through it, and after. The referral
-/// names the account of the bind just before its `Referred`, the one chain B
-/// counts too, so the referrer has one referred X account.
+/// transaction: before its referred bind, through it, and after. On chain A
+/// the splitter logs `Referred`, on chain B `ReferralSplitterV2` logs
+/// `BindFee`; each referral names the account of the bind just before its log,
+/// the same on both chains, so the referrer has one referred X account.
 #[tokio::test]
 async fn a_referral_names_the_bind_just_before_it_in_its_transaction() {
     let pool = db::connect_and_migrate(&database_url())
@@ -1244,27 +1245,23 @@ async fn a_referral_names_the_bind_just_before_it_in_its_transaction() {
             .bind(w, proof(hr, "7961", 1000), Disclose::Name, U256::ZERO)
             .await;
     }
-    b.libid
-        .bind_referred(
-            v,
-            proof(Handle(KnownPlatform::X, "batched_v"), "7963", 1000),
-            hr,
-            U256::from(BIND_FEE),
-        )
-        .await;
-    a.libid
-        .bind_in_one_transaction(
-            v,
-            &[
-                (proof(invited, "7962", 1000), None),
-                (
-                    proof(invited, "7963", 2000),
-                    Some((hr, U256::from(BIND_FEE))),
-                ),
-                (proof(invited, "7964", 3000), None),
-            ],
-        )
-        .await;
+    b.libid.replace_splitter_with_v2().await;
+    for (chain, before, after) in [(&mut a, "7962", "7964"), (&mut b, "7965", "7966")] {
+        chain
+            .libid
+            .bind_in_one_transaction(
+                v,
+                &[
+                    (proof(invited, before, 1000), None),
+                    (
+                        proof(invited, "7963", 2000),
+                        Some((hr, U256::from(BIND_FEE))),
+                    ),
+                    (proof(invited, after, 3000), None),
+                ],
+            )
+            .await;
+    }
     a.index(&pool).await;
     b.index(&pool).await;
 
