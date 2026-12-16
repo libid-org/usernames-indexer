@@ -1646,7 +1646,6 @@ async fn watching_another_contract_clears_the_chain() {
             contract: Some(OTHER_CONTRACT),
             escrow: Some(OTHER_ESCROW),
             referral_splitter: None,
-            stats_rule: db::STATS_RULE,
             ..ChainState::default()
         }
     );
