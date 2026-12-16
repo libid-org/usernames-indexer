@@ -1141,8 +1141,8 @@ pub struct Referral {
     pub paid: Option<U256>,
     /// What became of the share.
     pub outcome: Outcome,
-    /// For a paid share, where it went: forwarded to the handle's holder on
-    /// that chain, or held for its claim, then claimed.
+    /// For a paid share above zero, where it went: forwarded to the handle's
+    /// holder on that chain, or held for its claim, then claimed.
     pub delivery: Option<Delivery>,
 }
 

@@ -417,23 +417,22 @@ impl Libid {
         proof: Proof,
         fee: U256,
     ) -> u64 {
-        let payload = self.prove(holder, proof).await;
-        let Handle(platform, handle) = proof.handle;
-        let request = self
-            .registry
-            .bindWithFeeCall(
-                platform.id(),
-                VERIFIER_VERSION,
-                payload,
-                handle.into(),
-                false,
-                fee,
-                *self.splitter.address(),
-                Bytes::new(),
-            )
-            .into_transaction_request()
-            .from(holder)
-            .value(fee);
+        let request = self.with_fee(holder, proof, fee, Bytes::new()).await;
+        self.send(request).await
+    }
+
+    /// `holder` binds what `proof` reports, disclosing nothing and paying
+    /// `fee` to the splitter with `node` on `platform` as its referral, a
+    /// node nobody need hold; the block the bind landed in.
+    pub async fn bind_naming(
+        &mut self,
+        holder: Address,
+        proof: Proof,
+        (platform, node): (KnownPlatform, B256),
+        fee: U256,
+    ) -> u64 {
+        let fee_data = (platform.id(), node).abi_encode_params();
+        let request = self.with_fee(holder, proof, fee, fee_data.into()).await;
         self.send(request).await
     }
 
@@ -445,9 +444,21 @@ impl Libid {
         referrer: Handle,
         fee: U256,
     ) -> TransactionRequest {
+        let fee_data = (referrer.0.id(), self.node(referrer).await).abi_encode_params();
+        self.with_fee(holder, proof, fee, fee_data.into()).await
+    }
+
+    /// A bind of what `proof` reports, disclosing nothing and paying `fee`
+    /// to the splitter with `fee_data`, unsent.
+    async fn with_fee(
+        &mut self,
+        holder: Address,
+        proof: Proof,
+        fee: U256,
+        fee_data: Bytes,
+    ) -> TransactionRequest {
         let payload = self.prove(holder, proof).await;
         let Handle(platform, handle) = proof.handle;
-        let fee_data = (referrer.0.id(), self.node(referrer).await).abi_encode_params();
         self.registry
             .bindWithFeeCall(
                 platform.id(),
@@ -457,7 +468,7 @@ impl Libid {
                 false,
                 fee,
                 *self.splitter.address(),
-                fee_data.into(),
+                fee_data,
             )
             .into_transaction_request()
             .from(holder)

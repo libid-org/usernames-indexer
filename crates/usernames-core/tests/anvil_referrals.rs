@@ -93,6 +93,9 @@ const WALLET_CHAIN: u64 = 43148;
 const SPLITTER_CHAIN: u64 = 43149;
 /// The chain whose splitter is replaced by a `ReferralSplitterV2`.
 const V2_CHAIN: u64 = 43153;
+/// The chains where a bind names nobody's node: waived, and at the full fee.
+const WAIVED_CHAIN: u64 = 43170;
+const ZERO_NODE_CHAIN: u64 = 43187;
 
 /// The share of [`BIND_FEE`] at the splitter's rate.
 fn share() -> U256 {
@@ -919,5 +922,86 @@ async fn a_v2_splitter_lists_paid_and_waived_binds_and_none_without_a_referrer()
             (1, U512::from(share())),
             (0, U512::ZERO),
         ]
+    );
+}
+
+/// A `ReferralSplitterV2` bind that pays the waived fee and names nobody logs
+/// `Waived` with the zero node; no node lists it.
+#[tokio::test]
+async fn a_waived_bind_naming_nobody_is_listed_under_no_node() {
+    let pool = db::connect_and_migrate(&database_url())
+        .await
+        .expect("database");
+    let mut chain = IndexedChain::start(&pool, WAIVED_CHAIN).await;
+    let &[_, alice, carol, ..] = chain.node.accounts() else {
+        panic!("anvil has fewer than three accounts");
+    };
+    let x = KnownPlatform::X;
+    let proof = |handle, id| Proof {
+        handle,
+        id,
+        observed_at: 1000,
+    };
+    chain
+        .libid
+        .bind(
+            alice,
+            proof(Handle(x, "alice_w"), "111"),
+            Disclose::Name,
+            U256::ZERO,
+        )
+        .await;
+    chain.libid.replace_splitter_with_v2().await;
+    chain
+        .libid
+        .bind_unreferred(carol, proof(Handle(x, "carol_w"), "333"), U256::from(1u64))
+        .await;
+    chain.index(&pool).await;
+    let nobody: HandleReferrals = pool
+        .get_on(
+            WAIVED_CHAIN as i64,
+            &format!("/v1/referrals/node/{}", B256::ZERO),
+        )
+        .await
+        .answer();
+    assert_eq!(nobody.referrals, []);
+}
+
+/// A full-fee bind naming a platform and the zero node pays its share into
+/// the escrow under that node, so the node lists it as held.
+#[tokio::test]
+async fn a_paid_bind_naming_the_zero_node_is_held_under_it() {
+    let pool = db::connect_and_migrate(&database_url())
+        .await
+        .expect("database");
+    let mut chain = IndexedChain::start(&pool, ZERO_NODE_CHAIN).await;
+    let &[_, carol, ..] = chain.node.accounts() else {
+        panic!("anvil has fewer than two accounts");
+    };
+    let x = KnownPlatform::X;
+    chain.libid.replace_splitter_with_v2().await;
+    let proof = Proof {
+        handle: Handle(x, "carol_z"),
+        id: "333",
+        observed_at: 1000,
+    };
+    chain
+        .libid
+        .bind_naming(carol, proof, (x, B256::ZERO), U256::from(BIND_FEE))
+        .await;
+    chain.index(&pool).await;
+    let zero: HandleReferrals = pool
+        .get_on(
+            ZERO_NODE_CHAIN as i64,
+            &format!("/v1/referrals/node/{}", B256::ZERO),
+        )
+        .await
+        .answer();
+    assert_eq!(
+        zero.referrals
+            .iter()
+            .map(|r| (r.binder, r.outcome, r.delivery, r.share))
+            .collect::<Vec<_>>(),
+        [(carol, Outcome::Paid, Some(Delivery::Held), share())]
     );
 }
