@@ -151,9 +151,9 @@ pub struct ChainStatus {
     /// poll stored since the indexer process started: `CONFIRMATIONS` behind
     /// the head under `count`, and no further than the node's `safe` or
     /// `finalized` block under a tag. Stored with each window or by a poll
-    /// with none, it can stand above the cursor during a catch-up, and after
-    /// a rollback until the cursor is back. Absent after the
-    /// indexer starts until its first poll stores it: by a window, by a poll
+    /// with none, it can stand above the cursor during a catch-up. A rollback
+    /// below it, or a reorg that replaced every kept block and stops the
+    /// chain for a replay, clears it. Absent after the indexer starts until its first poll stores it: by a window, by a poll
     /// with none, or before the first window when the cursor stands at it or
     /// past it on a block the chain still holds.
     pub final_block: Option<u64>,

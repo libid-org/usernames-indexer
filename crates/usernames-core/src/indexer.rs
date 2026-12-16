@@ -172,8 +172,9 @@ impl Indexer {
     /// values. The final block lands with a cursor and never moves down while
     /// the process runs: a steady poll's one window reaches the target, at or
     /// past it, so a final read never sees it ahead of the cursor; a catch-up
-    /// of several windows is withheld until its last one commits, and a
-    /// rollback below it until the cursor is back. An error leaves the
+    /// of several windows is withheld until its last one commits. A rollback
+    /// below it clears it, and the next window stores the node's value. An
+    /// error leaves the
     /// cursor where it was. Returns how many events were NEW — replayed
     /// journal rows are skipped by the window and not counted, so the
     /// caller's log line stays honest.
@@ -652,6 +653,10 @@ impl<'a> Session<'a> {
         let oldest = kept[below..]
             .last()
             .map_or(newest.block_number, |kept| kept.block_number);
+        writer
+            .clear_chain_final()
+            .await
+            .context("withdrawing the final block of a chain that needs a replay")?;
         anyhow::bail!(
             "a reorg replaced every kept block, {oldest} through {}, at least {} deep: below the final block, so the chain needs a replay",
             newest.block_number,
