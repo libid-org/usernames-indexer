@@ -155,22 +155,27 @@ fn x_proof(handle: &'static str) -> Proof {
 impl Chain {
     /// A fresh chain with id `chain_id` and its rows cleared.
     async fn start(chain_id: u64) -> Self {
-        Self::start_on(chain_id, Node::spawn(chain_id)).await
+        let schema = Schema::shared().await;
+        Self::start_under(chain_id, Node::spawn(chain_id), schema).await
     }
 
     /// A fresh chain with id `chain_id`, for a test that changes a
     /// `names.chains` trigger: it starts once every other test has ended.
     async fn start_changing_triggers(chain_id: u64) -> Self {
-        Self::start_under(chain_id, Node::spawn(chain_id), Schema::changing().await).await
+        let schema = Schema::changing().await;
+        Self::start_under(chain_id, Node::spawn(chain_id), schema).await
     }
 
-    /// A fresh chain on `node`, whose chain id is `chain_id`, with its rows
-    /// cleared.
-    async fn start_on(chain_id: u64, node: Node) -> Self {
-        Self::start_under(chain_id, node, Schema::shared().await).await
+    /// A fresh chain with id `chain_id` whose node finalizes every `epoch`
+    /// slots, with its rows cleared.
+    async fn start_with_epoch(chain_id: u64, epoch: u64) -> Self {
+        let schema = Schema::shared().await;
+        Self::start_under(chain_id, Node::spawn_with_epoch(chain_id, epoch), schema).await
     }
 
-    /// A fresh chain on `node` under `schema`, with its rows cleared.
+    /// A fresh chain on `node` under `schema`, with its rows cleared. The
+    /// caller takes `schema` before it spawns `node`, so a test queued
+    /// behind the lock holds no idle node.
     async fn start_under(chain_id: u64, node: Node, schema: Schema) -> Self {
         let url = database_url();
 
@@ -661,8 +666,7 @@ async fn a_shorter_fork_past_a_tagged_final_block_withdraws_it() {
 async fn a_window_under_a_lagging_tag_leaves_the_final_block_where_it_was() {
     const CHAIN_ID: u64 =
         ChainId::IndexerLoopAWindowUnderALaggingTagLeavesTheFinalBlockWhereItWas.id();
-    let mut chain =
-        Chain::start_on(CHAIN_ID, Node::spawn_with_epoch(CHAIN_ID, EPOCH)).await;
+    let mut chain = Chain::start_with_epoch(CHAIN_ID, EPOCH).await;
     let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
     let running = chain.run(IndexerConfig {
         finality: Finality::Finalized,
@@ -916,8 +920,7 @@ async fn a_failed_withdrawal_is_retried_by_a_lagging_poll() {
 #[tokio::test]
 async fn a_rollback_below_the_final_block_clears_it() {
     const CHAIN_ID: u64 = ChainId::IndexerLoopARollbackBelowTheFinalBlockClearsIt.id();
-    let mut chain =
-        Chain::start_on(CHAIN_ID, Node::spawn_with_epoch(CHAIN_ID, EPOCH)).await;
+    let mut chain = Chain::start_with_epoch(CHAIN_ID, EPOCH).await;
     let bob = chain.accounts()[1];
     let running = chain.run(IndexerConfig {
         finality: Finality::Finalized,
@@ -976,8 +979,7 @@ async fn a_rollback_below_the_final_block_clears_it() {
 async fn a_rollback_inside_a_catch_up_ends_the_poll() {
     const CHAIN_ID: u64 = ChainId::IndexerLoopARollbackInsideACatchUpEndsThePoll.id();
     const WINDOWS: u64 = 20;
-    let mut chain =
-        Chain::start_on(CHAIN_ID, Node::spawn_with_epoch(CHAIN_ID, EPOCH)).await;
+    let mut chain = Chain::start_with_epoch(CHAIN_ID, EPOCH).await;
     let bob = chain.accounts()[1];
     let running = chain.run(IndexerConfig {
         finality: Finality::Finalized,
@@ -1044,12 +1046,9 @@ async fn a_rollback_inside_a_catch_up_ends_the_poll() {
 /// final reads: its index holds every block through the final block.
 #[tokio::test]
 async fn a_restart_whose_windows_fail_answers_final_reads() {
-    let mut chain = Chain::start_on(
+    let mut chain = Chain::start_with_epoch(
         ChainId::IndexerLoopARestartWhoseWindowsFailAnswersFinalReads.id(),
-        Node::spawn_with_epoch(
-            ChainId::IndexerLoopARestartWhoseWindowsFailAnswersFinalReads.id(),
-            EPOCH,
-        ),
+        EPOCH,
     )
     .await;
     chain.index_and_restart().await;
@@ -1066,12 +1065,9 @@ async fn a_restart_whose_windows_fail_answers_final_reads() {
 /// holds with the chain's.
 #[tokio::test]
 async fn a_restart_on_a_replaced_cursor_block_withholds_the_chain() {
-    let mut chain = Chain::start_on(
+    let mut chain = Chain::start_with_epoch(
         ChainId::IndexerLoopARestartOnAReplacedCursorBlockWithholdsTheChain.id(),
-        Node::spawn_with_epoch(
-            ChainId::IndexerLoopARestartOnAReplacedCursorBlockWithholdsTheChain.id(),
-            EPOCH,
-        ),
+        EPOCH,
     )
     .await;
     let cursor = chain.index_and_restart().await;
@@ -1585,13 +1581,9 @@ const EPOCH: u64 = 4;
 /// node's finalized block still trails it, and calls that same block final.
 #[tokio::test]
 async fn the_count_rule_commits_and_calls_final_at_the_confirmation_depth() {
-    let mut chain = Chain::start_on(
+    let mut chain = Chain::start_with_epoch(
         ChainId::IndexerLoopTheCountRuleCommitsAndCallsFinalAtTheConfirmationDepth.id(),
-        Node::spawn_with_epoch(
-            ChainId::IndexerLoopTheCountRuleCommitsAndCallsFinalAtTheConfirmationDepth
-                .id(),
-            EPOCH,
-        ),
+        EPOCH,
     )
     .await;
     let running = chain.run(chain.config(1));
@@ -1614,7 +1606,7 @@ async fn the_count_rule_commits_and_calls_final_at_the_confirmation_depth() {
 /// finalized block until the node finalizes the bind's.
 #[tokio::test]
 async fn the_finalized_rule_sets_the_final_block_and_commits_at_the_confirmation_depth() {
-    let mut chain = Chain::start_on(ChainId::IndexerLoopTheFinalizedRuleSetsTheFinalBlockAndCommitsAtTheConfirmationDepth.id(), Node::spawn_with_epoch(ChainId::IndexerLoopTheFinalizedRuleSetsTheFinalBlockAndCommitsAtTheConfirmationDepth.id(), EPOCH)).await;
+    let mut chain = Chain::start_with_epoch(ChainId::IndexerLoopTheFinalizedRuleSetsTheFinalBlockAndCommitsAtTheConfirmationDepth.id(), EPOCH).await;
     let running = chain.run(IndexerConfig {
         finality: Finality::Finalized,
         ..chain.config(1)
@@ -1655,12 +1647,9 @@ async fn the_finalized_rule_sets_the_final_block_and_commits_at_the_confirmation
 #[tokio::test]
 async fn a_tagged_block_older_than_its_limit_lets_the_report_expire() {
     // An epoch longer than the test: the finalized block stays at genesis.
-    let chain = Chain::start_on(
+    let chain = Chain::start_with_epoch(
         ChainId::IndexerLoopATaggedBlockOlderThanItsLimitLetsTheReportExpire.id(),
-        Node::spawn_with_epoch(
-            ChainId::IndexerLoopATaggedBlockOlderThanItsLimitLetsTheReportExpire.id(),
-            1_000_000,
-        ),
+        1_000_000,
     )
     .await;
     chain
