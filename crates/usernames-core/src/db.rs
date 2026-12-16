@@ -695,16 +695,12 @@ impl ChainStore {
             && known.escrow == contracts.escrow
             && known.referral_splitter == contracts.referral_splitter
         {
-            // A 0.17 writer still running when 002 applied left out or kept
-            // the block of the handles it wrote, and never sets a final
-            // block, which every claim clears until the writer's first poll.
-            // A chain whose row holds one was last written past a poll by a
-            // writer that sets blocks: only a handle with none needs filling.
-            let fill = match known.final_block {
-                None => sql::FILL_HANDLE_BLOCKS,
-                Some(_) => sql::FILL_NULL_HANDLE_BLOCKS,
-            };
-            let filled = sqlx::query(fill)
+            // A writer of a release before 002, still running when 002
+            // applied, left out or kept the block of the handles it wrote,
+            // and a set final block does not rule it out: one that passed its
+            // migration check before 002 can take the lease after a poll of
+            // this build set it.
+            let filled = sqlx::query(sql::FILL_HANDLE_BLOCKS)
                 .bind(self.chain_id)
                 .execute(&mut *tx)
                 .await?

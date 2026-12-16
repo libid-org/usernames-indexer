@@ -489,14 +489,6 @@ impl StorePlans for PgConnection {
             ),
             (
                 "the handles a start fills with their blocks",
-                &["handles_null_block_idx:chain_id"][..],
-                sqlx::query_scalar(&explain(sql::FILL_NULL_HANDLE_BLOCKS))
-                    .bind(1i64)
-                    .fetch_all(&mut *self)
-                    .await,
-            ),
-            (
-                "the handles a start after a 0.17 writer fills with their blocks",
                 &[
                     "events_chain_kind_time_idx:chain_id",
                     "handles_pkey:chain_id",
