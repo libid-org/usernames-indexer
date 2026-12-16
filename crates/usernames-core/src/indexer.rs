@@ -287,12 +287,13 @@ impl Indexer {
     /// `through`: an endpoint whose head is below it answers the blocks it
     /// lacks with no logs, which would list the splitters without them.
     async fn behind(&self, provider: &RootProvider, through: u64) -> Option<String> {
-        match provider.get_block_number().await {
-            Ok(head) if head >= through => None,
+        match Head::latest(provider).await {
+            Ok(head) if head.number >= through => None,
             Ok(head) => Some(format!(
-                "the endpoint's head {head} is behind the cursor {through}"
+                "the endpoint's head {} is behind the cursor {through}",
+                head.number
             )),
-            Err(error) => Some(self.rpc.redact(&error.into())),
+            Err(error) => Some(self.rpc.redact(&error)),
         }
     }
 

@@ -84,6 +84,9 @@ struct Shared {
     /// The block whose logs carry another fork's hash, as a backend on that
     /// fork answers them.
     forked: watch::Sender<Option<u64>>,
+    /// The head of an endpoint behind the chain: `latest` answers it, and
+    /// `eth_getLogs` answers no log above it.
+    lagging: watch::Sender<Option<u64>>,
     /// The address whose `eth_getLogs` requests ending at or below the block
     /// wait, every other call relaying, as an endpoint slow on one
     /// contract's past logs answers.
@@ -237,6 +240,7 @@ impl Relay {
             tagged: watch::Sender::new(None),
             forgotten: watch::Sender::new(None),
             forked: watch::Sender::new(None),
+            lagging: watch::Sender::new(None),
             slow: watch::Sender::new(None),
             slowed: watch::Sender::new(Vec::new()),
             refused_logs: watch::Sender::new(None),
@@ -355,6 +359,14 @@ impl Relay {
     /// on, or with the chain's again.
     pub fn fork_logs(&self, block: Option<u64>) {
         self.shared.forked.send_replace(block);
+    }
+
+    /// Answer as an endpoint whose head is `head` from now on: `latest` is
+    /// that block and `eth_getLogs` answers no log above it; or as the
+    /// chain again.
+    pub fn lag(&self, head: Option<u64>) {
+        self.shared.latest.send_replace(head);
+        self.shared.lagging.send_replace(head);
     }
 
     /// The first block of each `eth_getLogs` request naming `address`, in
@@ -542,6 +554,11 @@ impl Shared {
             (Ok(answer), Some(block)) => Ok(Self::forked(answer, block)),
             (answer, _) => answer,
         };
+        let lagging = *shared.lagging.borrow();
+        let answer = match (answer, lagging, window.as_ref().filter(|_| logs)) {
+            (Ok(answer), Some(head), Some(_)) => Ok(Self::lagging(answer, head)),
+            (answer, ..) => answer,
+        };
         match answer {
             Ok(answer) if *shared.timeless.borrow() => {
                 ([(CONTENT_TYPE, "application/json")], Self::timeless(answer))
@@ -590,6 +607,16 @@ impl Shared {
                 log.block_hash = Some(B256::repeat_byte(0xf0));
             }
         }
+        serde_json::to_vec(&logs).expect("logs serialize").into()
+    }
+
+    /// `answer` without the logs above `head`.
+    fn lagging(answer: Bytes, head: u64) -> Bytes {
+        let Ok(mut logs) = serde_json::from_slice::<LogsAnswer>(&answer) else {
+            return answer;
+        };
+        logs.result
+            .retain(|log| log.block_number.is_some_and(|block| block <= head));
         serde_json::to_vec(&logs).expect("logs serialize").into()
     }
 
