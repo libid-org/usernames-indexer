@@ -50,7 +50,8 @@ jobs:
           image="ghcr.io/$owner/${{ matrix.image }}"
           tags="$image:sha-${GITHUB_SHA::12}"
           case "$GITHUB_REF" in
-            refs/tags/v*) tags="$tags,$image:${GITHUB_REF#refs/tags/v},$image:latest" ;;
+            # A 0.17 tag is a patch behind a later release, so `:latest` stays on that release.
+            refs/tags/v*) tags="$tags,$image:${GITHUB_REF#refs/tags/v}" ;;
             refs/heads/main) tags="$tags,$image:main" ;;
             refs/heads/*)
               branch="${GITHUB_REF#refs/heads/}"
