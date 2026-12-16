@@ -894,6 +894,9 @@ async fn a_backfill_stopped_part_way_runs_again_and_lists_each_row_once() {
     let mut following = chain
         .follow_over(&pool, indexer::Finality::Count, relay.url())
         .await;
+    tokio::time::timeout(PATIENCE, relay.slowed(new))
+        .await
+        .expect("the backfill waits on its first window");
     following.watch.cursor_at(last + 1).await;
     relay.hold_logs_of(last);
     relay.slow_logs_of(None);
