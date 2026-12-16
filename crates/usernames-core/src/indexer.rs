@@ -864,8 +864,10 @@ impl<'a> Session<'a> {
                     // A shorter fork may have replaced every block past the
                     // matched kept block, the final one among them: nothing
                     // vouches for a final block there. A failure is retried
-                    // by the next such poll.
+                    // by the next such poll. A later poll restores it from a
+                    // cursor the chain still holds, before its first window.
                     indexer.withdraw_final(unchecked).await;
+                    self.final_stored = false;
                 }
                 Fork::RolledBack => rolled_back = true,
             }
