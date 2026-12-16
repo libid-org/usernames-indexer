@@ -251,8 +251,14 @@ impl Indexer {
         deployed: u64,
         through: Option<u64>,
     ) -> Vec<Log> {
-        let windows = through
-            .map_or_else(Vec::new, |through| self.added_windows(deployed, through));
+        let Some(through) = through else {
+            return Vec::new();
+        };
+        while let Some(error) = self.behind(&provider, through).await {
+            self.show_unread(through, error).await;
+            tokio::time::sleep(self.config.poll_interval).await;
+        }
+        let windows = self.added_windows(deployed, through);
         let mut logs = Vec::new();
         for (splitter, blocks) in windows {
             loop {
@@ -275,6 +281,30 @@ impl Indexer {
             }
         }
         logs
+    }
+
+    /// Why the endpoint cannot answer the added splitters' logs through
+    /// `through`: an endpoint whose head is below it answers the blocks it
+    /// lacks with no logs, which would list the splitters without them.
+    async fn behind(&self, provider: &RootProvider, through: u64) -> Option<String> {
+        match provider.get_block_number().await {
+            Ok(head) if head >= through => None,
+            Ok(head) => Some(format!(
+                "the endpoint's head {head} is behind the cursor {through}"
+            )),
+            Err(error) => Some(self.rpc.redact(&error.into())),
+        }
+    }
+
+    /// Log and show why the added splitters' logs through `through` wait.
+    async fn show_unread(&self, through: u64, error: String) {
+        tracing::warn!(
+            %error,
+            through,
+            "the added splitters' logs unread; reading them again"
+        );
+        self.writer.set_window_error(Some(&error)).await;
+        self.set_backfill_error(Some(error));
     }
 
     /// Log and show a failed read of an added splitter's `blocks`.
@@ -626,6 +656,11 @@ impl<'a> Session<'a> {
             .context("reading the cursor")?;
         let mut logs = added.logs;
         if let Some(through) = cursor {
+            if let Some(error) = indexer.behind(&self.provider, through).await {
+                indexer.show_unread(through, error).await;
+                *read = Some(AddedLogs { logs, ..added });
+                return Ok(());
+            }
             let from = added.through.map_or(0, |read| read + 1);
             for (splitter, blocks) in
                 indexer.added_windows(added.deployed.max(from), through)
