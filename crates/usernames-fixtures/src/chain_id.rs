@@ -247,14 +247,18 @@ pub enum ChainId {
     AnvilReferralsStartedChain = 43246,
     /// Anvil referrals lagging chain.
     AnvilReferralsLaggingChain = 43247,
+    /// Campaign batched a.
+    CampaignBatchedA = 43248,
+    /// Campaign batched b.
+    CampaignBatchedB = 43249,
+    /// Campaign referred b.
+    CampaignReferredB = 43250,
+    /// Campaign self invite.
+    CampaignSelfInvite = 43251,
     /// Anvil referrals chain.
     AnvilReferralsChain = 43300,
     /// Anvil reorg split chain.
     AnvilReorgSplitChain = 43301,
-    /// Campaign referred b.
-    CampaignReferredB = 43302,
-    /// Campaign self invite.
-    CampaignSelfInvite = 43303,
     /// Indexer loop a failed window names an endpoint with userinfo by its setting.
     IndexerLoopAFailedWindowNamesAnEndpointWithUserinfoByItsSetting = 43304,
     /// Indexer loop a window aborted in its fold is retried and counts once.
