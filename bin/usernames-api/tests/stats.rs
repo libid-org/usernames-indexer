@@ -77,6 +77,7 @@ use usernames_core::{
 };
 use usernames_fixtures::{
     ChainEntry,
+    ChainId,
     Events,
     Seed,
     Sessions,
@@ -86,9 +87,9 @@ use usernames_fixtures::{
     SPLITTER,
 };
 
-const CHAIN: i64 = 31351;
+const CHAIN: i64 = ChainId::StatsChain.row();
 /// The second chain of the case across chains.
-const OTHER_CHAIN: i64 = 31352;
+const OTHER_CHAIN: i64 = ChainId::StatsOtherChain.row();
 
 static SUITE: Mutex<()> = Mutex::const_new(());
 

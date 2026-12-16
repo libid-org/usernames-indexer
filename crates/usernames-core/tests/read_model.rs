@@ -68,6 +68,7 @@ use usernames_core::{
 };
 use usernames_fixtures::{
     database_url,
+    ChainId,
     Events,
     IdNode,
     Reads,
@@ -78,9 +79,9 @@ use usernames_fixtures::{
 };
 
 /// One chain id for every test; arbitrary, only consistency matters.
-const CHAIN: i64 = 31337;
+const CHAIN: i64 = ChainId::ReadModelChain.row();
 /// A second chain in the same store, for the reads that span chains.
-const OTHER_CHAIN: i64 = 31338;
+const OTHER_CHAIN: i64 = ChainId::ReadModelOtherChain.row();
 
 static DB_LOCK: Mutex<()> = Mutex::const_new(());
 

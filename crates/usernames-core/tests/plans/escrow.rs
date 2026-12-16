@@ -15,6 +15,7 @@ use sqlx::PgConnection;
 use crate::{
     explain,
     Plan,
+    CHAIN,
 };
 use usernames_core::db::escrow::*;
 
@@ -38,14 +39,14 @@ impl EscrowPlans for PgConnection {
         // read backwards has most of its rows still ahead of it.
         let (high, token) = (B256::repeat_byte(0xEE), Address::repeat_byte(0xEE));
         let slot = Some(SlotCursor {
-            chain_id: 1,
+            chain_id: CHAIN,
             handle_node: high,
             token,
         });
         let unclaimed = Some(UnclaimedCursor {
             token,
             held: U256::from(4000u64),
-            chain_id: 1,
+            chain_id: CHAIN,
             handle_node: high,
         });
         // The holder's handles drive the page through the owner index, and
@@ -78,7 +79,7 @@ impl EscrowPlans for PgConnection {
             (
                 "claimable, one chain, past a cursor",
                 claimable,
-                page(Some(1), slot).claimable_lookup("EXPLAIN ", address),
+                page(Some(CHAIN), slot).claimable_lookup("EXPLAIN ", address),
             ),
             (
                 "refundable",
@@ -93,7 +94,7 @@ impl EscrowPlans for PgConnection {
             (
                 "refundable, one chain, past a cursor",
                 refundable,
-                page(Some(1), slot).refundable_lookup("EXPLAIN ", address),
+                page(Some(CHAIN), slot).refundable_lookup("EXPLAIN ", address),
             ),
             (
                 "a node's slots",
@@ -108,7 +109,7 @@ impl EscrowPlans for PgConnection {
             (
                 "a node's slots, one chain, past a cursor",
                 slots_on_one,
-                page(Some(1), slot).slots_lookup("EXPLAIN ", node),
+                page(Some(CHAIN), slot).slots_lookup("EXPLAIN ", node),
             ),
             (
                 "unclaimed",
@@ -128,17 +129,17 @@ impl EscrowPlans for PgConnection {
             (
                 "unclaimed, one chain",
                 one,
-                page(Some(1), None).unclaimed_lookup("EXPLAIN ", None),
+                page(Some(CHAIN), None).unclaimed_lookup("EXPLAIN ", None),
             ),
             (
                 "unclaimed, one chain, past a cursor",
                 one,
-                page(Some(1), unclaimed).unclaimed_lookup("EXPLAIN ", None),
+                page(Some(CHAIN), unclaimed).unclaimed_lookup("EXPLAIN ", None),
             ),
             (
                 "unclaimed in one token, one chain",
                 one,
-                page(Some(1), unclaimed).unclaimed_lookup("EXPLAIN ", Some(token)),
+                page(Some(CHAIN), unclaimed).unclaimed_lookup("EXPLAIN ", Some(token)),
             ),
         ] {
             plans.push(Plan::of(self, name, Some(seeks), statement).await);
@@ -149,7 +150,7 @@ impl EscrowPlans for PgConnection {
                 "a claim",
                 &["escrow_held_pkey"][..],
                 sqlx::query_scalar::<_, String>(&explain(sql::ESCROW_CLAIM))
-                    .bind(1i64)
+                    .bind(CHAIN)
                     .bind(node)
                     .bind(token)
                     .bind("0")
@@ -160,7 +161,7 @@ impl EscrowPlans for PgConnection {
                 "a claim closing its round",
                 &["escrow_refundable_slot_idx"][..],
                 sqlx::query_scalar(&explain(sql::ESCROW_CLOSE_ROUND))
-                    .bind(1i64)
+                    .bind(CHAIN)
                     .bind(node)
                     .bind(token)
                     .fetch_all(&mut *self)
@@ -170,7 +171,7 @@ impl EscrowPlans for PgConnection {
                 "a refund",
                 &["escrow_held_pkey"][..],
                 sqlx::query_scalar(&explain(sql::ESCROW_REFUND))
-                    .bind(1i64)
+                    .bind(CHAIN)
                     .bind(node)
                     .bind(token)
                     .bind("1")
@@ -181,7 +182,7 @@ impl EscrowPlans for PgConnection {
                 "a refund taking its contribution",
                 &["escrow_refundable_pkey|escrow_refundable_slot_idx"][..],
                 sqlx::query_scalar(&explain(sql::ESCROW_TAKE_REFUNDABLE))
-                    .bind(1i64)
+                    .bind(CHAIN)
                     .bind(node)
                     .bind(token)
                     .bind(address)

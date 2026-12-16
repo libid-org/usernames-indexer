@@ -46,13 +46,14 @@ use usernames_core::{
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
+    ChainId,
     Events,
     IdNode,
     Log,
     Suite,
 };
 
-const CHAIN: i64 = 31702;
+const CHAIN: i64 = ChainId::CampaignLogChain.row();
 
 static SUITE: sync::Mutex<()> = sync::Mutex::const_new(());
 

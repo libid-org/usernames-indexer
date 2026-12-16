@@ -34,6 +34,7 @@ use usernames_fixtures::{
         Libid,
         Node,
     },
+    ChainId,
     ChainWatch,
     PATIENCE,
 };
@@ -150,7 +151,8 @@ impl Running {
 /// stopped then, it exits at once instead of at the supervisor's kill.
 #[tokio::test]
 async fn an_indexer_waiting_for_the_lease_stops_on_sigterm() {
-    let chain = Chain::start(43129).await;
+    let chain =
+        Chain::start(ChainId::StopAnIndexerWaitingForTheLeaseStopsOnSigterm.id()).await;
     let held = chain.store.acquire_writer().await.expect("the lease");
     let mut indexer = chain.indexer();
     indexer
@@ -165,7 +167,9 @@ async fn an_indexer_waiting_for_the_lease_stops_on_sigterm() {
 /// chain's lease back and exits cleanly.
 #[tokio::test]
 async fn an_indexing_indexer_stops_on_sigterm_and_frees_the_chain() {
-    let chain = Chain::start(43130).await;
+    let chain =
+        Chain::start(ChainId::StopAnIndexingIndexerStopsOnSigtermAndFreesTheChain.id())
+            .await;
     let mut watch = ChainWatch::new(&chain.pool, &chain.store).await;
     let indexer = chain.indexer();
     watch.cursor_at(1).await;
@@ -183,13 +187,17 @@ async fn an_indexing_indexer_stops_on_sigterm_and_frees_the_chain() {
 /// chain's rows as they were, even where the start would replay the chain.
 #[tokio::test]
 async fn a_start_refused_for_a_taken_name_keeps_the_chain() {
-    let chain = Chain::start(43161).await;
+    let chain =
+        Chain::start(ChainId::StopAStartRefusedForATakenNameKeepsTheChain.id()).await;
     let mut watch = ChainWatch::new(&chain.pool, &chain.store).await;
     let indexer = chain.indexer();
     watch.cursor_at(1).await;
     assert!(indexer.terminate().await.success());
 
-    let other = ChainStore::new(chain.pool.clone(), 43162);
+    let other = ChainStore::new(
+        chain.pool.clone(),
+        ChainId::StopAStartRefusedForATakenNameKeepsTheChainTaker.row(),
+    );
     other.forget().await;
     let mut lease = other
         .acquire_writer()
@@ -211,7 +219,11 @@ async fn a_start_refused_for_a_taken_name_keeps_the_chain() {
         .expect("the indexer runs");
     assert!(!refused.status.success());
     let shown = String::from_utf8_lossy(&refused.stderr);
-    assert!(shown.contains("already belongs to chain 43162"), "{shown}");
+    let taken = format!(
+        "already belongs to chain {}",
+        ChainId::StopAStartRefusedForATakenNameKeepsTheChainTaker.id()
+    );
+    assert!(shown.contains(&taken), "{shown}");
     assert!(
         chain.store.cursor().await.expect("the cursor").is_some(),
         "the chain's rows are kept"

@@ -4,7 +4,10 @@
 use std::process::Output;
 
 use tokio::process::Command;
-use usernames_fixtures::libid::Node;
+use usernames_fixtures::{
+    libid::Node,
+    ChainId,
+};
 
 /// The filters an operator may set: everything at debug, the HTTP
 /// transport's own module at trace, and its span by name at trace.
@@ -53,7 +56,8 @@ impl Started {
 /// query, and the HTTP transport records the URL it calls on its span.
 #[tokio::test]
 async fn an_answered_call_writes_none_of_the_endpoint_at_any_level() {
-    let node = Node::spawn(43183);
+    let node =
+        Node::spawn(ChainId::LogsAnAnsweredCallWritesNoneOfTheEndpointAtAnyLevel.id());
     let endpoint = node.rpc();
     let rpc = format!(
         "http://u:MARKER-A@{}:{}/?key=MARKER-B",

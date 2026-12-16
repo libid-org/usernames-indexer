@@ -43,6 +43,7 @@
 #![deny(missing_docs)]
 #![deny(dead_code)]
 
+mod chain_id;
 mod indexed;
 pub mod libid;
 mod log;
@@ -162,6 +163,7 @@ pub fn resolve_call(name: &[u8], inner: &[u8]) -> Vec<u8> {
     .abi_encode()
 }
 
+pub use chain_id::ChainId;
 pub use indexed::{
     Following,
     IndexedChain,
