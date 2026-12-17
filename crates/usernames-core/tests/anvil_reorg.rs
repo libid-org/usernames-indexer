@@ -566,15 +566,21 @@ async fn a_poll_that_agrees_between_two_wrong_hashes_keeps_the_chain() {
     let indexed = reorged.cursor().await;
     let relay = Relay::start(reorged.chain.node.rpc()).await;
     let wrong = Some(B256::repeat_byte(0xf1));
-    relay.misanswer(indexed, &[wrong, None, wrong]);
+    relay.misanswer(indexed, &[wrong]);
     let mut following = reorged
         .chain
         .follow_over(&reorged.pool, Finality::Count, relay.url())
         .await;
-
     relay.misanswered().await;
+    // The poll that agrees commits the block above and keeps its hash: the
+    // second wrong answer is for that one.
+    following.watch.cursor_at(indexed + 1).await;
+    relay.misanswer(indexed + 1, &[wrong]);
     let provider = &reorged.chain.node.provider;
-    provider.anvil_mine(Some(3), None).await.expect("mine");
+    provider.anvil_mine(Some(2), None).await.expect("mine");
+    relay.misanswered().await;
+
+    provider.anvil_mine(Some(1), None).await.expect("mine");
     let head = provider.get_block_number().await.expect("head");
     following.watch.cursor_at(head - 1).await;
     following.stop().await;
