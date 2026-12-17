@@ -411,6 +411,16 @@ impl Chain {
         running
     }
 
+    /// Wait for the indexer to stop the chain for a replay, as the poll after
+    /// the one that found a deep fork does on finding it again, and give the
+    /// writer lease back.
+    async fn stopped_for_replay(self, running: Running) {
+        let ended = running.task.await.expect("the indexer task");
+        assert!(matches!(ended, Err(Stopped::DeepReorg(_))), "{ended:?}");
+        self.lease.release().await.expect("the lease releases");
+        self.schema.release();
+    }
+
     /// Stop the indexer and give the writer lease back.
     async fn stop(self, running: Running) {
         running.cancel.cancel();
@@ -743,7 +753,7 @@ async fn a_rollback_below_a_former_process_s_final_block_stays_withheld() {
         chain.final_read("alice").await.refusal().1,
         ErrorCode::HandleNotFinal
     );
-    chain.stop(running).await;
+    chain.stopped_for_replay(running).await;
 }
 
 /// A reorg that replaced every kept block stops the chain for a replay and
@@ -799,7 +809,7 @@ async fn a_reorg_that_needs_a_replay_withdraws_the_final_block() {
         ErrorCode::HandleNotFinal
     );
     assert_eq!(state.final_block(), None);
-    chain.stop(running).await;
+    chain.stopped_for_replay(running).await;
 }
 
 /// After a stop for a replay, a poll whose endpoint answers a head below
