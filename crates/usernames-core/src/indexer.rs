@@ -102,6 +102,14 @@ impl DeepReorg {
     pub fn depth(&self) -> i64 {
         self.newest - self.oldest + 1
     }
+
+    /// Whether `other` found the same fork: the same oldest kept block of the
+    /// same chain, served under the same hash. The newest kept block compared
+    /// follows the head each poll reads, which a node behind moves.
+    pub fn is_same_fork(&self, other: &Self) -> bool {
+        (self.chain_id, self.oldest, self.served)
+            == (other.chain_id, other.oldest, other.served)
+    }
 }
 
 /// Why [`Indexer::run`] ended before it was cancelled. Either way the
@@ -539,8 +547,7 @@ impl Indexer {
         // The deep fork the last session ended on, in memory only: a restart
         // forgets it and costs one more poll. A chain stops only when the
         // next poll that compares the kept hashes, in a session of its own,
-        // finds the same one, the same
-        // oldest kept block served under the same hash: one backend of a
+        // finds the same one (`DeepReorg::is_same_fork`): one backend of a
         // load-balanced endpoint on another fork answers one wrong hash, and
         // two backends on two forks answer two, which must not clear the
         // chain.
@@ -552,7 +559,8 @@ impl Indexer {
                     return Err((*superseded).into());
                 }
                 let deep = e.downcast_ref::<DeepReorg>().copied();
-                let again = deep.filter(|deep| seen == Some(*deep));
+                let again =
+                    deep.filter(|deep| seen.is_some_and(|seen| seen.is_same_fork(deep)));
                 if deep.is_some() {
                     seen = deep;
                 }
@@ -1178,12 +1186,11 @@ impl<'a> Session<'a> {
     /// Compare the newest kept hash with the chain, and on a difference walk
     /// the older kept hashes back to the newest the chain still has and roll
     /// the chain back to it: the next poll indexes again from the block after
-    /// it. A chain that replaced every kept block also has its final block
-    /// cleared before it stops. A cycle whose newest kept block is still the
-    /// chain's makes no call when the head is that block or the next one, and
-    /// one otherwise.
-    /// A chain that replaced every kept block, the one at or below its final
-    /// block too, stops: its replay is the operator's. A head below the
+    /// it. A chain that replaced every kept block, the one at or below its
+    /// final block too, fails the cycle with [`DeepReorg`]: `run` stops it
+    /// for a replay when the next cycle finds the same fork. A cycle whose
+    /// newest kept block is still the chain's makes no call when the head is
+    /// that block or the next one, and one otherwise. A head below the
     /// newest kept block is compared from the newest kept block at or below
     /// it: a node behind matches there, and a shorter fork differs. A head
     /// below every kept block compares nothing. A node that answers no block
