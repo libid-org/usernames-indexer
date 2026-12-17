@@ -879,16 +879,16 @@ impl ChainStore {
                 "a reorg below the final block stopped this chain; clearing it for a full replay"
             ),
             None => tracing::warn!(
-            chain_id = self.chain_id,
-            version_from = known.indexer_version.as_deref().unwrap_or("<none>"),
-            version_to = INDEXER_VERSION.as_str(),
-            contract_from = ?known.contract,
-            contract_to = %contracts.registry,
-            escrow_from = ?known.escrow,
-            escrow_to = ?contracts.escrow,
-            referral_splitters_from = ?known_splitters,
-            referral_splitters_to = ?splitters,
-            "read-model shape or a watched contract changed; clearing this chain for a full replay"
+                chain_id = self.chain_id,
+                version_from = known.indexer_version.as_deref().unwrap_or("<none>"),
+                version_to = INDEXER_VERSION.as_str(),
+                contract_from = ?known.contract,
+                contract_to = %contracts.registry,
+                escrow_from = ?known.escrow,
+                escrow_to = ?contracts.escrow,
+                referral_splitters_from = ?known_splitters,
+                referral_splitters_to = ?splitters,
+                "read-model shape or a watched contract changed; clearing this chain for a full replay"
             ),
         }
         sqlx::query(sql::CLEAR_CHAIN)
