@@ -687,7 +687,8 @@ async fn a_shorter_fork_past_a_tagged_final_block_withdraws_it() {
 /// fails.
 #[tokio::test]
 async fn a_poll_after_a_behind_withdrawal_restores_the_final_block() {
-    const CHAIN_ID: u64 = 43241;
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopAPollAfterABehindWithdrawalRestoresTheFinalBlock.id();
     let mut chain = Chain::start(CHAIN_ID).await;
     let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
     chain.mine(2).await;
@@ -730,6 +731,63 @@ async fn a_poll_after_a_behind_withdrawal_restores_the_final_block() {
     chain.relay.pin_tagged(None);
 
     assert_eq!(state.final_block(), Some(tagged), "{state:?}");
+    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    chain.stop(running).await;
+}
+
+/// A poll behind the newest kept block withdraws the final block; the next
+/// poll back on the chain reads a tag one past the cursor, and stores the
+/// cursor as final before its window, so a window that fails leaves final
+/// reads answering through it. Break: store nothing while the cursor stands
+/// below the final block, and alice stays withheld while the window fails.
+#[tokio::test]
+async fn a_poll_after_a_behind_withdrawal_under_a_tag_past_the_cursor_restores_the_cursor(
+) {
+    const CHAIN_ID: u64 = ChainId::IndexerLoopAPollAfterABehindWithdrawalUnderATagPastTheCursorRestoresTheCursor.id();
+    let mut chain = Chain::start(CHAIN_ID).await;
+    let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
+    chain.mine(2).await;
+    let kept = chain.head().await;
+    chain.relay.pin_tagged(Some(kept));
+    let running = chain.run(IndexerConfig {
+        finality: Finality::Safe,
+        ..chain.config(0)
+    });
+    chain.wait_for_catch_up(kept, kept).await;
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    watch.until(|state| state.final_block() == Some(kept)).await;
+
+    // One window keeps the hash of its last block only; the tag stands one
+    // below it, past alice's bind.
+    chain.relay.pin_latest(Some(kept));
+    let bound = chain.bind("alice", alice).await;
+    let newest = kept + 5;
+    chain.mine(newest - chain.head().await).await;
+    let tagged = newest - 1;
+    assert!(bound <= tagged, "alice bound at {bound}");
+    chain.relay.pin_tagged(Some(tagged));
+    chain.relay.pin_latest(None);
+    watch
+        .until(|state| state.final_block() == Some(tagged))
+        .await;
+
+    // A head at the tag matches only the older kept block: the block goes.
+    chain.relay.pin_latest(Some(tagged));
+    watch.until(|state| state.final_block().is_none()).await;
+
+    // Back on the chain, the tag stands one past the cursor, and the next
+    // window's logs, bob's bind, name another fork.
+    let second = chain.bind("bob", bob).await;
+    chain.relay.pin_tagged(Some(newest + 1));
+    chain.relay.fork_logs(Some(second));
+    chain.relay.pin_latest(None);
+    let state = watch.until(|state| state.window_error.is_some()).await;
+    let reply = chain.final_read("alice").await;
+    chain.relay.fork_logs(None);
+    chain.relay.pin_tagged(None);
+
+    assert_eq!(state.cursor, i64::try_from(newest).ok(), "{state:?}");
+    assert_eq!(state.final_block(), Some(newest), "{state:?}");
     assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
     chain.stop(running).await;
 }
