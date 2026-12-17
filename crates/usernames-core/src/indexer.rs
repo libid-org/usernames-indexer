@@ -538,7 +538,8 @@ impl Indexer {
 
         // The deep fork the last session ended on, in memory only: a restart
         // forgets it and costs one more poll. A chain stops only when the
-        // next poll, in a session of its own, finds the same one, the same
+        // next poll that compares the kept hashes, in a session of its own,
+        // finds the same one, the same
         // oldest kept block served under the same hash: one backend of a
         // load-balanced endpoint on another fork answers one wrong hash, and
         // two backends on two forks answer two, which must not clear the
@@ -552,7 +553,9 @@ impl Indexer {
                 }
                 let deep = e.downcast_ref::<DeepReorg>().copied();
                 let again = deep.filter(|deep| seen == Some(*deep));
-                seen = deep;
+                if deep.is_some() {
+                    seen = deep;
+                }
                 if let Some(deep) = again {
                     match self.writer.stop_for_replay(&deep.to_string()).await {
                         Ok(()) => {
@@ -735,6 +738,10 @@ struct Session<'a> {
     /// Whether this session has stored the chain's final block, by a window,
     /// a poll with none, or [`Session::restore_final`].
     final_stored: bool,
+    /// Whether this session's last poll compared a kept hash with the chain
+    /// and found it held, or rolled back to one: a deep fork found before
+    /// that poll was not found again.
+    compared: bool,
 }
 
 impl<'a> Session<'a> {
@@ -749,6 +756,7 @@ impl<'a> Session<'a> {
             stale: true,
             anchored: false,
             final_stored: false,
+            compared: false,
         }
     }
 
@@ -775,10 +783,14 @@ impl<'a> Session<'a> {
             // Listed before the poll's windows, which read the protocol
             // values the backfill withdrew.
             self.list_added().await?;
-            reads.beside(self.catch_up(cancel)).await?;
-            // A poll that agreed with the index: a deep fork found before it
-            // was not found at the next poll.
-            *seen = None;
+            let polled = reads.beside(self.catch_up(cancel)).await;
+            // A poll that compared the kept hashes without a deep fork, or
+            // that went through, clears the one found before it; one that
+            // failed before comparing keeps it.
+            if std::mem::take(&mut self.compared) || polled.is_ok() {
+                *seen = None;
+            }
+            polled?;
             let wait = cancel.run_until_cancelled(tokio::time::sleep(interval));
             if reads.beside(wait).await.is_none() {
                 return Ok(());
@@ -1199,6 +1211,7 @@ impl<'a> Session<'a> {
         let newest_block = newest.number().context("a kept block number is negative")?;
         let mut served = self.held_hash(head, newest_block).await?;
         if served == newest.block_hash {
+            self.compared = true;
             return Ok(if below == 0 {
                 Fork::Held
             } else {
@@ -1223,6 +1236,7 @@ impl<'a> Session<'a> {
                 // reaches the target reads them again.
                 self.stale = true;
                 self.outdated = true;
+                self.compared = true;
                 return Ok(Fork::RolledBack);
             }
         }

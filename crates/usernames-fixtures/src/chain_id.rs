@@ -310,6 +310,8 @@ pub enum ChainId {
     IndexerLoopAFailedWindowNamesAnEndpointWithUserinfoByItsSetting = 43304,
     /// Indexer loop a window aborted in its fold is retried and counts once.
     IndexerLoopAWindowAbortedInItsFoldIsRetriedAndCountsOnce = 43305,
+    /// Anvil reorg failed poll between chain.
+    AnvilReorgFailedPollBetweenChain = 43306,
     /// The chain id whose ENSIP-11 coin type, set with bit 31, is eden's.
     EdenCoinTypeTwin = 1_588_445_166,
     /// The eden testnet, `0xDEADBFEE`: bit 31 is already set, so its

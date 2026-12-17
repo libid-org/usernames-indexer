@@ -89,10 +89,8 @@ struct Shared {
     /// The block whose logs carry another fork's hash, as a backend on that
     /// fork answers them.
     forked: watch::Sender<Option<u64>>,
-    /// A block and how its next answers go, one each: under another fork's
-    /// hash, as a backend of a load-balanced endpoint on that fork answers
-    /// it, or, for `None`, as the chain holds it.
-    misanswered: watch::Sender<Option<(u64, Vec<Option<B256>>)>>,
+    /// A block and how its next answers go, one each.
+    misanswered: watch::Sender<Option<(u64, Vec<Answer>)>>,
     /// The head of an endpoint behind the chain: `latest` answers it, and
     /// `eth_getLogs` answers no log above it.
     lagging: watch::Sender<Option<u64>>,
@@ -154,6 +152,8 @@ enum Hold {
     Armed(u64),
     /// Waiting for an `eth_getBlockByNumber` request for this block.
     BlockArmed(u64),
+    /// Waiting for an `eth_getBlockByNumber` request for `latest`.
+    LatestArmed,
     /// Waiting for an `eth_getLogs` request for a range holding this block.
     LogsCallArmed(u64),
     /// An `eth_getLogs` answer went out: the next other call holds.
@@ -201,6 +201,18 @@ struct BlockCall {
     id: u64,
     method: String,
     params: (BlockNumberOrTag, bool),
+}
+
+/// One answer [`Relay::misanswer`] gives a block request.
+#[derive(Clone, Copy, Debug)]
+pub enum Answer {
+    /// The block as the chain holds it.
+    Held,
+    /// The block under another fork's hash, as a backend of a load-balanced
+    /// endpoint on that fork answers it.
+    Hash(B256),
+    /// No such block, as a node behind or one that lost it answers.
+    Absent,
 }
 
 /// A block request as the switches leave it.
@@ -357,6 +369,14 @@ impl Relay {
         self.shared.hold.send_replace(Hold::BlockArmed(block));
     }
 
+    /// Hold the next `eth_getBlockByNumber` request for `latest`, and every
+    /// call after it, until [`Relay::release`]. Armed while a call is held,
+    /// it lets that call and the calls after it through, and holds the next
+    /// such request.
+    pub fn hold_latest(&self) {
+        self.shared.hold.send_replace(Hold::LatestArmed);
+    }
+
     /// Hold the first `eth_getLogs` request for a range holding `block`, and
     /// every call after it, until [`Relay::release`].
     pub fn hold_logs_of(&self, block: u64) {
@@ -449,12 +469,12 @@ impl Relay {
         self.shared.forked.send_replace(block);
     }
 
-    /// Answer the next requests for `block` under `hashes`, one each, `None`
-    /// as the chain holds it, then as the chain holds it.
-    pub fn misanswer(&self, block: u64, hashes: &[Option<B256>]) {
-        let mut hashes = hashes.to_vec();
-        hashes.reverse();
-        self.shared.misanswered.send_replace(Some((block, hashes)));
+    /// Answer the next requests for `block` as `answers` say, one each,
+    /// then as the chain holds it.
+    pub fn misanswer(&self, block: u64, answers: &[Answer]) {
+        let mut answers = answers.to_vec();
+        answers.reverse();
+        self.shared.misanswered.send_replace(Some((block, answers)));
     }
 
     /// Return once every answer armed with [`Relay::misanswer`] went out.
@@ -562,9 +582,12 @@ impl Shared {
         let method = serde_json::from_slice(&call).map(|Call { method }| method);
         let logs = method.as_ref().is_ok_and(|method| method == "eth_getLogs");
         let window = serde_json::from_slice::<LogsCall>(&call).ok();
-        let requested = serde_json::from_slice::<BlockCall>(&call)
-            .ok()
+        let block_call = serde_json::from_slice::<BlockCall>(&call).ok();
+        let requested = block_call
+            .as_ref()
             .and_then(|BlockCall { params, .. }| params.0.as_number());
+        let latest = block_call
+            .is_some_and(|BlockCall { params, .. }| params.0 == BlockNumberOrTag::Latest);
         if !logs {
             shared.hold.send_if_modified(|hold| match hold {
                 Hold::LogsRead => {
@@ -575,9 +598,14 @@ impl Shared {
                     *hold = Hold::Holding;
                     true
                 }
+                Hold::LatestArmed if latest => {
+                    *hold = Hold::Holding;
+                    true
+                }
                 Hold::Off
                 | Hold::Armed(_)
                 | Hold::BlockArmed(_)
+                | Hold::LatestArmed
                 | Hold::LogsCallArmed(_)
                 | Hold::Holding => false,
             });
@@ -595,6 +623,7 @@ impl Shared {
                 Hold::Off
                 | Hold::Armed(_)
                 | Hold::BlockArmed(_)
+                | Hold::LatestArmed
                 | Hold::LogsCallArmed(_)
                 | Hold::LogsRead
                 | Hold::Holding => false,
@@ -702,6 +731,7 @@ impl Shared {
                 Hold::Off
                 | Hold::Armed(_)
                 | Hold::BlockArmed(_)
+                | Hold::LatestArmed
                 | Hold::LogsCallArmed(_)
                 | Hold::LogsRead
                 | Hold::Holding => false,
@@ -720,14 +750,15 @@ impl Shared {
             if requested != Some(*block) {
                 return false;
             }
-            misanswer = hashes.pop().flatten();
+            misanswer = hashes.pop();
             if hashes.is_empty() {
                 *armed = None;
             }
             true
         });
         let answer = match (answer, misanswer) {
-            (Ok(answer), Some(hash)) => Ok(Self::misanswered(answer, hash)),
+            (Ok(answer), Some(Answer::Hash(hash))) => Ok(Self::misanswered(answer, hash)),
+            (Ok(answer), Some(Answer::Absent)) => Ok(Self::absent(answer)),
             (answer, _) => answer,
         };
         let lagging = *shared.lagging.borrow();
@@ -828,6 +859,21 @@ impl Shared {
         }
         serde_json::to_vec(&block)
             .expect("a block serializes")
+            .into()
+    }
+
+    /// `answer` as a node without the block answers it.
+    fn absent(answer: Bytes) -> Bytes {
+        let Ok(block) = serde_json::from_slice::<BlockAnswer>(&answer) else {
+            return answer;
+        };
+        let absent = NoBlock {
+            jsonrpc: "2.0",
+            id: block.id,
+            result: None,
+        };
+        serde_json::to_vec(&absent)
+            .expect("an answer serializes")
             .into()
     }
 

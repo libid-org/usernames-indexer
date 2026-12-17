@@ -51,7 +51,10 @@ use usernames_fixtures::{
         Proof,
         BIND_FEE,
     },
-    relay::Relay,
+    relay::{
+        Answer,
+        Relay,
+    },
     ChainId,
     Entries,
     IndexedChain,
@@ -83,6 +86,7 @@ const MISANSWER_CHAIN: u64 = ChainId::AnvilReorgMisanswerChain.id();
 const TWO_FORKS_CHAIN: u64 = ChainId::AnvilReorgTwoForksChain.id();
 const MID_REPLAY_CHAIN: u64 = ChainId::AnvilReorgMidReplayChain.id();
 const AGREED_CHAIN: u64 = ChainId::AnvilReorgAgreedChain.id();
+const FAILED_POLL_BETWEEN_CHAIN: u64 = ChainId::AnvilReorgFailedPollBetweenChain.id();
 
 /// Anvil's `finalized` tag trails its head by 64 blocks, so under it every
 /// block of a short test can still be replaced.
@@ -453,7 +457,7 @@ async fn one_wrong_hash_of_the_kept_block_neither_clears_nor_stops_the_chain() {
         .await;
     let indexed = reorged.cursor().await;
     let relay = Relay::start(reorged.chain.node.rpc()).await;
-    relay.misanswer(indexed, &[Some(B256::repeat_byte(0xf1))]);
+    relay.misanswer(indexed, &[Answer::Hash(B256::repeat_byte(0xf1))]);
     let mut following = reorged
         .chain
         .follow_over(&reorged.pool, Finality::Count, relay.url())
@@ -554,6 +558,34 @@ async fn a_bound_handle_reads_stale_while_its_chain_replays() {
     assert_eq!(resolved.bindings.len(), 1, "{resolved:?}");
 }
 
+/// A poll that fails before it compares the kept hashes, on a node that
+/// answers no kept block say, keeps the deep fork found before it: the next
+/// poll that finds the same one stops the chain. Break: forget the fork on
+/// any failure, and a flaky endpoint keeps a replaced fork served for ever.
+#[tokio::test]
+async fn a_poll_that_fails_before_comparing_keeps_the_deep_fork() {
+    let reorged = Reorged::start(FAILED_POLL_BETWEEN_CHAIN).await;
+    reorged
+        .chain
+        .index_under(&reorged.pool, Finality::Count)
+        .await;
+    let indexed = reorged.cursor().await;
+    let relay = Relay::start(reorged.chain.node.rpc()).await;
+    let wrong = Answer::Hash(B256::repeat_byte(0xf1));
+    relay.misanswer(indexed, &[wrong, Answer::Absent, wrong]);
+    let following = reorged
+        .chain
+        .follow_over(&reorged.pool, Finality::Count, relay.url())
+        .await;
+
+    let ended = tokio::time::timeout(PATIENCE, following.ended())
+        .await
+        .expect("the loop ends on its own");
+    assert!(matches!(ended, Err(Stopped::DeepReorg(_))), "{ended:?}");
+    let state = reorged.chain.store.state().await.expect("the chain's row");
+    assert_eq!(state.indexer_version, None, "cleared for a replay");
+}
+
 /// Two wrong answers with a poll that agreed between them are not the same
 /// fork found twice: the chain is neither cleared nor stopped.
 #[tokio::test]
@@ -565,7 +597,7 @@ async fn a_poll_that_agrees_between_two_wrong_hashes_keeps_the_chain() {
         .await;
     let indexed = reorged.cursor().await;
     let relay = Relay::start(reorged.chain.node.rpc()).await;
-    let wrong = Some(B256::repeat_byte(0xf1));
+    let wrong = Answer::Hash(B256::repeat_byte(0xf1));
     relay.misanswer(indexed, &[wrong]);
     let mut following = reorged
         .chain
@@ -605,7 +637,10 @@ async fn two_wrong_hashes_from_two_forks_neither_clear_nor_stop_the_chain() {
     let relay = Relay::start(reorged.chain.node.rpc()).await;
     relay.misanswer(
         indexed,
-        &[Some(B256::repeat_byte(0xf1)), Some(B256::repeat_byte(0xf2))],
+        &[
+            Answer::Hash(B256::repeat_byte(0xf1)),
+            Answer::Hash(B256::repeat_byte(0xf2)),
+        ],
     );
     let mut following = reorged
         .chain
