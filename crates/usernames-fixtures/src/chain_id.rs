@@ -295,8 +295,9 @@ pub enum ChainId {
     /// Indexer loop a poll after a behind withdrawal restores the final block.
     IndexerLoopAPollAfterABehindWithdrawalRestoresTheFinalBlock = 43257,
     /// Indexer loop a poll after a behind withdrawal under a tag past the
-    /// cursor restores the cursor.
-    IndexerLoopAPollAfterABehindWithdrawalUnderATagPastTheCursorRestoresTheCursor = 43258,
+    /// cursor withholds final reads.
+    IndexerLoopAPollAfterABehindWithdrawalUnderATagPastTheCursorWithholdsFinalReads =
+        43258,
     /// Anvil referrals chain.
     AnvilReferralsChain = 43300,
     /// Anvil reorg split chain.

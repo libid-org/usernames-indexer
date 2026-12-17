@@ -714,14 +714,15 @@ async fn a_poll_after_a_behind_withdrawal_restores_the_final_block() {
 }
 
 /// A poll behind the newest kept block withdraws the final block; the next
-/// poll back on the chain reads a tag one past the cursor, and stores the
-/// cursor as final before its window, so a window that fails leaves final
-/// reads answering through it. Break: store nothing while the cursor stands
-/// below the final block, and alice stays withheld while the window fails.
+/// poll back on the chain reads a tag one past the cursor, so the index does
+/// not hold every final block and nothing is stored: final reads stay
+/// withheld while the window fails, as a handle may have moved between the
+/// cursor and the tag. Break: store the cursor as final, and alice reads as
+/// final from the old cursor's state.
 #[tokio::test]
-async fn a_poll_after_a_behind_withdrawal_under_a_tag_past_the_cursor_restores_the_cursor(
+async fn a_poll_after_a_behind_withdrawal_under_a_tag_past_the_cursor_withholds_final_reads(
 ) {
-    const CHAIN_ID: u64 = ChainId::IndexerLoopAPollAfterABehindWithdrawalUnderATagPastTheCursorRestoresTheCursor.id();
+    const CHAIN_ID: u64 = ChainId::IndexerLoopAPollAfterABehindWithdrawalUnderATagPastTheCursorWithholdsFinalReads.id();
     let mut chain = Chain::start(CHAIN_ID).await;
     let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
     chain.mine(2).await;
@@ -765,8 +766,8 @@ async fn a_poll_after_a_behind_withdrawal_under_a_tag_past_the_cursor_restores_t
     chain.relay.pin_tagged(None);
 
     assert_eq!(state.cursor, i64::try_from(newest).ok(), "{state:?}");
-    assert_eq!(state.final_block(), Some(newest), "{state:?}");
-    assert_eq!(reply.status, StatusCode::OK, "{:?}", reply.body);
+    assert_eq!(state.final_block(), None, "{state:?}");
+    assert_eq!(reply.refusal().1, ErrorCode::HandleNotFinal);
     chain.stop(running).await;
 }
 
