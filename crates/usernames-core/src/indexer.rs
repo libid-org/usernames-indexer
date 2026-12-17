@@ -1022,19 +1022,19 @@ impl<'a> Session<'a> {
         Ok(Fetched::Committed(applied))
     }
 
-    /// Store the final block, or the cursor when it stands below it, before
-    /// a window when the cursor's kept hash is still the chain's: the index
-    /// then holds every block through the stored one, and a window that
-    /// keeps failing leaves the chain read as final through it. Whether it
-    /// stored: a chain without a cursor, without a kept hash at it, or whose
-    /// cursor block the chain replaced stores nothing, and stays withheld
-    /// until this or a window stores a block.
+    /// Store the final block before a window when the cursor stands at it
+    /// or past it and the cursor's kept hash is still the chain's: the index
+    /// then holds every block through it, and a window that keeps failing
+    /// leaves the chain read as final. Whether it stored: a cursor below the
+    /// final block, without a kept hash, or on a block the chain replaced
+    /// stores nothing, and the chain stays withheld until this or a window
+    /// stores it.
     async fn restore_final(&self, head: &Head, final_block: u64) -> anyhow::Result<bool> {
         let writer = &self.indexer.writer;
         let (cursor, kept) =
             tokio::try_join!(writer.store().cursor(), writer.kept_blocks())
                 .context("reading the cursor and the kept block hashes")?;
-        let Some(cursor) = cursor else {
+        let Some(cursor) = cursor.filter(|cursor| final_block <= *cursor) else {
             return Ok(false);
         };
         let Some(kept) = kept.iter().find(|kept| kept.number() == Ok(cursor)) else {
@@ -1043,7 +1043,7 @@ impl<'a> Session<'a> {
         if self.hash_of(head, cursor).await? != Some(kept.block_hash) {
             return Ok(false);
         }
-        writer.set_chain_final(final_block.min(cursor)).await;
+        writer.set_chain_final(final_block).await;
         Ok(true)
     }
 
