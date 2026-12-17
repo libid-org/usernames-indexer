@@ -1207,8 +1207,10 @@ impl ChainWriter {
 
     /// Record the newest block the chain's finality rule calls final; a
     /// reader that must not move on a reorg reads nothing above it. For a
-    /// poll that commits no window, whose cursor already stands past it; a
-    /// window records it with its cursor ([`Window::set_final`]). A block
+    /// poll that commits no window, whose cursor already stands past it, and
+    /// for a poll that restores it before its window, at the cursor when the
+    /// cursor stands below it (`Session::restore_final`); a window records it
+    /// with its cursor ([`Window::set_final`]). A block
     /// below the stored one leaves it: only a process start, a rollback below
     /// it ([`Window::roll_back`]), a stop for a replay, or a poll behind the
     /// newest kept block while it stands past the kept block that poll

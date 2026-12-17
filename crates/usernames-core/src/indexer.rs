@@ -853,8 +853,8 @@ impl<'a> Session<'a> {
         // A rollback ends the poll's fetching: its head and final block are
         // the replaced fork's, and a window storing that block would serve
         // the new fork's blocks below it as final. The poll still writes its
-        // target and clears the window error; the next poll reads both
-        // again.
+        // target, and as the window error the backfill read's, or none; the
+        // next poll reads the head and the final block again.
         let mut vouched_cursor = true;
         let mut rolled_back = false;
         if !first_keeps {
@@ -896,7 +896,7 @@ impl<'a> Session<'a> {
             }
         } else if !self.final_stored {
             match self.restore_final(&head, final_block).await {
-                Ok(()) => self.final_stored = true,
+                Ok(stored) => self.final_stored = stored,
                 Err(error) => {
                     tracing::warn!(%error, "the final block before the first window unchecked; the window stores it")
                 }
@@ -1022,27 +1022,29 @@ impl<'a> Session<'a> {
         Ok(Fetched::Committed(applied))
     }
 
-    /// Store the final block before this session's first window when the
-    /// cursor stands at it or past it and the cursor's kept hash is still
-    /// the chain's: the index then holds every block through it, and a first
-    /// window that keeps failing leaves the chain read as final. A cursor
-    /// below it, without a kept hash, or on a block the chain replaced
-    /// stores nothing, and the chain stays withheld until a window commits.
-    async fn restore_final(&self, head: &Head, final_block: u64) -> anyhow::Result<()> {
+    /// Store the final block, or the cursor when it stands below it, before
+    /// a window when the cursor's kept hash is still the chain's: the index
+    /// then holds every block through the stored one, and a window that
+    /// keeps failing leaves the chain read as final through it. Whether it
+    /// stored: a chain without a cursor, without a kept hash at it, or whose
+    /// cursor block the chain replaced stores nothing, and stays withheld
+    /// until this or a window stores a block.
+    async fn restore_final(&self, head: &Head, final_block: u64) -> anyhow::Result<bool> {
         let writer = &self.indexer.writer;
         let (cursor, kept) =
             tokio::try_join!(writer.store().cursor(), writer.kept_blocks())
                 .context("reading the cursor and the kept block hashes")?;
-        let Some(cursor) = cursor.filter(|cursor| final_block <= *cursor) else {
-            return Ok(());
+        let Some(cursor) = cursor else {
+            return Ok(false);
         };
         let Some(kept) = kept.iter().find(|kept| kept.number() == Ok(cursor)) else {
-            return Ok(());
+            return Ok(false);
         };
-        if self.hash_of(head, cursor).await? == Some(kept.block_hash) {
-            writer.set_chain_final(final_block).await;
+        if self.hash_of(head, cursor).await? != Some(kept.block_hash) {
+            return Ok(false);
         }
-        Ok(())
+        writer.set_chain_final(final_block.min(cursor)).await;
+        Ok(true)
     }
 
     /// Keep a hash to roll back to on a chain with a cursor and no kept hash,
