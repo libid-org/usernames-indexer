@@ -828,6 +828,11 @@ async fn a_lagging_poll_after_a_replay_stop_stores_no_final_block() {
     let head = chain.head().await;
     chain.wait_for_catch_up(head, head).await;
 
+    // A poll held at its head across the reorg finds the fork; the poll
+    // after it is held at its head until the lagging head is pinned, so it
+    // lags rather than find the fork again and stop the chain.
+    chain.relay.hold_latest();
+    chain.relay.holding().await;
     let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
     let provider = &chain.node.provider;
     provider
@@ -842,11 +847,14 @@ async fn a_lagging_poll_after_a_replay_stop_stores_no_final_block() {
         .anvil_mine(Some(head - bound + 1), None)
         .await
         .expect("the replacement blocks");
+    chain.relay.hold_latest();
+    chain.relay.holding().await;
     watch.until(|state| state.window_error.is_some()).await;
+    chain.relay.pin_latest(Some(bound));
+    chain.relay.release();
 
     // Two polls behind every kept block in turn: once the second sets its
     // target, the first has finished writing.
-    chain.relay.pin_latest(Some(bound));
     watch
         .until(|state| state.target == Some(bound as i64))
         .await;
@@ -859,7 +867,8 @@ async fn a_lagging_poll_after_a_replay_stop_stores_no_final_block() {
 
     assert_eq!(reply.refusal().1, ErrorCode::HandleNotFinal);
     assert_eq!(state.final_block(), None);
-    chain.stop(running).await;
+    // Unpinned, the next polls find the fork again and stop the chain.
+    chain.stopped_for_replay(running).await;
 }
 
 /// A stop for a replay whose withdrawal of the final block failed tries it
@@ -883,6 +892,11 @@ async fn a_failed_withdrawal_is_retried_by_a_lagging_poll() {
         .execute(&chain.pool)
         .await
         .expect("the clear refused");
+    // A poll held at its head across the reorg finds the fork; the poll
+    // after it is held at its head until the lagging head is pinned, so it
+    // lags rather than find the fork again and stop the chain.
+    chain.relay.hold_latest();
+    chain.relay.holding().await;
     let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
     let provider = &chain.node.provider;
     provider
@@ -897,12 +911,15 @@ async fn a_failed_withdrawal_is_retried_by_a_lagging_poll() {
         .anvil_mine(Some(head - bound + 1), None)
         .await
         .expect("the replacement blocks");
+    chain.relay.hold_latest();
+    chain.relay.holding().await;
     watch.until(|state| state.window_error.is_some()).await;
+    chain.relay.pin_latest(Some(bound));
+    chain.relay.release();
 
     // A lagging poll fails its retry while the clear is refused; once it
     // is allowed, the next lagging poll withdraws the block before it sets
     // its target.
-    chain.relay.pin_latest(Some(bound));
     let refused = watch
         .until(|state| state.target == Some(bound as i64))
         .await;
@@ -920,7 +937,8 @@ async fn a_failed_withdrawal_is_retried_by_a_lagging_poll() {
     assert!(refused.final_block().is_some(), "{refused:?}");
     assert_eq!(reply.refusal().1, ErrorCode::HandleNotFinal);
     assert_eq!(state.final_block(), None);
-    chain.stop(running).await;
+    // Unpinned, the next polls find the fork again and stop the chain.
+    chain.stopped_for_replay(running).await;
 }
 
 /// A reorg below the stored final block, which a lagging `finalized` tag let
