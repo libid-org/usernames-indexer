@@ -577,9 +577,12 @@ impl Indexer {
                         Err(WindowError::Superseded(superseded)) => {
                             return Err(superseded.into())
                         }
-                        // Unrecorded: the next session finds the same fork.
+                        // Its answer lost, the stop may have landed: the run
+                        // ends either way, and the next start's prepare reads
+                        // the row as it is.
                         Err(WindowError::Db(error)) => {
-                            tracing::warn!(%error, "the stop for a replay was not recorded");
+                            tracing::warn!(%error, "the stop for a replay may not be recorded");
+                            return Err(deep.into());
                         }
                     }
                 }
@@ -792,10 +795,10 @@ impl<'a> Session<'a> {
             // values the backfill withdrew.
             self.list_added().await?;
             let polled = reads.beside(self.catch_up(cancel)).await;
-            // A poll that compared the kept hashes without a deep fork, or
-            // that went through, clears the one found before it; one that
-            // failed before comparing keeps it.
-            if std::mem::take(&mut self.compared) || polled.is_ok() {
+            // Only a poll that compared the kept hashes without a deep fork
+            // clears the one found before it: one that failed first, or a
+            // head below every kept block, compared nothing.
+            if std::mem::take(&mut self.compared) {
                 *seen = None;
             }
             polled?;

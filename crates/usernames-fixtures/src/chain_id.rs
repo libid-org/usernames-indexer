@@ -312,6 +312,9 @@ pub enum ChainId {
     IndexerLoopAWindowAbortedInItsFoldIsRetriedAndCountsOnce = 43305,
     /// Anvil reorg failed poll between chain.
     AnvilReorgFailedPollBetweenChain = 43306,
+    /// `anvil_reorg`: a poll whose head is below every kept block falls
+    /// between two reads of one deep fork.
+    AnvilReorgBehindPollBetweenChain = 43307,
     /// The chain id whose ENSIP-11 coin type, set with bit 31, is eden's.
     EdenCoinTypeTwin = 1_588_445_166,
     /// The eden testnet, `0xDEADBFEE`: bit 31 is already set, so its

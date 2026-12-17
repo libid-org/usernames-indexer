@@ -87,6 +87,7 @@ const TWO_FORKS_CHAIN: u64 = ChainId::AnvilReorgTwoForksChain.id();
 const MID_REPLAY_CHAIN: u64 = ChainId::AnvilReorgMidReplayChain.id();
 const AGREED_CHAIN: u64 = ChainId::AnvilReorgAgreedChain.id();
 const FAILED_POLL_BETWEEN_CHAIN: u64 = ChainId::AnvilReorgFailedPollBetweenChain.id();
+const BEHIND_POLL_BETWEEN_CHAIN: u64 = ChainId::AnvilReorgBehindPollBetweenChain.id();
 
 /// Anvil's `finalized` tag trails its head by 64 blocks, so under it every
 /// block of a short test can still be replaced.
@@ -577,6 +578,46 @@ async fn a_poll_that_fails_before_comparing_keeps_the_deep_fork() {
         .chain
         .follow_over(&reorged.pool, Finality::Count, relay.url())
         .await;
+
+    let ended = tokio::time::timeout(PATIENCE, following.ended())
+        .await
+        .expect("the loop ends on its own");
+    assert!(matches!(ended, Err(Stopped::DeepReorg(_))), "{ended:?}");
+    let state = reorged.chain.store.state().await.expect("the chain's row");
+    assert_eq!(state.indexer_version, None, "cleared for a replay");
+}
+
+/// A poll whose head is below every kept block compares nothing, so it
+/// keeps the deep fork found before it: the next poll that finds the same
+/// one stops the chain. Break: forget the fork on any poll that goes through,
+/// and a backend behind, answering between two reads, keeps a replaced fork
+/// served for ever.
+#[tokio::test]
+async fn a_poll_behind_every_kept_block_keeps_the_deep_fork() {
+    let reorged = Reorged::start(BEHIND_POLL_BETWEEN_CHAIN).await;
+    reorged
+        .chain
+        .index_under(&reorged.pool, Finality::Count)
+        .await;
+    let indexed = reorged.cursor().await;
+    let relay = Relay::start(reorged.chain.node.rpc()).await;
+    let wrong = Answer::Hash(B256::repeat_byte(0xf1));
+    relay.misanswer(indexed, &[wrong, wrong]);
+    // The first poll's head is the chain's; the second's is behind the
+    // kept block; the third's the chain's again.
+    relay.hold_latest();
+    let following = reorged
+        .chain
+        .follow_over(&reorged.pool, Finality::Count, relay.url())
+        .await;
+    relay.holding().await;
+    relay.hold_latest();
+    relay.holding().await;
+    relay.pin_latest(Some(indexed - 1));
+    relay.hold_latest();
+    relay.holding().await;
+    relay.pin_latest(None);
+    relay.release();
 
     let ended = tokio::time::timeout(PATIENCE, following.ended())
         .await

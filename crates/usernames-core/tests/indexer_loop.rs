@@ -415,7 +415,10 @@ impl Chain {
     /// the one that found a deep fork does on finding it again, and give the
     /// writer lease back.
     async fn stopped_for_replay(self, running: Running) {
-        let ended = running.task.await.expect("the indexer task");
+        let ended = tokio::time::timeout(PATIENCE, running.task)
+            .await
+            .expect("the chain stops on its own")
+            .expect("the indexer task");
         assert!(matches!(ended, Err(Stopped::DeepReorg(_))), "{ended:?}");
         self.lease.release().await.expect("the lease releases");
         self.schema.release();

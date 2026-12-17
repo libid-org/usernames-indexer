@@ -768,8 +768,8 @@ compose Postgres — set `RPC_URL` and `IDENTITY_REGISTRY_ADDRESS` in
   remains, and withdraws the protocol values until the next read. A reorg
   that also replaced the kept block at or below the final block fails that
   poll; when the next poll finds the same block replaced under the same
-  hash, it stops the chain. A single wrong answer, or two answers from two
-  different forks, fails the poll and nothing more. The stop clears the
+  hash, it stops the chain. A single wrong answer for every kept block, or
+  two answers from two different forks, fails the poll and nothing more. The stop clears the
   chain's version, records a window error naming the chain and the blocks
   replaced, and exits non-zero. Its next start replays that chain alone
   from the deployment block; other chains resume from their own cursors.

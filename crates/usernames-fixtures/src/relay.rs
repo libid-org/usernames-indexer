@@ -747,7 +747,7 @@ impl Shared {
             let Some((block, hashes)) = armed else {
                 return false;
             };
-            if requested != Some(*block) {
+            if requested != Some(*block) || answer.is_err() {
                 return false;
             }
             misanswer = hashes.pop();

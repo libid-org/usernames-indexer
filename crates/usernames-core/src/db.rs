@@ -930,8 +930,8 @@ impl ChainStore {
             .execute(&mut *tx)
             .await?;
         tx.clear_rollups(self.chain_id).await?;
-        // `/v1/status` names the stop until the replay's first full
-        // catch-up clears it, so a stop that repeats stays visible.
+        // `/v1/status` names the stop from the replay's start until its
+        // first catch-up or a later poll error replaces it.
         if let Some(error) = stopped {
             sqlx::query(sql::SET_WINDOW_ERROR)
                 .bind(self.chain_id)
