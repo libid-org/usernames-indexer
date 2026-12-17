@@ -1254,6 +1254,9 @@ impl<'a> Session<'a> {
             .last()
             .map_or(newest.block_number, |kept| kept.block_number);
         self.indexer.withdraw_final(0).await;
+        // A held comparison earlier in the same poll clears no fork found
+        // after it.
+        self.compared = false;
         Err(DeepReorg {
             chain_id: writer.store().chain_id(),
             oldest,

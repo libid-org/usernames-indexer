@@ -773,8 +773,9 @@ compose Postgres — set `RPC_URL` and `IDENTITY_REGISTRY_ADDRESS` in
   chain's version, records a window error naming the chain and the blocks
   replaced, and exits non-zero. Its next start replays that chain alone
   from the deployment block; other chains resume from their own cursors.
-  While it replays, that chain's routes answer 503 `stale` until the replay
-  is within `ENS_MAX_LAG_BLOCKS` of its target, and `/v1/status` shows the
+  While it replays, that chain's routes answer 503: `not_synced` until the
+  replay's first window commits, then `stale` until it is within
+  `ENS_MAX_LAG_BLOCKS` of its target, and `/v1/status` shows the
   chain's `lagBlocks` past that or absent; a read across chains leaves out
   the rows the replay has not reached yet. A stop that repeats right after the
   replay means the endpoint keeps changing finalized blocks: stop that
