@@ -67,6 +67,10 @@ use usernames_core::{
         IndexerConfig,
         RpcUrl,
     },
+    lag::{
+        Lag,
+        DEFAULT_MAX_LAG_BLOCKS,
+    },
     nodes::KnownPlatform,
 };
 
@@ -278,6 +282,24 @@ impl Chain {
             .until(|state| {
                 let position = state.position();
                 reached(position.cursor) && reached(position.target)
+            })
+            .await;
+    }
+
+    /// Wait until a read of `block` is answered: the index stands at it or
+    /// past it under a report the read gate still takes, by the gate's own
+    /// rule.
+    async fn wait_to_answer(&self, block: u64) {
+        let reached = |at: Option<u64>| at.is_some_and(|at| at >= block);
+        ChainWatch::new(&self.pool, self.writer.store())
+            .await
+            .until(|state| {
+                let position = state.position();
+                reached(position.cursor)
+                    && reached(position.target)
+                    && Lag::of(Some(position))
+                        .staleness(DEFAULT_MAX_LAG_BLOCKS)
+                        .is_none()
             })
             .await;
     }
@@ -1226,7 +1248,10 @@ async fn a_deaf_endpoint_is_left_and_the_next_session_catches_up() {
     )
     .await;
     // A block a second, as a live chain makes them, so the head stays
-    // younger than the report while the endpoint is deaf.
+    // younger than the report while the endpoint is deaf. The report lives
+    // past the longest gap a loaded runner leaves between two polls (7 s
+    // seen with every test of this binary at once), or the read after the
+    // catch-up meets an expired report and is refused as stale.
     chain
         .node
         .provider
@@ -1234,7 +1259,7 @@ async fn a_deaf_endpoint_is_left_and_the_next_session_catches_up() {
         .await
         .expect("interval mining");
     let running = chain.run(IndexerConfig {
-        stale_after: Duration::from_secs(4),
+        stale_after: Duration::from_secs(12),
         ..chain.config(2)
     });
     chain.wait_for_index(chain.head().await - 2).await;
@@ -1260,7 +1285,7 @@ async fn a_deaf_endpoint_is_left_and_the_next_session_catches_up() {
     let holder = chain.accounts()[0];
     let bound = chain.bind("deafened_1", holder).await;
     chain.mine(3).await;
-    chain.wait_for_index(bound).await;
+    chain.wait_to_answer(bound).await;
 
     assert_eq!(chain.resolve("deafened_1").await, Ok(holder));
     chain.stop(running).await;
