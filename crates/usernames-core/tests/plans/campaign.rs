@@ -169,8 +169,9 @@ impl CampaignPlans for PgConnection {
                 .reading_node_history(walks_nodes),
             );
             // An entry drops the payments and invites between its own
-            // wallets, a few; the batch's size decides only which index
-            // wins, so no seek is named.
+            // wallets, a few. Over 1,000 rows the planner may read this
+            // volume's claims and binds by kind, a choice its row counts
+            // make, so only the anti join is checked.
             plans.push(
                 Plan {
                     name: batched,
@@ -179,9 +180,6 @@ impl CampaignPlans for PgConnection {
                         .batch_plan(batched, statement, &batch_entries, &batch)
                         .await,
                 }
-                .reading_no_chain_index()
-                .reading_first_deposits_once(!walks_nodes)
-                .reading_node_history(walks_nodes)
                 .anti_joining_by_hash(),
             );
         }
