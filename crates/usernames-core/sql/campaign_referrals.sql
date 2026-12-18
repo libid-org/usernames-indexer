@@ -7,7 +7,9 @@
 -- - a share the escrow held, credited to the wallet that claimed the round
 --   holding it, at the claim, as a claimed deposit is dated.
 -- A bind by a wallet of the same entry is the person inviting itself and
--- counts nowhere.
+-- counts nowhere: each wallet carries its entry's wallets, the few its
+-- identifiers reach, and a referral whose binder is among them drops, so the
+-- check costs those few per referral, never the whole batch.
 --
 -- Forwarded: each wallet seeks the nodes it bound before $4 in its own
 -- history, then each node's referrals in the period by
@@ -20,10 +22,11 @@
 -- last bind of its handle before it by `events_binds_idx`, as a bind logs
 -- `IdentityBound` first; a share claimed later keeps that bind's node.
 WITH e AS MATERIALIZED (
-    SELECT DISTINCT entry, wallet
-    FROM unnest($1::int[], $2::bytea[]) AS e (entry, wallet)
+    SELECT entry, wallet, array_agg(wallet) OVER (PARTITION BY entry) AS wallets
+    FROM (SELECT DISTINCT entry, wallet
+          FROM unnest($1::int[], $2::bytea[]) AS e (entry, wallet)) e
 ), nodes AS (
-    SELECT DISTINCT e.entry, e.wallet, x.chain_id, x.handle_node
+    SELECT DISTINCT e.entry, e.wallet, e.wallets, x.chain_id, x.handle_node
     FROM e
     CROSS JOIN LATERAL (
         SELECT a.chain_id, a.block_number, a.log_index
@@ -55,9 +58,9 @@ WITH e AS MATERIALIZED (
         ORDER BY b.block_number DESC, b.log_index DESC
         LIMIT 1) h
     WHERE h.holder = n.wallet
-      AND NOT EXISTS (SELECT 1 FROM e o WHERE o.entry = n.entry AND o.wallet = r.binder)
+      AND r.binder <> ALL (n.wallets)
 ), claims AS MATERIALIZED (
-    SELECT e.entry, x.chain_id, x.handle_node, x.token, x.round, x.block_time
+    SELECT e.entry, e.wallets, x.chain_id, x.handle_node, x.token, x.round, x.block_time
     FROM e
     CROSS JOIN LATERAL (
         SELECT a.chain_id, a.block_number, a.log_index
@@ -91,7 +94,7 @@ WITH e AS MATERIALIZED (
           AND r.block_time >= f.block_time AND r.block_time <= c.block_time
           AND r.chain_id = c.chain_id AND r.token = c.token AND r.round = c.round
           AND r.outcome = 'paid') r
-    WHERE NOT EXISTS (SELECT 1 FROM e o WHERE o.entry = c.entry AND o.wallet = r.binder)
+    WHERE r.binder <> ALL (c.wallets)
 ), paid AS (
     SELECT * FROM forwarded
     UNION ALL

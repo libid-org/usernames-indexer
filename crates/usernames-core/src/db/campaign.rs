@@ -391,7 +391,8 @@ impl Store {
     /// payment, invite or claim between two wallets of one entry not at all,
     /// and every token and amount counted. The statements read one snapshot
     /// and stop at `deadline`, [`CAMPAIGN_DEADLINE`] after the handler
-    /// starts the batch's reads, shared with its [`Store::reach`].
+    /// starts the batch's reads, shared with its [`Store::reach`]. Each is
+    /// planned for the batch it binds.
     pub async fn activity(
         &self,
         entries: &[Vec<Address>],
@@ -402,6 +403,9 @@ impl Store {
         // One connection for the batch's statements, run in turn: the API's
         // pool is small, and a poll is not worth starving its other reads.
         let mut tx = self.pool.begin_with(sql::STATS_SNAPSHOT).await?;
+        sqlx::query(sql::CAMPAIGN_CUSTOM_PLANS)
+            .execute(&mut *tx)
+            .await?;
         let paid = batch
             .rows(deadline.bound(&mut tx).await?, sql::CAMPAIGN_PAID)
             .await?;
