@@ -309,11 +309,13 @@ its identifiers is well formed and reaches a wallet.
 record is flat: the identifiers as sent, under the keys they were sent by;
 `personKeys`, the sorted `HMAC-SHA256(CAMPAIGN_PERSON_SECRET, partner || wallet)`
 of each wallet the row reaches, `partner` the asking partner's name and
-`wallet` its 20 bytes; then ten counts, numbers of what those
-wallets did together in the period over every chain: `transfers`,
-`newPeople`, `joined`, `active`, `received`, `referrals`,
-`referredXAccounts`, `links`, `xAccounts` and `published`. A row that reaches no wallet keeps its identifiers,
-`personKeys: []` and every count `null`; a wallet that did nothing answers
+`wallet` its 20 bytes; then what those wallets did together in the period
+over every chain: ten numbers, `transfers`, `newPeople`, `joined`, `active`,
+`received`, `referrals`, `referredXAccounts`, `links`, `xAccounts` and
+`published`, and two objects, `referredAccounts` and `accounts`, each a
+number under every platform's key: `x`, `github`, `google` and `telegram`.
+A row that reaches no wallet keeps its identifiers, `personKeys: []` and
+every count `null`, the two objects too; a wallet that did nothing answers
 zeros. Two records sharing a person key reach the same wallet. `chains`
 holds each chain's `/v1/status` entry: `lastIndexedBlock`, events after
 which are not in the answer yet, `lagBlocks`, how far that trails the
@@ -346,8 +348,10 @@ nobody used:
       "received": 3,
       "referrals": 0,
       "referredXAccounts": 0,
+      "referredAccounts": { "x": 0, "github": 0, "google": 0, "telegram": 0 },
       "links": 3,
       "xAccounts": 1,
+      "accounts": { "x": 1, "github": 0, "google": 1, "telegram": 1 },
       "published": 1
     },
     {
@@ -360,8 +364,10 @@ nobody used:
       "received": null,
       "referrals": null,
       "referredXAccounts": null,
+      "referredAccounts": null,
       "links": null,
       "xAccounts": null,
+      "accounts": null,
       "published": null
     }
   ],
@@ -402,21 +408,24 @@ wallet its event names at its block, and in the period by its block's time.
 | `active` | Of the joined accounts, those whose claimer sent a forward or deposit after its claim and before `to` |
 | `received` | Forwards that paid the wallets as holder, at the forward, and the deposits their claims delivered, at the claim. A deposit its sender refunded before the claim is not received |
 | `referrals` | Referral shares paid to the wallet for another's bind: a share the escrow forwarded, at the bind; a share it held, at the claim that releases it, for the wallet that claims it |
-| `referredXAccounts` | Of the binds whose shares `referrals` counts, the distinct X accounts bound, each the id node of the bind that paid the share: one invitee's X account bound on two chains is two referrals and one X account. A bind of another platform counts in `referrals` alone |
+| `referredXAccounts` | Of the binds whose shares `referrals` counts, the distinct X accounts bound, each the id node of the bind that paid the share: one invitee's X account bound on two chains is two referrals and one X account. A bind of another platform counts in `referrals` and `referredAccounts` |
+| `referredAccounts` | `referredXAccounts` for every platform, under its key: `x` is `referredXAccounts` |
 | `links` | Identities linked, once per wallet, identity and chain, however often re-bound: one identity bound on five chains is five links |
 | `xAccounts` | The distinct X accounts the wallets bound, each its id node, over every chain: one X account bound on five chains, or renamed, is one |
+| `accounts` | `xAccounts` for every platform, under its key: `x` is `xAccounts` |
 | `published` | Names the wallets published, once per wallet, name and chain |
 
 `newPeople` counts distinct handles paid, and `joined`, `active`,
-`xAccounts` and `referredXAccounts` distinct accounts, over all chains; none
+`xAccounts`, `referredXAccounts` and the numbers in `accounts` and
+`referredAccounts` distinct accounts, over all chains; none
 counts wallets. Each is distinct within the period: a partner summing periods
 counts an account once in each period it was bound in. `transfers`, `newPeople` and
 `received` cost a sender only gas and one unit of any token, since a deposit
-may go to any handle; `joined`, `active`, `links`, `xAccounts`, `referrals`
-and `referredXAccounts` each need a bind. A payment between two wallets of one row is the person paying
+may go to any handle; `joined`, `active`, `links`, `xAccounts`, `accounts`,
+`referrals`, `referredXAccounts` and `referredAccounts` each need a bind. A payment between two wallets of one row is the person paying
 itself and does not count, and a bind one of them referred to another is the
-person inviting itself and counts in neither `referrals` nor
-`referredXAccounts`; neither do a referral splitter's deposits and
+person inviting itself and counts in none of `referrals`,
+`referredXAccounts` and `referredAccounts`; neither do a referral splitter's deposits and
 forwards on its own chain, which are `referrals`. Every payment counts, in any token and of
 any amount: a token anybody wrote and a payment of one unit cost only gas.
 No price or amount enters the answer, so a period's counts depend on the

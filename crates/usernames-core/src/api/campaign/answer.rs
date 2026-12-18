@@ -10,7 +10,11 @@ use serde::{
 use super::request::Entry;
 use crate::{
     api::model::ChainStatus,
-    db::campaign::Activity,
+    db::campaign::{
+        Accounts,
+        Activity,
+    },
+    nodes::KnownPlatform,
 };
 
 /// The answer: one record per row asked, in order, and each chain's
@@ -57,15 +61,21 @@ pub struct Record {
     pub received: Option<i64>,
     /// [`Activity::referrals`].
     pub referrals: Option<i64>,
-    /// [`Activity::referred_x_accounts`]. Distinct within the period: a
-    /// partner summing periods counts an account once in each period it was
-    /// bound in.
+    /// X's count of [`Activity::referred_accounts`]. Distinct within the
+    /// period: a partner summing periods counts an account once in each
+    /// period it was bound in.
     pub referred_x_accounts: Option<i64>,
+    /// [`Activity::referred_accounts`], every platform's key present.
+    /// Distinct within the period, like `referredXAccounts`.
+    pub referred_accounts: Option<Accounts>,
     /// [`Activity::links`].
     pub links: Option<i64>,
-    /// [`Activity::x_accounts`]. Distinct within the period, like
+    /// X's count of [`Activity::accounts`]. Distinct within the period, like
     /// `referredXAccounts`.
     pub x_accounts: Option<i64>,
+    /// [`Activity::accounts`], every platform's key present. Distinct within
+    /// the period, like `referredXAccounts`.
+    pub accounts: Option<Accounts>,
     /// [`Activity::published`].
     pub published: Option<i64>,
 }
@@ -83,8 +93,10 @@ impl Record {
             received: None,
             referrals: None,
             referred_x_accounts: None,
+            referred_accounts: None,
             links: None,
             x_accounts: None,
+            accounts: None,
             published: None,
         }
     }
@@ -93,18 +105,18 @@ impl Record {
     pub(crate) fn found(
         asked: Entry,
         person_keys: Vec<B256>,
-        activity: &Activity,
+        activity: Activity,
     ) -> Self {
-        let &Activity {
+        let Activity {
             transfers,
             new_people,
             joined,
             active,
             received,
             referrals,
-            referred_x_accounts,
+            referred_accounts,
             links,
-            x_accounts,
+            accounts,
             published,
         } = activity;
         Self {
@@ -116,9 +128,11 @@ impl Record {
             active: Some(active),
             received: Some(received),
             referrals: Some(referrals),
-            referred_x_accounts: Some(referred_x_accounts),
+            referred_x_accounts: Some(referred_accounts.of(KnownPlatform::X)),
+            referred_accounts: Some(referred_accounts),
             links: Some(links),
-            x_accounts: Some(x_accounts),
+            x_accounts: Some(accounts.of(KnownPlatform::X)),
+            accounts: Some(accounts),
             published: Some(published),
         }
     }

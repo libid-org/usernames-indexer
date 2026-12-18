@@ -1,5 +1,6 @@
 -- How many paid referrals each entry's wallets earned in [$3, $4), and the
--- distinct id nodes of platform $5 their binds bound, one row per entry:
+-- distinct id nodes their binds bound, one row per entry and platform of the
+-- bound handle:
 -- - a share the escrow forwarded at the bind, credited to the wallet whose
 --   bind of the referrer node was the last before the `Referred` on that
 --   chain, at the `Referred`;
@@ -14,8 +15,8 @@
 -- `events_binds_idx`. Held: each wallet seeks its claims in the period in its
 -- own history, then the round's first deposit by `events_first_deposit_idx`,
 -- then the node's referrals between that deposit and the claim by
--- `referrals_referrer_idx`. A referral of platform $5 finds its bind's id
--- node in its own transaction: its `referred` row by `events_pkey`, then the
+-- `referrals_referrer_idx`. A referral finds its bind's id node in its own
+-- transaction: its `referred` row by `events_pkey`, then the
 -- last bind of its handle before it by `events_binds_idx`, as a bind logs
 -- `IdentityBound` first; a share claimed later keeps that bind's node.
 WITH e AS MATERIALIZED (
@@ -96,7 +97,8 @@ WITH e AS MATERIALIZED (
     UNION ALL
     SELECT * FROM held
 )
-SELECT p.entry, count(*) AS referrals, count(DISTINCT b.id_node) AS accounts
+SELECT p.entry, p.platform_id, count(*) AS referrals,
+       count(DISTINCT b.id_node) AS accounts
 FROM paid p
 LEFT JOIN LATERAL (
     SELECT b.id_node
@@ -105,11 +107,10 @@ LEFT JOIN LATERAL (
       ON b.handle_node = p.handle_node AND b.chain_id = p.chain_id
      AND b.block_number = p.block_number AND b.kind = 'identity_bound'
      AND b.tx_hash = x.tx_hash
-    WHERE p.platform_id = $5
-      AND x.chain_id = p.chain_id AND x.block_number = p.block_number
+    WHERE x.chain_id = p.chain_id AND x.block_number = p.block_number
       AND x.log_index = p.log_index
       AND b.log_index < p.log_index
     ORDER BY b.log_index DESC
     LIMIT 1) b ON true
-GROUP BY p.entry
-ORDER BY p.entry
+GROUP BY p.entry, p.platform_id
+ORDER BY p.entry, p.platform_id
