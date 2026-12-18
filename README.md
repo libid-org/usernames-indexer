@@ -108,16 +108,16 @@ clears it, and so do a rollback below it, a stop for a replay and a poll
 whose head stands below the newest kept block while it stands past that
 matched block, as a shorter fork's does. A backend lagging below the stored
 block withdraws it too, under `count` as well, where a lag just over
-`CONFIRMATIONS` is enough. A window stores it again, and so
-does a poll with no window over a cursor whose newest kept hash the chain
-still holds; one whose head stands below that block stores none. Each poll costs one head read, two under a tag, one block read
-to compare the last kept hash with the chain (none when that block is the
-head or its parent), one block read per committed window whose hash is kept
-(none when its end is the head or its parent),
-one more before the next window of the same poll to compare it, one per block
-holding a watched event in such a window, plus one `eth_getLogs` call per
-`MAX_BLOCK_RANGE` newly confirmed blocks and per `MAX_LOG_ADDRESSES` watched
-contracts, so a longer interval batches more
+`CONFIRMATIONS` is enough. A window stores it again, and so does a poll with
+no window over a cursor whose newest kept hash the chain still holds; one
+whose head stands below that block stores none. Each poll costs one head
+read, two under a tag, one block read to compare the last kept hash with the
+chain (none when that block is the head or its parent), one block read per
+committed window whose hash is kept (none when its end is the head or its
+parent), one more before the next window of the same poll to compare it, one
+per block holding a watched event in such a window, plus one `eth_getLogs`
+call per `MAX_BLOCK_RANGE` newly confirmed blocks and per
+`MAX_LOG_ADDRESSES` watched contracts, so a longer interval batches more
 blocks into each call at the price of a later index. An RPC error, a call
 left unanswered for half of `STALE_AFTER`, or a head block whose timestamp is
 older than `STALE_AFTER` ends the session without renewing the report, and
@@ -772,13 +772,12 @@ compose Postgres — set `RPC_URL` and `IDENTITY_REGISTRY_ADDRESS` in
   blocks above that one again: under a `FINALITY` tag, once per chain, a
   rollback that replays its journal. On a difference it walks back to the
   newest kept block the chain still holds and, in one transaction, deletes
-  the journal above it,
-  rebuilds every projection and the stats rollups from the journal that
-  remains, and withdraws the protocol values until the next read. A reorg
-  that also replaced the kept block at or below the final block stops the
-  chain with a window error naming the blocks replaced; it needs a replay,
-  which a `SHAPE_VERSION` bump or a new database starts.
-  A rollback replays the whole journal, about as long as indexing it took.
+  the journal above it, rebuilds every projection and the stats rollups from
+  the journal that remains, and withdraws the protocol values until the next
+  read. A reorg that also replaced the kept block at or below the final
+  block stops the chain with a window error naming the blocks replaced; it
+  needs a replay, which a `SHAPE_VERSION` bump or a new database starts. A
+  rollback replays the whole journal, about as long as indexing it took.
 - **Unknown platforms** index fine (events are self-describing), but their
   disclosed text cannot be checked, so it is not stored, and they cannot be
   asked by text, until `KnownPlatform` (`crates/usernames-core/src/nodes.rs`)

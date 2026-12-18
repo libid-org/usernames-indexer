@@ -161,8 +161,8 @@ impl Empty {
     }
 }
 
-/// A release's migrations applied as that release did: stand-ins of
-/// `versions` whose `001` differs from this build's ([`Release::of`]), or this
+/// Migrations a database applied before this build runs on it: stand-ins of
+/// `versions` with a `001` no release applied ([`Release::of`]), or this
 /// build's own `001` alone, as every release from v0.17.1 to v0.18.1 applied
 /// it ([`Release::first_of_this_build`]).
 struct Release(Migrator);
