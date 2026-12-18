@@ -200,3 +200,7 @@ pub const CAMPAIGN_PAID: &str = include_str!("../../sql/campaign_paid.sql");
 pub const CAMPAIGN_RECEIVED: &str = include_str!("../../sql/campaign_received.sql");
 pub const CAMPAIGN_REFERRALS: &str = include_str!("../../sql/campaign_referrals.sql");
 pub const CAMPAIGN_ACTS: &str = include_str!("../../sql/campaign_acts.sql");
+/// Plans the rest of the campaign activity's snapshot for the values each
+/// statement binds, never a generic plan its connection cached.
+pub const CAMPAIGN_CUSTOM_PLANS: &str =
+    include_str!("../../sql/campaign_custom_plans.sql");
