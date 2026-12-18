@@ -3,7 +3,10 @@
 //! and every act is credited to the one wallet its event names at its block,
 //! so a set of wallets counts each act once.
 
-use std::time::Duration;
+use std::{
+    collections::BTreeMap,
+    time::Duration,
+};
 
 use alloy::primitives::{
     Address,
@@ -29,7 +32,10 @@ use super::{
     stats::Deadline,
     Store,
 };
-use crate::nodes::KnownPlatform;
+use crate::nodes::{
+    KnownPlatform,
+    Platform,
+};
 
 /// How long one batch's statements may take together. The partner's client
 /// gives up after 30 s, and a statement it abandoned holds a connection of
@@ -149,16 +155,57 @@ pub struct Activity {
     /// Paid referral shares: forwarded to it as the referrer node's holder at
     /// the bind, or held and then claimed by it, at the claim.
     pub referrals: i64,
-    /// Of the binds whose shares `referrals` counts, the distinct X accounts
-    /// (id nodes) bound: one X account bound on two chains is one.
-    pub referred_x_accounts: i64,
+    /// Of the binds whose shares `referrals` counts, the distinct accounts
+    /// (id nodes) bound per platform: one account bound on two chains is one.
+    pub referred_accounts: Accounts,
     /// Identities bound, once per wallet, id node and chain.
     pub links: i64,
-    /// The distinct X accounts (id nodes) it bound, over every chain: one X
-    /// account bound on two chains is one, and a renamed one stays one.
-    pub x_accounts: i64,
+    /// The distinct accounts (id nodes) it bound per platform, over every
+    /// chain: one account bound on two chains is one, and a renamed one stays
+    /// one.
+    pub accounts: Accounts,
     /// Names published, once per wallet, handle node and chain.
     pub published: i64,
+}
+
+/// A count of distinct accounts for each platform this build knows, zero
+/// where there were none; on the wire an object keyed by the platform's
+/// short key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Accounts(BTreeMap<KnownPlatform, i64>);
+
+impl Accounts {
+    /// The accounts of `platform`.
+    pub fn of(&self, platform: KnownPlatform) -> i64 {
+        self.0.get(&platform).copied().unwrap_or_default()
+    }
+
+    /// Sets the accounts of the platform `id` names; an id this build does
+    /// not know has no key in the answer.
+    fn set(&mut self, id: B256, accounts: i64) {
+        if let Some(platform) = Platform::known_of(id) {
+            self.0.insert(platform, accounts);
+        }
+    }
+}
+
+/// Every platform this build knows, at the count given or zero.
+impl FromIterator<(KnownPlatform, i64)> for Accounts {
+    fn from_iter<I: IntoIterator<Item = (KnownPlatform, i64)>>(counts: I) -> Self {
+        let mut every: BTreeMap<_, _> = KnownPlatform::ALL
+            .iter()
+            .map(|&platform| (platform, 0))
+            .collect();
+        every.extend(counts);
+        Self(every)
+    }
+}
+
+impl Default for Accounts {
+    fn default() -> Self {
+        [].into_iter().collect()
+    }
 }
 
 /// A wallet an identifier reaches.
@@ -185,18 +232,21 @@ struct CountRow {
     count: i64,
 }
 
-/// One entry's paid referrals, and the X accounts their binds bound.
+/// One entry's paid referrals whose bound handle is of one platform, and the
+/// accounts their binds bound.
 #[derive(FromRow)]
 struct ReferralsRow {
     entry: i32,
+    platform_id: B256,
     referrals: i64,
     accounts: i64,
 }
 
-/// One entry's links, published names and X accounts bound.
+/// One entry's links, published names and accounts bound on one platform.
 #[derive(FromRow)]
 struct ActsRow {
     entry: i32,
+    platform_id: B256,
     links: i64,
     published: i64,
     accounts: i64,
@@ -240,22 +290,6 @@ impl Batch {
         self.query(statement).fetch_all(conn).await
     }
 
-    /// `statement` over the batch, counting the accounts of X, its fifth
-    /// parameter.
-    async fn x_rows<T>(
-        &self,
-        conn: &mut PgConnection,
-        statement: &str,
-    ) -> Result<Vec<T>, sqlx::Error>
-    where
-        T: for<'r> FromRow<'r, PgRow> + Send + Unpin,
-    {
-        self.query(statement)
-            .bind(KnownPlatform::X.id())
-            .fetch_all(conn)
-            .await
-    }
-
     fn query<'q, T>(&'q self, statement: &'q str) -> QueryAs<'q, Postgres, T, PgArguments>
     where
         T: for<'r> FromRow<'r, PgRow>,
@@ -291,21 +325,25 @@ impl Batch {
         }
     }
 
+    /// Each entry's referrals summed over its platforms, whose rows count
+    /// disjoint referrals.
     fn referrals(&mut self, rows: Vec<ReferralsRow>) {
         for row in rows {
             if let Some(found) = self.entry(row.entry) {
-                found.referrals = row.referrals;
-                found.referred_x_accounts = row.accounts;
+                found.referrals += row.referrals;
+                found.referred_accounts.set(row.platform_id, row.accounts);
             }
         }
     }
 
+    /// Each entry's links and names summed over its platforms: an id node
+    /// and a handle node each belong to one.
     fn acts(&mut self, rows: Vec<ActsRow>) {
         for row in rows {
             if let Some(found) = self.entry(row.entry) {
-                found.links = row.links;
-                found.published = row.published;
-                found.x_accounts = row.accounts;
+                found.links += row.links;
+                found.published += row.published;
+                found.accounts.set(row.platform_id, row.accounts);
             }
         }
     }
@@ -371,10 +409,10 @@ impl Store {
             .rows(deadline.bound(&mut tx).await?, sql::CAMPAIGN_RECEIVED)
             .await?;
         let referrals = batch
-            .x_rows(deadline.bound(&mut tx).await?, sql::CAMPAIGN_REFERRALS)
+            .rows(deadline.bound(&mut tx).await?, sql::CAMPAIGN_REFERRALS)
             .await?;
         let acts = batch
-            .x_rows(deadline.bound(&mut tx).await?, sql::CAMPAIGN_ACTS)
+            .rows(deadline.bound(&mut tx).await?, sql::CAMPAIGN_ACTS)
             .await?;
         tx.commit().await?;
         batch.paid(paid);

@@ -45,7 +45,16 @@ fn platform_id(key: &str) -> B256 {
 /// a test noticing later. Adding a platform is a variant here plus its rules in
 /// `libid-identity`; everything that must follow stops compiling until it does.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, SerializeDisplay, DeserializeFromStr,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    SerializeDisplay,
+    DeserializeFromStr,
 )]
 pub enum KnownPlatform {
     /// X, formerly Twitter.

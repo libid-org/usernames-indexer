@@ -20,6 +20,7 @@ use usernames_core::{
     db::{
         self,
         campaign::{
+            Accounts,
             Activity,
             ActivityError,
             Identifier,
@@ -83,6 +84,11 @@ fn proof(handle: Handle, id: &'static str, observed_at: u64) -> Proof {
         id,
         observed_at,
     }
+}
+
+/// `accounts` X accounts, and none of another platform.
+fn x_only(accounts: i64) -> Accounts {
+    [(KnownPlatform::X, accounts)].into_iter().collect()
 }
 
 /// The campaign read over one test's chain: each test runs on accounts no
@@ -242,10 +248,12 @@ async fn the_worked_example_counts_each_act_once() {
             // splitter's forward of the share is the referral below.
             received: 3,
             referrals: 1,
-            referred_x_accounts: 1,
-            // An X and a Google account, one of them X.
+            referred_accounts: x_only(1),
+            // An X and a Google account.
             links: 2,
-            x_accounts: 1,
+            accounts: [(KnownPlatform::X, 1), (KnownPlatform::Google, 1)]
+                .into_iter()
+                .collect(),
             published: 1,
             ..Activity::default()
         }
@@ -255,7 +263,7 @@ async fn the_worked_example_counts_each_act_once() {
         Activity {
             transfers: 1,
             links: 1,
-            x_accounts: 1,
+            accounts: x_only(1),
             published: 1,
             ..Activity::default()
         }
@@ -267,9 +275,11 @@ async fn the_worked_example_counts_each_act_once() {
             transfers: 1,
             received: 2,
             referrals: 1,
-            referred_x_accounts: 1,
+            referred_accounts: x_only(1),
             links: 3,
-            x_accounts: 2,
+            accounts: [(KnownPlatform::X, 2), (KnownPlatform::Google, 1)]
+                .into_iter()
+                .collect(),
             published: 2,
             ..Activity::default()
         }
@@ -278,7 +288,7 @@ async fn the_worked_example_counts_each_act_once() {
         binder,
         Activity {
             links: 1,
-            x_accounts: 1,
+            accounts: x_only(1),
             ..Activity::default()
         }
     );
@@ -363,7 +373,7 @@ async fn a_paid_handle_joins_and_turns_active() {
         active,
         // W2 bound Carol.
         links: 1,
-        x_accounts: 1,
+        accounts: x_only(1),
         published: 1,
         ..Activity::default()
     };
@@ -416,7 +426,7 @@ async fn a_renamed_account_joins_once() {
         .try_into()
         .expect("two entries");
     // Two handles bound, one X account.
-    assert_eq!(renamed.x_accounts, 1);
+    assert_eq!(renamed.accounts.of(KnownPlatform::X), 1);
     assert_eq!(
         payer,
         Activity {
@@ -607,7 +617,7 @@ async fn a_self_payment_counts_nowhere() {
             new_people: 1,
             received: 1,
             links: 1,
-            x_accounts: 1,
+            accounts: x_only(1),
             published: 2,
             ..Activity::default()
         }
@@ -785,7 +795,7 @@ async fn reach_answers_as_of_the_period_end() {
         linker,
         Activity {
             links: 1,
-            x_accounts: 1,
+            accounts: x_only(1),
             published: 1,
             ..Activity::default()
         }
@@ -1032,7 +1042,7 @@ async fn a_held_share_counts_for_its_claimer_at_the_claim() {
         .expect("one entry");
     assert_eq!(claimer.referrals, 1);
     // The claim keeps the X account V bound when the share was held.
-    assert_eq!(claimer.referred_x_accounts, 1);
+    assert_eq!(claimer.referred_accounts.of(KnownPlatform::X), 1);
     // The share reached W through the splitter's deposit: a referral, not a
     // payment received.
     assert_eq!(claimer.received, 0);
@@ -1059,7 +1069,7 @@ async fn one_identity_on_two_chains_is_a_link_on_each() {
             .bind(w, proof(hx, "7701", 1000), Disclose::Name, U256::ZERO)
             .await;
     }
-    // A Google account is a link, and no X account.
+    // A Google account is a link, and a Google account, no X account.
     a.libid
         .bind(
             w,
@@ -1091,14 +1101,20 @@ async fn one_identity_on_two_chains_is_a_link_on_each() {
         .try_into()
         .expect("one entry");
     assert_eq!(
-        (activity.links, activity.published, activity.x_accounts),
-        (3, 3, 1)
+        (activity.links, activity.published, activity.accounts),
+        (
+            3,
+            3,
+            [(KnownPlatform::X, 1), (KnownPlatform::Google, 1)]
+                .into_iter()
+                .collect()
+        )
     );
 }
 
 /// One invitee's X account bound on two chains through one referrer is two
 /// referrals and one referred X account; a Google invitee is a referral and
-/// no X account. Chain B refers through `ReferralSplitterV2`, whose `BindFee`
+/// a referred Google account, no X account. Chain B refers through `ReferralSplitterV2`, whose `BindFee`
 /// finds its bind as `Referred` does: its own invitee is one more account.
 #[tokio::test]
 async fn one_invitee_on_two_chains_is_one_referred_x_account() {
@@ -1161,7 +1177,15 @@ async fn one_invitee_on_two_chains_is_one_referred_x_account() {
         .expect("the activity")
         .try_into()
         .expect("one entry");
-    assert_eq!((referrer.referrals, referrer.referred_x_accounts), (4, 2));
+    assert_eq!(
+        (referrer.referrals, referrer.referred_accounts),
+        (
+            4,
+            [(KnownPlatform::X, 2), (KnownPlatform::Google, 1)]
+                .into_iter()
+                .collect()
+        )
+    );
 }
 
 /// An invite between two wallets of one entry counts nowhere, as a share the
@@ -1217,8 +1241,20 @@ async fn an_invite_within_one_entry_counts_nowhere() {
         .await
         .try_into()
         .expect("two entries");
-    assert_eq!((apart.referrals, apart.referred_x_accounts), (2, 2));
-    assert_eq!((together.referrals, together.referred_x_accounts), (0, 0));
+    assert_eq!(
+        (
+            apart.referrals,
+            apart.referred_accounts.of(KnownPlatform::X)
+        ),
+        (2, 2)
+    );
+    assert_eq!(
+        (
+            together.referrals,
+            together.referred_accounts.of(KnownPlatform::X)
+        ),
+        (0, 0)
+    );
 }
 
 /// A contract wallet binds the invited handle as three X accounts in one
@@ -1277,7 +1313,13 @@ async fn a_referral_names_the_bind_just_before_it_in_its_transaction() {
         .expect("the activity")
         .try_into()
         .expect("one entry");
-    assert_eq!((referrer.referrals, referrer.referred_x_accounts), (2, 1));
+    assert_eq!(
+        (
+            referrer.referrals,
+            referrer.referred_accounts.of(KnownPlatform::X)
+        ),
+        (2, 1)
+    );
 }
 
 /// Reach reads each chain apart: a rename on one chain retires the username

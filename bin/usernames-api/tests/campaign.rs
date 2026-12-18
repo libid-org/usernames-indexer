@@ -76,7 +76,10 @@ use usernames_core::{
     },
     chain::NATIVE_COIN,
     db::{
-        campaign::CAMPAIGN_DEADLINE,
+        campaign::{
+            Accounts,
+            CAMPAIGN_DEADLINE,
+        },
         Store,
     },
     events::{
@@ -408,8 +411,8 @@ fn claim(claimer: Address, handle: &str) -> NamesEvent {
     })
 }
 
-/// Alice asked by `asked`: three links, one of them an X account, her name,
-/// and the sender's three forwards in the period.
+/// Alice asked by `asked`: three links, an X, a Google and a Telegram
+/// account, her name, and the sender's three forwards in the period.
 fn alice(asked: Entry) -> Record {
     Record {
         asked,
@@ -421,8 +424,15 @@ fn alice(asked: Entry) -> Record {
         received: Some(3),
         referrals: Some(0),
         referred_x_accounts: Some(0),
+        referred_accounts: Some(Accounts::default()),
         links: Some(3),
         x_accounts: Some(1),
+        accounts: Some(
+            [X, GOOGLE, KnownPlatform::Telegram]
+                .map(|platform| (platform, 1))
+                .into_iter()
+                .collect(),
+        ),
         published: Some(1),
     }
 }
@@ -440,8 +450,10 @@ fn sender(asked: Entry) -> Record {
         received: Some(0),
         referrals: Some(0),
         referred_x_accounts: Some(0),
+        referred_accounts: Some(Accounts::default()),
         links: Some(0),
         x_accounts: Some(0),
+        accounts: Some(Accounts::default()),
         published: Some(0),
     }
 }
@@ -458,8 +470,10 @@ fn not_found(asked: Entry) -> Record {
         received: None,
         referrals: None,
         referred_x_accounts: None,
+        referred_accounts: None,
         links: None,
         x_accounts: None,
+        accounts: None,
         published: None,
     }
 }
