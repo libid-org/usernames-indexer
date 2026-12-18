@@ -65,6 +65,8 @@ const VOLUME: &str = include_str!("../sql/plan_volume.sql");
 const VACUUM: &str = include_str!("../sql/plan_vacuum.sql");
 /// The campaign read's heavy keys, beside the volume.
 const CAMPAIGN: &str = include_str!("../sql/plan_campaign.sql");
+/// Wallets in no campaign batch, beside the campaign's keys.
+const OTHER_WALLETS: &str = include_str!("../sql/plan_other_wallets.sql");
 /// A deep prefix group for the search pages, beside the volume.
 const SEARCH: &str = include_str!("../sql/plan_search.sql");
 
@@ -563,6 +565,10 @@ async fn every_read_over_the_big_tables_seeks_its_index() {
         .execute(&mut *conn)
         .await
         .expect("the campaign's keys load");
+    sqlx::raw_sql(OTHER_WALLETS)
+        .execute(&mut *conn)
+        .await
+        .expect("the other wallets load");
     sqlx::raw_sql(SEARCH)
         .execute(&mut *conn)
         .await
