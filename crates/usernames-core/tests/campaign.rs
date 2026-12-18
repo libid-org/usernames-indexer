@@ -15,7 +15,10 @@ use alloy::primitives::{
     Address,
     U256,
 };
-use sqlx::PgPool;
+use sqlx::{
+    FromRow,
+    PgPool,
+};
 use usernames_core::{
     db::{
         self,
@@ -27,8 +30,10 @@ use usernames_core::{
             Period,
             CAMPAIGN_DEADLINE,
         },
+        sql,
         stats::Deadline,
         Store,
+        DEFAULT_API_STATEMENT_TIMEOUT,
     },
     nodes::KnownPlatform,
 };
@@ -45,6 +50,9 @@ use usernames_fixtures::{
     IdNode,
     IndexedChain,
 };
+
+/// How a statement prepared on a connection was planned.
+const PREPARED_PLANS: &str = include_str!("sql/prepared_plans.sql");
 
 /// The chains of this file's tests, apart from every other suite's.
 const WORKED: u64 = ChainId::CampaignWorked.id();
@@ -1763,4 +1771,65 @@ async fn one_wallet_reached_three_ways_counts_once() {
     // Two identities, one of them bound twice.
     assert_eq!(once.links, 2);
     assert_eq!(twice, once);
+}
+
+/// How a prepared statement's runs were planned, as `pg_prepared_statements`
+/// counts them.
+#[derive(Debug, PartialEq, Eq, FromRow)]
+struct Planned {
+    generic_plans: i64,
+    custom_plans: i64,
+}
+
+/// Every run plans the batch's statements for that batch. The store keeps
+/// them prepared on its connection, and from the sixth run Postgres may
+/// switch one to a generic plan, which cannot tell a batch's wallets from
+/// the rest of the history.
+#[tokio::test]
+async fn every_run_plans_the_activity_for_its_batch() {
+    db::connect_and_migrate(&database_url())
+        .await
+        .expect("database")
+        .close()
+        .await;
+    let one = db::connect(&database_url(), 1, DEFAULT_API_STATEMENT_TIMEOUT)
+        .await
+        .expect("one connection");
+    let store = Store::new(one.clone());
+    let period = Period::new(0, 1_000).expect("a period");
+    for _ in 0..6 {
+        store
+            .activity(
+                &[vec![Address::repeat_byte(0xA6)]],
+                period,
+                &Deadline::after(CAMPAIGN_DEADLINE),
+            )
+            .await
+            .expect("the activity");
+    }
+    let mut conn = one.acquire().await.expect("the store's connection");
+    let mut planned = Vec::new();
+    for (name, statement) in [
+        ("paid", sql::CAMPAIGN_PAID),
+        ("received", sql::CAMPAIGN_RECEIVED),
+        ("referrals", sql::CAMPAIGN_REFERRALS),
+        ("acts", sql::CAMPAIGN_ACTS),
+    ] {
+        let runs: Planned = sqlx::query_as(PREPARED_PLANS)
+            .bind(statement)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap_or_else(|e| panic!("{name}'s plans: {e}"));
+        planned.push((name, runs));
+    }
+    let each = |name| {
+        (
+            name,
+            Planned {
+                generic_plans: 0,
+                custom_plans: 6,
+            },
+        )
+    };
+    assert_eq!(planned, ["paid", "received", "referrals", "acts"].map(each));
 }
