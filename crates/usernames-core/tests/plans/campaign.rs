@@ -168,18 +168,21 @@ impl CampaignPlans for PgConnection {
                 .reading_first_deposits_once(!walks_nodes)
                 .reading_node_history(walks_nodes),
             );
-            // An entry drops the payments and invites between its own
-            // wallets, a few. Over 1,000 rows the planner may read this
-            // volume's claims and binds by kind, a choice its row counts
-            // make, so only the anti join is checked.
+            // Over 1,000 rows each wallet still seeks its own history: the
+            // other wallets' binds and claims outnumber the batch's, so a
+            // read of a whole kind would read theirs too. An entry drops the
+            // payments and invites between its own wallets, a few.
             plans.push(
                 Plan {
                     name: batched,
-                    seeks: None,
+                    seeks: Some(seeks),
                     text: self
                         .batch_plan(batched, statement, &batch_entries, &batch)
                         .await,
                 }
+                .reading_no_chain_index()
+                .reading_first_deposits_once(!walks_nodes)
+                .reading_node_history(walks_nodes)
                 .anti_joining_by_hash(),
             );
         }
