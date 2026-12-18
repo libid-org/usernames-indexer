@@ -14,6 +14,10 @@ use sqlx::{
 };
 use usernames_core::db::sql;
 
+/// 996 of the volume's addresses: with the four heavy keys, a batch of
+/// 1,000 rows.
+const VOLUME_WALLETS: &str = include_str!("../sql/plan_volume_wallets.sql");
+
 /// What `reach` seeks: a wallet's own history, an identity's or a handle's
 /// rows, each bind by its handle, a rename's retire by its block, and a
 /// handle's retire after its last bind in its own history.
@@ -74,6 +78,18 @@ impl CampaignPlans for PgConnection {
         let wallets =
             [0xCA, 0xCB, 2, 0xC5].map(|byte| Address::repeat_byte(byte).to_vec());
         let entries = [0, 1, 2, 3];
+        // A batch of 1,000 rows: those four and 996 of the volume's
+        // addresses, each its own entry, the referrer of 10,000 forwards
+        // among them.
+        let mut batch = wallets.to_vec();
+        batch.extend(
+            sqlx::query_scalar::<_, Vec<u8>>(VOLUME_WALLETS)
+                .fetch_all(&mut *self)
+                .await
+                .expect("the volume's wallets"),
+        );
+        let batch_entries: Vec<i32> = (0..1_000).collect();
+        assert_eq!(batch.len(), batch_entries.len(), "a batch of 1,000 rows");
         let history: &[&str] = &[
             "address_events_history_idx:address,block_time",
             "events_pkey",
@@ -81,10 +97,11 @@ impl CampaignPlans for PgConnection {
         // Of these, only `received` reads a node's history, between a claimed
         // round's first deposit and its claim; `paid` reaches a deposit's claim
         // through the node's binds and the binders' own claims.
-        for (name, generic, statement, seeks, walks_nodes) in [
+        let statements = [
             (
                 "campaign paid",
                 "campaign paid, generic",
+                "campaign paid, 1,000 rows",
                 sql::CAMPAIGN_PAID,
                 &[
                     "address_events_history_idx:address,block_time",
@@ -96,6 +113,7 @@ impl CampaignPlans for PgConnection {
             (
                 "campaign received",
                 "campaign received, generic",
+                "campaign received, 1,000 rows",
                 sql::CAMPAIGN_RECEIVED,
                 &[
                     "address_events_history_idx:address,block_time",
@@ -108,6 +126,7 @@ impl CampaignPlans for PgConnection {
             (
                 "campaign referrals",
                 "campaign referrals, generic",
+                "campaign referrals, 1,000 rows",
                 sql::CAMPAIGN_REFERRALS,
                 &[
                     "address_events_history_idx:address,block_time",
@@ -121,21 +140,14 @@ impl CampaignPlans for PgConnection {
             (
                 "campaign acts",
                 "campaign acts, generic",
+                "campaign acts, 1,000 rows",
                 sql::CAMPAIGN_ACTS,
                 history,
                 false,
             ),
-        ] {
-            let explained = explain(statement);
-            let text = sqlx::query_scalar::<_, String>(&explained)
-                .bind(entries)
-                .bind(&wallets)
-                .bind(99_000_i64)
-                .bind(200_000_i64)
-                .fetch_all(&mut *self)
-                .await
-                .unwrap_or_else(|e| panic!("{name}: {e}"))
-                .join("\n");
+        ];
+        for (name, generic, batched, statement, seeks, walks_nodes) in statements {
+            let text = self.batch_plan(name, statement, &entries, &wallets).await;
             plans.push(
                 Plan {
                     name,
@@ -156,8 +168,57 @@ impl CampaignPlans for PgConnection {
                 .reading_first_deposits_once(!walks_nodes)
                 .reading_node_history(walks_nodes),
             );
+            // An entry drops the payments and invites between its own
+            // wallets, a few; the batch's size decides only which index
+            // wins, so no seek is named.
+            plans.push(
+                Plan {
+                    name: batched,
+                    seeks: None,
+                    text: self
+                        .batch_plan(batched, statement, &batch_entries, &batch)
+                        .await,
+                }
+                .reading_no_chain_index()
+                .reading_first_deposits_once(!walks_nodes)
+                .reading_node_history(walks_nodes)
+                .anti_joining_by_hash(),
+            );
         }
         plans
+    }
+}
+
+/// An activity statement's plan over one batch.
+trait BatchPlan {
+    /// `statement`'s plan over `entries` and `wallets`, in a period over all
+    /// of plan_campaign.sql's blocks.
+    async fn batch_plan(
+        &mut self,
+        name: &str,
+        statement: &str,
+        entries: &[i32],
+        wallets: &[Vec<u8>],
+    ) -> String;
+}
+
+impl BatchPlan for PgConnection {
+    async fn batch_plan(
+        &mut self,
+        name: &str,
+        statement: &str,
+        entries: &[i32],
+        wallets: &[Vec<u8>],
+    ) -> String {
+        sqlx::query_scalar::<_, String>(&explain(statement))
+            .bind(entries)
+            .bind(wallets)
+            .bind(99_000_i64)
+            .bind(200_000_i64)
+            .fetch_all(&mut *self)
+            .await
+            .unwrap_or_else(|e| panic!("{name}: {e}"))
+            .join("\n")
     }
 }
 
@@ -195,6 +256,11 @@ trait CampaignPlan: Sized {
     /// `events_handle_history_idx`: a node's history grows with every
     /// deposit anyone sends it.
     fn reading_node_history(self, walks_nodes: bool) -> Self;
+
+    /// Panics if the plan anti-joins in a nested loop: an entry drops the
+    /// payments and invites between its own wallets, and a nested loop over
+    /// the batch compares every row with every entry.
+    fn anti_joining_by_hash(self) -> Self;
 }
 
 impl CampaignPlan for Plan {
@@ -233,6 +299,15 @@ impl CampaignPlan for Plan {
         assert!(
             walks_nodes || !text.contains("events_handle_history_idx"),
             "{name} walks a node's history:\n{text}"
+        );
+        self
+    }
+
+    fn anti_joining_by_hash(self) -> Self {
+        let Self { name, text, .. } = &self;
+        assert!(
+            !text.contains("Nested Loop Anti Join"),
+            "{name} anti-joins in a nested loop:\n{text}"
         );
         self
     }
