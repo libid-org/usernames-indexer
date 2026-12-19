@@ -6,6 +6,12 @@
 ALTER TABLE names.chains
     ADD COLUMN source_fee_recipient BYTEA;
 
+-- The recipient and the fees were never read: every protocol value is
+-- withdrawn until the indexer reads them all, as after a change.
+UPDATE names.chains
+SET protocol_block = NULL, operation_domain = NULL, node_keyed = NULL, proof_verifier = NULL,
+    bind_fee = NULL, share_bps = NULL, platforms = NULL;
+
 ALTER TABLE names.events
     DROP CONSTRAINT events_kind_check,
     ADD CONSTRAINT events_kind_check CHECK (kind IN (

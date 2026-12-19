@@ -347,6 +347,36 @@ async fn a_deposit_from_before_003_gets_a_source_fee_of_0() {
     database.close().await;
 }
 
+/// 003 withdraws a chain's protocol values: the source fee recipient and fees
+/// were never read, so no value answers until the indexer reads them all.
+#[tokio::test]
+async fn migration_003_withdraws_the_protocol_values() {
+    let database = Empty::open("usernames_migrations_003_protocol").await;
+    let pool = database.pool().await;
+    Release::of_this_build_to(2).migrate(&pool).await;
+    sqlx::query(
+        "INSERT INTO names.chains (chain_id, writer, protocol_block, operation_domain,
+             node_keyed, proof_verifier, bind_fee, share_bps, platforms)
+         VALUES (1, 1, 7, '\\x01', true, '\\x02', 3, 500, '[]')",
+    )
+    .execute(&pool)
+    .await
+    .expect("a chain as 002 read it");
+    MIGRATOR.run(&pool).await.expect("003");
+
+    let kept: i32 = sqlx::query_scalar(
+        "SELECT num_nonnulls(protocol_block, operation_domain, node_keyed, proof_verifier,
+             bind_fee, share_bps, platforms)
+         FROM names.chains",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("the chain");
+    assert_eq!(kept, 0);
+    pool.close().await;
+    database.close().await;
+}
+
 /// After 003 a deposit without a source fee is refused: an older build that
 /// leaves the column out fails its insert rather than journal a row this one
 /// cannot read.

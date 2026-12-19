@@ -196,7 +196,9 @@ the log carried `(0, 0)`, and for a deposit the escrow logged before it
 logged a source; the indexer decodes both shapes of the two events. The
 libID spec's per-platform template makes the link, and the API builds none:
 show no link for a platform the spec does not define, or an id that does not
-match its platform's format. Anybody can log any pair with a 1-wei deposit.
+match its platform's format. Anybody can log any pair: for a 1-wei deposit
+on a source platform with no fee, or to a held handle, which gets the fee
+back; otherwise for 1 wei plus that platform's `sourceFee`.
 
 A `deposited` event also carries `sourceFee`, the log's `fee`: what the
 sender paid the escrow for the source, in the chain's own coin and apart from
@@ -707,7 +709,8 @@ fails, `/v1/status` shows it as `lastWindowError`, and the cursor stays
 before the log until an indexer that reads it runs. The release whose
 deposits carry a `source` and its fee adds migration `003`, taken in place
 with no replay: a deposit indexed before it reads as one with no source and
-a source fee of 0, as its log was. Once the escrow runs that code, every
+a source fee of 0, as its log was, and `protocolBlock` and every protocol
+value answer null until the indexer's first read. Once the escrow runs that code, every
 `Deposited` and `Forwarded` it logs has the new shape, with a source or
 without, and its source fee settings are new events too. If the escrow's
 `Upgraded` to it is at or below a chain's cursor when the older indexer

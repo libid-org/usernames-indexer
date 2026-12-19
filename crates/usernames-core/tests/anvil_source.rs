@@ -21,6 +21,7 @@ use libid_contracts::{
 };
 use usernames_core::{
     api::model::{
+        ChainHistory,
         HandleAmounts,
         HandleHistory,
         HistoryEvent,
@@ -235,6 +236,27 @@ async fn indexes_deposits_logged_before_and_after_the_source() {
     };
     assert_eq!(fee_of(x), Some(U256::from(SOURCE_FEE)));
     assert_eq!(fee_of(KnownPlatform::GitHub), Some(U256::ZERO));
+
+    // The chain's history lists both settings as the escrow logged them.
+    for (kind, expected) in [
+        (
+            "source_fee_set",
+            HistoryEvent::SourceFeeSet {
+                platform_id: x.id(),
+                fee: U256::from(SOURCE_FEE),
+            },
+        ),
+        (
+            "source_fee_recipient_set",
+            HistoryEvent::SourceFeeRecipientSet {
+                recipient: RECIPIENT,
+            },
+        ),
+    ] {
+        let path = format!("/v1/history/chain/{chain_id}?kind={kind}");
+        let history: ChainHistory = pool.get(&path).await.answer();
+        assert_eq!(history.entries.events(), [&expected], "{path}");
+    }
 
     // The handle's history lists the same sources, newest first.
     let history: HandleHistory = pool
