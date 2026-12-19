@@ -141,6 +141,21 @@ impl Release {
         })
     }
 
+    /// This build's migrations up to `last`: a release before the later
+    /// ones.
+    fn of_this_build_to(last: i64) -> Self {
+        let migrations = MIGRATOR
+            .migrations
+            .iter()
+            .filter(|migration| migration.version <= last)
+            .cloned()
+            .collect::<Vec<_>>();
+        Self(Migrator {
+            migrations: Cow::Owned(migrations),
+            ..Migrator::DEFAULT
+        })
+    }
+
     /// The database as this release migrated it.
     async fn migrate(&self, pool: &PgPool) {
         self.0
@@ -302,6 +317,34 @@ async fn a_database_v0_17_1_indexed_upgrades_to_a_fresh_index() {
     fresh_pool.close().await;
     upgraded.close().await;
     fresh.close().await;
+}
+
+/// A deposit journaled before 003 reads as one with no source: 003 gives it
+/// a source fee of 0, which the journal needs to decode a deposit.
+#[tokio::test]
+async fn a_deposit_from_before_003_gets_a_source_fee_of_0() {
+    let database = Empty::open("usernames_migrations_003_deposit").await;
+    let pool = database.pool().await;
+    Release::of_this_build_to(2).migrate(&pool).await;
+    sqlx::query(
+        "INSERT INTO names.events (chain_id, block_number, log_index, tx_hash,
+             block_time, kind, handle_node, token, sender, round, amount, refundable_at)
+         VALUES (1, 1, 0, '\\x00', 0, 'deposited', '\\x01', '\\x02', '\\x03', 0, 5, 0)",
+    )
+    .execute(&pool)
+    .await
+    .expect("a deposit as 002 journaled it");
+    MIGRATOR.run(&pool).await.expect("003");
+
+    let row: (Option<String>, Option<Vec<u8>>, Option<Vec<u8>>) = sqlx::query_as(
+        "SELECT source_fee::text, source_platform, source_id FROM names.events",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("the deposit");
+    assert_eq!(row, (Some("0".to_owned()), None, None));
+    pool.close().await;
+    database.close().await;
 }
 
 #[test]

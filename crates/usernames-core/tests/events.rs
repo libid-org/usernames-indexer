@@ -397,6 +397,32 @@ fn a_fee_set_decodes_as_the_bind_fee() {
     assert_eq!(event.handle_node(), None);
 }
 
+/// Every event the escrow's ABI declares either decodes or is one the index
+/// names as unread, so no topic the escrow can log stops the index.
+#[test]
+fn every_escrow_event_is_read_or_named_unread() {
+    let log = |topic: &[u8; 32]| {
+        mined(LogData::new_unchecked(
+            vec![B256::from(*topic)],
+            Default::default(),
+        ))
+    };
+    let contracts = usernames_core::chain::Contracts {
+        registry: Address::repeat_byte(0x10),
+        escrow: Some(Address::repeat_byte(0x11)),
+        referral_splitter: None,
+    };
+    for topic in HandleEscrow::HandleEscrowEvents::SELECTORS {
+        let log = log(topic);
+        let decoded = !matches!(NamesEvent::from_escrow(&log), Ok(None));
+        assert!(
+            decoded || contracts.unread(&log).is_some(),
+            "the escrow's event {} is neither read nor named unread",
+            B256::from(*topic)
+        );
+    }
+}
+
 #[test]
 fn the_escrow_s_source_fee_settings_decode_as_their_own_events() {
     let platform = KnownPlatform::X.id();

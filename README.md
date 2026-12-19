@@ -701,12 +701,15 @@ keeps `pg_trgm`, which a least-privilege role cannot create.
 
 A release that reads a new HandleEscrow event shape goes out before the
 escrow's proxy is upgraded to the code that logs it: deploy it, let every
-chain replay, then upgrade the escrow. An older indexer would skip the new
+chain catch up, then upgrade the escrow. An older indexer would skip the new
 events, and this one stops at an escrow topic it does not read: the window
 fails, `/v1/status` shows it as `lastWindowError`, and the cursor stays
 before the log until an indexer that reads it runs. The release whose
-deposits carry a `source` and its fee changes migration `001`, so it needs a new
-database and a full replay, not a rolling update.
+deposits carry a `source` and its fee adds migration `003`, taken in place
+with no replay: a deposit indexed before it reads as one with no source and
+a source fee of 0, as its log was. If a chain's escrow logged a `source`
+before that release indexed the chain, the older indexer skipped those
+deposits: that database needs a new one and a full replay.
 
 Probes belong to the API: `GET /health` for liveness; for readiness gate on
 the status code of `GET /v1/status`, which is 200 whenever the database

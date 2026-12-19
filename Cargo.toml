@@ -27,8 +27,8 @@ http-body-util = "0.1"
 humantime = "2"
 # Unicode properties a served token symbol is checked against.
 icu_properties = "2"
-# TEMPORARY: must name the first release with libID-contracts PR #157, which
-# 0.26.0 and earlier lack, when the [patch] below is dropped.
+# TEMPORARY: must name the first release with libID-contracts PR #157 when
+# the [patch] below is dropped; no release has it yet.
 libid-contracts = "0.25"
 # The escrow as it was before `Deposited` and `Forwarded` logged a source:
 # the suites run it behind the proxy to log the shape upgraded proxies hold.
