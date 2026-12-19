@@ -45,7 +45,7 @@ use usernames_fixtures::{
 };
 
 /// The indexed chain, apart from every other suite's.
-const CHAIN: u64 = 43191;
+const CHAIN: u64 = 43196;
 
 /// An escrow payment entry, as the suite compares it.
 trait Payment {

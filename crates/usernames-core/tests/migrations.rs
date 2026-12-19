@@ -347,6 +347,38 @@ async fn a_deposit_from_before_003_gets_a_source_fee_of_0() {
     database.close().await;
 }
 
+/// After 003 a deposit without a source fee is refused: an older build that
+/// leaves the column out fails its insert rather than journal a row this one
+/// cannot read.
+#[tokio::test]
+async fn a_deposit_without_a_source_fee_is_refused_after_003() {
+    let database = Empty::open("usernames_migrations_003_refusal").await;
+    let pool = database.pool().await;
+    MIGRATOR.run(&pool).await.expect("this build's migrations");
+    let deposit = |log_index: i64, source_fee: Option<&'static str>| {
+        sqlx::query(
+            "INSERT INTO names.events (chain_id, block_number, log_index, tx_hash,
+                 block_time, kind, handle_node, token, sender, round, amount,
+                 refundable_at, source_fee)
+             VALUES (1, 1, $1, '\\x00', 0, 'deposited', '\\x01', '\\x02', '\\x03', 0, 5,
+                 0, $2::numeric)",
+        )
+        .bind(log_index)
+        .bind(source_fee)
+        .execute(&pool)
+    };
+    deposit(0, Some("0")).await.expect("a deposit with its fee");
+    let refused = deposit(1, None)
+        .await
+        .expect_err("a deposit without its fee");
+    assert!(
+        refused.to_string().contains("events_source_fee_check"),
+        "{refused}"
+    );
+    pool.close().await;
+    database.close().await;
+}
+
 #[test]
 fn migration_001_is_the_one_released_databases_applied() {
     let first = MIGRATOR

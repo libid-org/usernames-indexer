@@ -916,7 +916,8 @@ impl NamesEvent {
                 source_fee: d.fee,
             }
         } else if topic0 == IHandleEscrowLegacyEvents::Deposited::SIGNATURE_HASH {
-            let d: IHandleEscrowLegacyEvents::Deposited = log.payload("Deposited")?;
+            let d: IHandleEscrowLegacyEvents::Deposited =
+                log.payload("Deposited (pre-source)")?;
             EscrowEvent::Deposited {
                 handle_node: d.handleNode,
                 token: d.token,
@@ -939,7 +940,8 @@ impl NamesEvent {
                 source: Source::of(d.sourcePlatform, d.sourceId),
             }
         } else if topic0 == IHandleEscrowLegacyEvents::Forwarded::SIGNATURE_HASH {
-            let d: IHandleEscrowLegacyEvents::Forwarded = log.payload("Forwarded")?;
+            let d: IHandleEscrowLegacyEvents::Forwarded =
+                log.payload("Forwarded (pre-source)")?;
             EscrowEvent::Forwarded {
                 handle_node: d.handleNode,
                 token: d.token,

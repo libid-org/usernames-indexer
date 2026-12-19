@@ -23,3 +23,8 @@ ALTER TABLE names.events
     ADD COLUMN source_fee      NUMERIC(78,0);
 
 UPDATE names.events SET source_fee = 0 WHERE kind = 'deposited';
+
+-- Every `deposited` row has its fee, and no other row has one: a build
+-- that leaves the column out fails its insert.
+ALTER TABLE names.events
+    ADD CONSTRAINT events_source_fee_check CHECK ((kind = 'deposited') = (source_fee IS NOT NULL));

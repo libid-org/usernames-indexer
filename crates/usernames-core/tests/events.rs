@@ -397,6 +397,21 @@ fn a_fee_set_decodes_as_the_bind_fee() {
     assert_eq!(event.handle_node(), None);
 }
 
+/// The escrow's source fee settings make the index read the protocol again.
+#[test]
+fn a_source_fee_setting_changes_the_protocol() {
+    for topic in [
+        HandleEscrow::SourceFeeSet::SIGNATURE_HASH,
+        HandleEscrow::SourceFeeRecipientSet::SIGNATURE_HASH,
+    ] {
+        let log = mined(LogData::new_unchecked(vec![topic], Default::default()));
+        assert!(
+            usernames_core::protocol::Protocol::changed_by(&log),
+            "{topic}"
+        );
+    }
+}
+
 /// Every event the escrow's ABI declares either decodes or is one the index
 /// names as unread, so no topic the escrow can log stops the index.
 #[test]

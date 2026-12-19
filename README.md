@@ -707,9 +707,13 @@ fails, `/v1/status` shows it as `lastWindowError`, and the cursor stays
 before the log until an indexer that reads it runs. The release whose
 deposits carry a `source` and its fee adds migration `003`, taken in place
 with no replay: a deposit indexed before it reads as one with no source and
-a source fee of 0, as its log was. If a chain's escrow logged a `source`
-before that release indexed the chain, the older indexer skipped those
-deposits: that database needs a new one and a full replay.
+a source fee of 0, as its log was. Once the escrow runs that code, every
+`Deposited` and `Forwarded` it logs has the new shape, with a source or
+without, and its source fee settings are new events too. If the escrow's
+`Upgraded` to it is at or below a chain's cursor when the older indexer
+stops, that indexer skipped those logs: the database needs a new one and a
+full replay, which takes as long as the first index did. The indexer reads
+escrow logs from libid-contracts 0.21 on: a log in an older shape stops it.
 
 Probes belong to the API: `GET /health` for liveness; for readiness gate on
 the status code of `GET /v1/status`, which is 200 whenever the database
