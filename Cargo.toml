@@ -27,6 +27,7 @@ http-body-util = "0.1"
 humantime = "2"
 # Unicode properties a served token symbol is checked against.
 icu_properties = "2"
+prometheus-client = "0.25"
 # TEMPORARY: must name the first release with libID-contracts PR #157 when
 # the [patch] below is dropped; no release has it yet.
 libid-contracts = "0.25"
@@ -36,7 +37,6 @@ libid-contracts-pre-source = { package = "libid-contracts", version = "=0.23.0" 
 libid-identity = { version = "0.23", features = ["node"] }
 libid-profiles = "0.23"
 libid-signer = "0.9.1"
-prometheus-client = "0.25"
 # Tells apart the failures in alloy's HTTP transport errors, which carry
 # the reqwest error underneath, and asks the price source for /v1/stats.
 reqwest = { version = "0.13", default-features = false }

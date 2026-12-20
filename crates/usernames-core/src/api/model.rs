@@ -225,7 +225,7 @@ pub struct PlatformStatus {
     pub jwt_roots: Option<Address>,
     /// The escrow's `sourceFee(platformId)` in wei, as a decimal string:
     /// what a deposit whose source is on this platform pays on top of its
-    /// amount, `"0"` for none.
+    /// amount, `"0"` for none. Absent until the escrow answers `sourceFee`.
     #[serde_as(as = "Option<DisplayFromStr>")]
     pub source_fee: Option<U256>,
 }

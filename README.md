@@ -714,8 +714,12 @@ value answer null until the indexer's first read. Once the escrow runs that code
 `Deposited` and `Forwarded` it logs has the new shape, with a source or
 without, and its source fee settings are new events too. If the escrow's
 `Upgraded` to it is at or below a chain's cursor when the older indexer
-stops, that indexer skipped those logs: the database needs a new one and a
-full replay, which takes as long as the first index did. The indexer reads
+stops, that indexer skipped any logs of the new shape. Nothing checks this:
+before the new indexer first runs on a chain whose escrow is already
+upgraded, compare the block of the escrow's `Upgraded` log with the chain's
+`lastIndexedBlock` on `/v1/status`. At or below it, index the chain into a
+new database with a full replay, which takes as long as the first index
+did. The indexer reads
 escrow logs from libid-contracts 0.21 on: a log in an older shape stops it.
 
 Probes belong to the API: `GET /health` for liveness; for readiness gate on
