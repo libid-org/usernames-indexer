@@ -28,14 +28,14 @@ humantime = "2"
 # Unicode properties a served token symbol is checked against.
 icu_properties = "2"
 prometheus-client = "0.25"
-# TEMPORARY: must name the first release with libID-contracts PR #157 when
-# the [patch] below is dropped; no release has it yet.
-libid-contracts = "0.25"
+# TEMPORARY: 0.29.0, the first release with libID-contracts PR #157, once it
+# is out and the [patch] below is dropped.
+libid-contracts = "0.28"
 # The escrow as it was before `Deposited` and `Forwarded` logged a source:
 # the suites run it behind the proxy to log the shape upgraded proxies hold.
 libid-contracts-pre-source = { package = "libid-contracts", version = "=0.23.0" }
-libid-identity = { version = "0.23", features = ["node"] }
-libid-profiles = "0.23"
+libid-identity = { version = "0.27", features = ["node"] }
+libid-profiles = "0.27"
 libid-signer = "0.9.1"
 # Tells apart the failures in alloy's HTTP transport errors, which carry
 # the reqwest error underneath, and asks the price source for /v1/stats.
@@ -56,7 +56,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 
-# TEMPORARY: builds against libID-contracts PR #157 (`feat/escrow-source`)
-# from a sibling checkout. Drop it for the release cut from that merge.
+# TEMPORARY: builds against libID-contracts main from a sibling checkout: it
+# carries PR #157, which 0.28.0 lacks. Drop it for 0.29.0.
 [patch.crates-io]
 libid-contracts = { path = "../libID-contracts/rust/contracts" }

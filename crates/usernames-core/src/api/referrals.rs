@@ -44,6 +44,12 @@ impl Referral {
             .outcome
             .parse()
             .map_err(|e| ApiError::internal(format_args!("{at}: {e}")))?;
+        let paid = row
+            .paid
+            .as_deref()
+            .map(str::parse)
+            .transpose()
+            .map_err(|e| ApiError::internal(format_args!("{at}: paid {e}")))?;
         let delivery = row
             .delivery
             .as_deref()
@@ -65,6 +71,7 @@ impl Referral {
             binder_handle: row.binder_handle,
             fee,
             share,
+            paid,
             outcome,
             delivery,
         })

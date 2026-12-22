@@ -13,6 +13,8 @@ pub const HOLD_CHAIN: &str = include_str!("../../sql/hold_chain.sql");
 pub const SET_CURSOR: &str = include_str!("../../sql/set_cursor.sql");
 pub const SET_CHAIN_HEAD: &str = include_str!("../../sql/set_chain_head.sql");
 pub const SET_CHAIN_FINAL: &str = include_str!("../../sql/set_chain_final.sql");
+pub const SET_WINDOW_FINAL: &str = include_str!("../../sql/set_window_final.sql");
+pub const CLEAR_CHAIN_FINAL: &str = include_str!("../../sql/clear_chain_final.sql");
 pub const SET_DEPLOY_BLOCK: &str = include_str!("../../sql/set_deploy_block.sql");
 pub const SET_PROTOCOL: &str = include_str!("../../sql/set_protocol.sql");
 pub const CLEAR_PROTOCOL: &str = include_str!("../../sql/clear_protocol.sql");
@@ -22,6 +24,10 @@ pub const SET_VALID_UNTIL: &str = include_str!("../../sql/set_valid_until.sql");
 #[cfg(feature = "test-helpers")]
 pub const FORGET_CURSOR: &str = include_str!("../../sql/forget_cursor.sql");
 pub const FORGET_CHAIN: &str = include_str!("../../sql/forget_chain.sql");
+/// The splitters a chain's rows were read from.
+pub const CHAIN_SPLITTERS: &str = include_str!("../../sql/chain_splitters.sql");
+/// Splitters listed beside a chain's rows, by a replay or a backfill.
+pub const SET_SPLITTERS: &str = include_str!("../../sql/set_splitters.sql");
 /// Every row an indexer wrote for one chain into the read model: what a
 /// replay clears.
 pub const CLEAR_CHAIN: &str = include_str!("../../sql/clear_chain.sql");
@@ -64,6 +70,7 @@ pub const HISTORY_REFERRAL_LINKS: &str =
     include_str!("../../sql/history_referral_links.sql");
 pub const JOURNAL_EVENT: &str = include_str!("../../sql/journal_event.sql");
 pub const UPSERT_ID: &str = include_str!("../../sql/upsert_id.sql");
+pub const FILL_HANDLE_BLOCKS: &str = include_str!("../../sql/fill_handle_blocks.sql");
 pub const UPSERT_HANDLE: &str = include_str!("../../sql/upsert_handle.sql");
 pub const PUBLISH: &str = include_str!("../../sql/publish.sql");
 pub const WITHDRAW_NAME: &str = include_str!("../../sql/withdraw_name.sql");
@@ -76,6 +83,9 @@ pub const CLEAR_CHAIN_NAMES: &str = include_str!("../../sql/clear_chain_names.sq
 pub const INSERT_CHAIN_NAME: &str = include_str!("../../sql/insert_chain_name.sql");
 pub const CHAIN_NAMED: &str = include_str!("../../sql/chain_named.sql");
 pub const SYNCED: &str = include_str!("../../sql/synced.sql");
+/// The chains a final read withholds whatever their rows: their index has not
+/// reached their final block. The caller narrows the chain and orders.
+pub const LAGGING_CHAINS: &str = include_str!("../../sql/lagging_chains.sql");
 pub const CHAIN_CURSOR: &str = include_str!("../../sql/chain_cursor.sql");
 /// The projection every `names.ids` read shares: the row itself, the
 /// handle it points at, and whether that pair is displayed. A caller
@@ -131,18 +141,20 @@ pub const CLAIMABLE_HOLDER: &str = include_str!("../../sql/claimable_holder.sql"
 /// One sender's contributions in the same shape, with their refund dates.
 pub const REFUNDABLE_PROJECTION: &str =
     include_str!("../../sql/refundable_projection.sql");
-/// Opens the one read-only snapshot every `/v1/stats` number is read from.
+/// Opens one read-only snapshot for reads that must agree with each other:
+/// every `/v1/stats` number, and a final read's rows with its lagging chains.
 pub const STATS_SNAPSHOT: &str = include_str!("../../sql/stats_snapshot.sql");
 /// Bounds the next statement of that snapshot by the time its computation
 /// has left.
 pub const STATS_DEADLINE: &str = include_str!("../../sql/stats_deadline.sql");
 pub const STATS_TAKEN_AT: &str = include_str!("../../sql/stats_taken_at.sql");
 pub const STATS_HANDLES: &str = include_str!("../../sql/stats_handles.sql");
+pub const STATS_ACCOUNTS: &str = include_str!("../../sql/stats_accounts.sql");
 /// Every chain's totals, by measure and key.
 pub const STATS_TOTALS: &str = include_str!("../../sql/stats_totals.sql");
 /// The tokens worth a price, each with what it moved.
 pub const STATS_CANDIDATES: &str = include_str!("../../sql/stats_candidates.sql");
-/// Each chain's referral splitter, whose fees are collected.
+/// Every referral splitter each chain lists, whose fees are collected.
 pub const STATS_SPLITTERS: &str = include_str!("../../sql/stats_splitters.sql");
 /// The referral shares each chain's escrow holds now.
 pub const STATS_HELD_SHARES: &str = include_str!("../../sql/stats_held_shares.sql");
@@ -168,6 +180,8 @@ pub const STATS_PAGE_END: &str = include_str!("../../sql/stats_page_end.sql");
 pub const STATS_BACKFILL: &str = include_str!("../../sql/stats_backfill.sql");
 pub const STATS_BACKFILLED: &str = include_str!("../../sql/stats_backfilled.sql");
 pub const STATS_FOLDED: &str = include_str!("../../sql/stats_folded.sql");
+/// A chain's journal folded again under another fold rule.
+pub const STATS_REFOLD: &str = include_str!("../../sql/stats_refold.sql");
 /// One chain's rollups and the users across every chain, and the chains
 /// whose journals count those users again.
 pub const STATS_CLEAR: &str = include_str!("../../sql/stats_clear.sql");
@@ -186,3 +200,7 @@ pub const CAMPAIGN_PAID: &str = include_str!("../../sql/campaign_paid.sql");
 pub const CAMPAIGN_RECEIVED: &str = include_str!("../../sql/campaign_received.sql");
 pub const CAMPAIGN_REFERRALS: &str = include_str!("../../sql/campaign_referrals.sql");
 pub const CAMPAIGN_ACTS: &str = include_str!("../../sql/campaign_acts.sql");
+/// Plans the rest of the campaign activity's snapshot for the values each
+/// statement binds, never a generic plan its connection cached.
+pub const CAMPAIGN_CUSTOM_PLANS: &str =
+    include_str!("../../sql/campaign_custom_plans.sql");

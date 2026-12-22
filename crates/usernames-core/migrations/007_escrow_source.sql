@@ -1,5 +1,5 @@
 -- The escrow's deposit source and source fee, added in place to a database
--- 002 left.
+-- 006 left.
 
 -- The escrow's source fee recipient, read at `protocol_block` with the rest
 -- of the protocol; each platform's source fee is in `platforms`.

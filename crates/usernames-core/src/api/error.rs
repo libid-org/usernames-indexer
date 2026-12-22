@@ -55,11 +55,12 @@ pub struct ApiError {
 }
 
 impl ApiError {
-    /// A final read that withheld a chain whose newest write is not final.
+    /// A final read with no final binding that withheld a chain: its newest
+    /// write is not final, or its index is behind its final block.
     pub(crate) fn handle_not_final() -> Self {
         Self::not_found(
             ErrorCode::HandleNotFinal,
-            "a chain's newest write under this node is not final yet",
+            "a chain in scope is not final for this node yet",
         )
     }
 

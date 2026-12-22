@@ -41,7 +41,10 @@ use alloy::{
 use libid_contracts::bindings::{
     escrow::HandleEscrow,
     identity::IdentityRegistry,
-    referral::ReferralSplitter,
+    referral::{
+        ReferralSplitter,
+        ReferralSplitterV2,
+    },
 };
 use serde_json::value::to_raw_value;
 use usernames_core::{
@@ -60,11 +63,13 @@ const REGISTRY: Address = Address::repeat_byte(0x11);
 const ESCROW: Address = Address::repeat_byte(0xE5);
 
 /// The three contracts, all watched.
-const CONTRACTS: Contracts = Contracts {
-    registry: REGISTRY,
-    escrow: Some(ESCROW),
-    referral_splitter: Some(SPLITTER),
-};
+fn contracts() -> Contracts {
+    Contracts {
+        registry: REGISTRY,
+        escrow: Some(ESCROW),
+        referral_splitters: Splitters::from(Splitter::from(SPLITTER)),
+    }
+}
 
 /// A mined log of `data`, as `emitter` would emit it.
 fn mined(emitter: Address, data: LogData) -> Log {
@@ -104,17 +109,118 @@ fn referred_by(emitter: Address) -> Log {
 /// from the registry, the escrow or any other address is skipped.
 #[test]
 fn a_referral_is_read_only_from_the_configured_splitter() {
-    let contracts = CONTRACTS;
+    let contracts = contracts();
     let decoded = contracts.decode(&referred_by(SPLITTER)).unwrap();
     assert!(matches!(decoded, Some((NamesEvent::Referred { .. }, _))));
     for other in [contracts.registry, ESCROW, Address::repeat_byte(0x5C)] {
         assert!(contracts.decode(&referred_by(other)).unwrap().is_none());
     }
     let unwatched = Contracts {
-        referral_splitter: None,
+        referral_splitters: Splitters::default(),
         ..contracts
     };
     assert!(unwatched.decode(&referred_by(SPLITTER)).unwrap().is_none());
+}
+
+/// The splitter that replaced [`SPLITTER`], listed from block 8.
+const NEXT_SPLITTER: Splitter = Splitter {
+    address: Address::repeat_byte(0x5D),
+    from_block: 8,
+};
+
+/// [`SPLITTER`] from the first block, and [`NEXT_SPLITTER`] after it.
+fn two_splitters() -> Contracts {
+    Contracts {
+        referral_splitters: Splitters::try_from(vec![
+            NEXT_SPLITTER,
+            Splitter::from(SPLITTER),
+        ])
+        .expect("two splitters"),
+        ..contracts()
+    }
+}
+
+/// A listed splitter's logs count from its start: a log from its address
+/// before it is not read, and the old splitter's logs still are.
+#[test]
+fn a_splitter_is_read_from_its_start() {
+    let contracts = two_splitters();
+    assert!(contracts.reads(&referred_by(SPLITTER)));
+    assert!(!contracts.reads(&referred_by(NEXT_SPLITTER.address)));
+    let at_start = Log {
+        block_number: Some(NEXT_SPLITTER.from_block),
+        ..referred_by(NEXT_SPLITTER.address)
+    };
+    assert!(contracts.reads(&at_start));
+    assert!(!contracts.reads(&referred_by(Address::repeat_byte(0x5C))));
+}
+
+/// The bind fee comes from the newest splitter started by the block read,
+/// never from one whose start is still ahead.
+#[test]
+fn the_bind_fee_splitter_is_the_newest_started() {
+    let splitters = two_splitters().referral_splitters;
+    assert_eq!(splitters.at(NEXT_SPLITTER.from_block - 1), Some(SPLITTER));
+    assert_eq!(
+        splitters.at(NEXT_SPLITTER.from_block),
+        Some(NEXT_SPLITTER.address)
+    );
+    assert_eq!(splitters.at(u64::MAX), Some(NEXT_SPLITTER.address));
+    assert_eq!(Splitters::default().at(u64::MAX), None);
+}
+
+/// A window that holds a splitter's start re-reads the bind fee: from that
+/// block the fee is the new splitter's.
+#[test]
+fn a_window_holding_a_splitter_start_is_named() {
+    let splitters = two_splitters().referral_splitters;
+    let start = NEXT_SPLITTER.from_block;
+    assert!(splitters.start_within(start - 2..=start));
+    assert!(splitters.start_within(start..=start + 2));
+    assert!(!splitters.start_within(start + 1..=start + 9));
+    assert!(!splitters.start_within(1..=start - 1));
+}
+
+/// A splitter is written `0x…@block`, or a bare address for block 0; a list
+/// naming one address twice, or two splitters at one start, is refused.
+#[test]
+fn a_splitter_list_parses_and_refuses_repeats() {
+    let text = format!("{}@8", NEXT_SPLITTER.address);
+    let parsed: Splitter = text.parse().expect("parses");
+    assert_eq!(parsed, NEXT_SPLITTER);
+    assert_eq!(
+        parsed.to_string().parse::<Splitter>().expect("round trip"),
+        parsed
+    );
+    assert_eq!(
+        format!(" {text} ").parse::<Splitter>().expect("spaced"),
+        NEXT_SPLITTER
+    );
+    let bare: Splitter = SPLITTER.to_string().parse().expect("bare");
+    assert_eq!(bare, Splitter::from(SPLITTER));
+    assert_eq!(
+        text.replace('@', " @ ")
+            .parse::<Splitter>()
+            .expect("spaced around @"),
+        NEXT_SPLITTER
+    );
+    assert!("0x5d@eight".parse::<Splitter>().is_err());
+    let moved = Splitter {
+        from_block: 9,
+        ..NEXT_SPLITTER
+    };
+    assert!(matches!(
+        Splitters::try_from(vec![NEXT_SPLITTER, moved]),
+        Err(SplittersRefused::Repeated(_))
+    ));
+    let same_start = Splitter {
+        address: SPLITTER,
+        ..NEXT_SPLITTER
+    };
+    assert!(matches!(
+        Splitters::try_from(vec![NEXT_SPLITTER, same_start]),
+        Err(SplittersRefused::SameStart(8))
+    ));
 }
 
 /// An event a watched contract declares and the index does not read is
@@ -134,27 +240,31 @@ fn an_unread_event_is_named_by_the_contract_that_declares_it() {
     let share_set = ReferralSplitter::ShareSet { shareBps: 3000 }.encode_log_data();
 
     assert_eq!(
-        CONTRACTS.unread(&mined(REGISTRY, upgraded.clone())),
+        contracts().unread(&mined(REGISTRY, upgraded.clone())),
         Some("Upgraded(address)")
     );
     assert_eq!(
-        CONTRACTS.unread(&mined(ESCROW, initialized)),
+        contracts().unread(&mined(ESCROW, initialized)),
         Some("Initialized(uint64)")
     );
     assert_eq!(
-        CONTRACTS.unread(&mined(SPLITTER, transferred)),
+        contracts().unread(&mined(SPLITTER, transferred)),
         Some("OwnershipTransferred(address,address)")
     );
     assert_eq!(
-        CONTRACTS.unread(&mined(SPLITTER, share_set.clone())),
+        contracts().unread(&mined(SPLITTER, share_set.clone())),
         Some("ShareSet(uint16)")
     );
 
-    assert_eq!(CONTRACTS.unread(&mined(REGISTRY, share_set)), None);
-    assert_eq!(CONTRACTS.unread(&mined(SPLITTER, upgraded)), None);
+    assert_eq!(contracts().unread(&mined(REGISTRY, share_set)), None);
+    // A V2 splitter is a proxy too.
+    assert_eq!(
+        contracts().unread(&mined(SPLITTER, upgraded)),
+        Some("Upgraded(address)")
+    );
     let undeclared =
         LogData::new_unchecked(vec![B256::repeat_byte(0x7E)], Default::default());
-    assert_eq!(CONTRACTS.unread(&mined(REGISTRY, undeclared)), None);
+    assert_eq!(contracts().unread(&mined(REGISTRY, undeclared)), None);
 }
 
 /// Every event a watched contract's bindings declare is either read by
@@ -174,6 +284,10 @@ fn every_declared_event_is_read_or_named_unread() {
             SPLITTER,
             ReferralSplitter::ReferralSplitterEvents::SELECTORS,
         ),
+        (
+            SPLITTER,
+            ReferralSplitterV2::ReferralSplitterV2Events::SELECTORS,
+        ),
     ];
     for (emitter, selectors) in watched {
         for selector in selectors {
@@ -182,8 +296,8 @@ fn every_declared_event_is_read_or_named_unread() {
                 emitter,
                 LogData::new_unchecked(vec![topic], Default::default()),
             );
-            let skipped = matches!(CONTRACTS.decode(&log), Ok(None));
-            let named = CONTRACTS.unread(&log).is_some();
+            let skipped = matches!(contracts().decode(&log), Ok(None));
+            let named = contracts().unread(&log).is_some();
             assert_eq!(
                 skipped, named,
                 "{emitter} {topic}: skipped by decode {skipped}, named unread {named}"
@@ -290,7 +404,7 @@ async fn a_window_past_ten_contracts_reads_through_filters_of_ten() {
             .collect(),
         ..Protocol::default()
     };
-    let mut watched = CONTRACTS.watched();
+    let mut watched = contracts().watched();
     watched.extend(protocol.watched());
     watched.sort_unstable();
     watched.dedup();
@@ -302,7 +416,7 @@ async fn a_window_past_ten_contracts_reads_through_filters_of_ten() {
     assert_eq!(watched[PUBLICNODE_ADDRESSES - 1], REGISTRY);
 
     let endpoint = Capped::default();
-    let logs = CONTRACTS
+    let logs = contracts()
         .logs(
             &endpoint.provider(),
             Some(&protocol),

@@ -13,7 +13,22 @@ pub mod retry;
 pub mod rpc;
 
 use std::{
+    future::Future,
     num::NonZeroUsize,
+    ops::RangeInclusive,
+    pin::{
+        pin,
+        Pin,
+    },
+    sync::{
+        atomic::{
+            AtomicBool,
+            Ordering,
+        },
+        Mutex,
+        MutexGuard,
+        PoisonError,
+    },
     time::Duration,
 };
 
@@ -24,8 +39,15 @@ use alloy::{
         RootProvider,
     },
     rpc::types::Log,
+    transports::TransportError,
 };
 use anyhow::Context;
+use futures_util::future::{
+    Fuse,
+    FusedFuture,
+    FutureExt,
+    Ready,
+};
 use tokio_util::sync::CancellationToken;
 
 use self::head::Head;
@@ -38,13 +60,21 @@ pub use self::{
     },
 };
 use crate::{
-    chain::Contracts,
+    chain::{
+        Contracts,
+        Splitter,
+    },
     db::{
+        BackfillError,
         ChainWriter,
         Superseded,
         WindowError,
     },
-    events::LogBlock,
+    events::{
+        LogBlock,
+        LogPosition,
+        NamesEvent,
+    },
     protocol::Protocol,
 };
 
@@ -134,8 +164,22 @@ enum Fetched {
     /// Committed, with this many new events.
     Committed(usize),
     /// Not fetched: a reorg found after its hash was read rolled the chain
-    /// back to this block.
-    RolledBack(u64),
+    /// back.
+    RolledBack,
+}
+
+/// What a comparison of the kept hashes with the chain found.
+enum Fork {
+    /// The newest kept block is still the chain's.
+    Held,
+    /// The head stands below the newest kept block, so that block went
+    /// uncompared: the blocks from `unchecked` on may be another fork's, as
+    /// a shorter fork's are. `unchecked` follows the newest kept block at or
+    /// below the head, which matched, or is 0 when none stands there.
+    Behind { unchecked: u64 },
+    /// A reorg replaced kept blocks; the chain is rolled back to the newest
+    /// one it still holds.
+    RolledBack,
 }
 
 /// What a window writes of the stored protocol values.
@@ -155,28 +199,236 @@ pub struct Indexer {
     writer: ChainWriter,
     rpc: RpcUrl,
     config: IndexerConfig,
+    /// A withdrawal of the final block from block 0 failed, by a stop for a
+    /// replay or a poll whose head stands below every kept block: each poll
+    /// tries again, as such a poll never reaches the stop.
+    clear_pending: AtomicBool,
+    /// The splitters the list added to the chain are listed beside its rows,
+    /// their logs through the cursor taken in: no session backfills again.
+    backfilled: AtomicBool,
+    /// Why the last read of an added splitter's logs failed, while no read
+    /// after it succeeded: each poll shows it as the window error.
+    backfill_error: Mutex<Option<String>>,
+    /// The added splitters' logs read so far, until they are listed: a
+    /// session that ends resumes the reads where the last one stopped.
+    backfill: Mutex<Option<Backfill>>,
 }
 
 impl Indexer {
     /// The indexer of `writer`'s chain over `rpc`.
     pub fn new(writer: ChainWriter, rpc: RpcUrl, config: IndexerConfig) -> Self {
+        let none_added = writer.added_splitters().is_empty();
         Self {
             writer,
             rpc,
             config,
+            clear_pending: AtomicBool::new(false),
+            backfilled: AtomicBool::new(none_added),
+            backfill_error: Mutex::new(None),
+            backfill: Mutex::new(None),
+        }
+    }
+
+    /// The `max_block_range` windows of each added splitter's logs from
+    /// block `from`, or its own start when later, through `through`.
+    fn added_windows(
+        &self,
+        from: u64,
+        through: u64,
+    ) -> Vec<(Splitter, RangeInclusive<u64>)> {
+        let mut windows = Vec::new();
+        for splitter in self.writer.added_splitters() {
+            let mut from = splitter.from_block.max(from);
+            while from <= through {
+                let to = self.config.window_end(from, through);
+                windows.push((*splitter, from..=to));
+                from = to + 1;
+            }
+        }
+        windows
+    }
+
+    /// Read the added splitters' windows `backfill` has not read, one at a
+    /// time, each read again after a poll interval while it fails, keeping
+    /// each on the indexer as it lands: a range of thousands of reads keeps
+    /// what it read, across sessions too.
+    async fn read_added(&self, provider: RootProvider, backfill: Backfill) {
+        let Some(through) = backfill.through else {
+            return;
+        };
+        // A resumed backfill already read, or one with no windows, lists at
+        // the poll's start; its lag shown after that would outlive the listing.
+        if backfill.is_read(self) {
+            return;
+        }
+        while let Some(error) = self.behind(&provider, through).await {
+            self.show_unread(through, error).await;
+            tokio::time::sleep(self.config.poll_interval).await;
+        }
+        // The endpoint holds the cursor now: its lag is no longer shown.
+        self.set_backfill_error(None);
+        let windows = self.added_windows(backfill.deployed, through);
+        for (splitter, blocks) in windows.into_iter().skip(backfill.windows_read) {
+            loop {
+                let read = self
+                    .config
+                    .contracts
+                    .splitter_logs(&provider, &splitter, blocks.clone())
+                    .await;
+                match read {
+                    Ok(read) => {
+                        self.with_backfill(|backfill| backfill.add_window(read));
+                        self.set_backfill_error(None);
+                        break;
+                    }
+                    Err(error) => {
+                        self.unread(&splitter, &blocks, error).await;
+                        tokio::time::sleep(self.config.poll_interval).await;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The added splitters' reads, locked.
+    fn backfill(&self) -> MutexGuard<'_, Option<Backfill>> {
+        self.backfill.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The added splitters' reads, once every window through their cursor
+    /// is read.
+    fn backfill_read(&self) -> Option<Backfill> {
+        self.backfill()
+            .as_ref()
+            .filter(|backfill| backfill.is_read(self))
+            .cloned()
+    }
+
+    /// Change the added splitters' reads in place, if any run.
+    fn with_backfill(&self, change: impl FnOnce(&mut Backfill)) {
+        if let Some(backfill) = self.backfill().as_mut() {
+            change(backfill);
+        }
+    }
+
+    /// Note a rollback to `block` for the added splitters' reads: the logs
+    /// they read above it may be of the replaced blocks.
+    fn rolled_back(&self, block: u64) {
+        self.with_backfill(|backfill| {
+            backfill.rolled_back =
+                Some(backfill.rolled_back.map_or(block, |low| low.min(block)));
+        });
+    }
+
+    /// Why the endpoint cannot answer the added splitters' logs through
+    /// `through`: an endpoint whose head is below it answers the blocks it
+    /// lacks with no logs, which would list the splitters without them.
+    async fn behind(&self, provider: &RootProvider, through: u64) -> Option<String> {
+        match Head::latest(provider).await {
+            Ok(head) if head.number >= through => None,
+            Ok(head) => Some(format!(
+                "the endpoint's head {} is behind the cursor {through}",
+                head.number
+            )),
+            Err(error) => Some(self.rpc.redact(&error)),
+        }
+    }
+
+    /// Log and show why the added splitters' logs through `through` wait.
+    async fn show_unread(&self, through: u64, error: String) {
+        tracing::warn!(
+            %error,
+            through,
+            "the added splitters' logs unread; reading them again"
+        );
+        self.writer.set_window_error(Some(&error)).await;
+        self.set_backfill_error(Some(error));
+    }
+
+    /// Log and show a failed read of an added splitter's `blocks`.
+    async fn unread(
+        &self,
+        splitter: &Splitter,
+        blocks: &RangeInclusive<u64>,
+        error: TransportError,
+    ) {
+        let error = self.rpc.redact(&error.into());
+        tracing::warn!(
+            %error,
+            splitter = %splitter.address,
+            from = blocks.start(),
+            to = blocks.end(),
+            "the added splitter's logs unread; reading them again"
+        );
+        self.writer.set_window_error(Some(&error)).await;
+        self.set_backfill_error(Some(error));
+    }
+
+    fn backfill_error(&self) -> Option<String> {
+        self.backfill_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set_backfill_error(&self, error: Option<String>) {
+        *self
+            .backfill_error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = error;
+    }
+
+    /// The events of `logs`, in their order, past the ones the index does
+    /// not read.
+    fn events(&self, logs: &[Log]) -> anyhow::Result<Vec<(NamesEvent, LogPosition)>> {
+        let contracts = &self.config.contracts;
+        let mut events = Vec::with_capacity(logs.len());
+        for log in logs.iter().filter(|log| contracts.reads(log)) {
+            match contracts.decode(log) {
+                Ok(Some(event)) => events.push(event),
+                Ok(None) => tracing::debug!(
+                    emitter = %log.address(),
+                    block = log.block_number,
+                    "splitter event the index does not read; skipped"
+                ),
+                Err(e) => {
+                    anyhow::bail!("undecodable log at block {:?}: {e}", log.block_number)
+                }
+            }
+        }
+        Ok(events)
+    }
+
+    /// Withdraw the final block when it stands at `from` or above; a
+    /// failure is logged. One from block 0 that fails is left pending for
+    /// the next poll.
+    async fn withdraw_final(&self, from: u64) {
+        let cleared = self.writer.clear_chain_final(from).await;
+        if let Err(error) = &cleared {
+            tracing::warn!(%error, from, "failed to withdraw the final block");
+        }
+        if from == 0 {
+            self.clear_pending
+                .store(cleared.is_err(), Ordering::Relaxed);
         }
     }
 
     /// Apply `logs` — every watched log past the cursor through block
-    /// `through`, in chain order — and commit them with the cursor and with
-    /// what `protocol` says of the stored protocol values. An error leaves the
-    /// cursor where it was. Returns how many events were NEW — replayed
+    /// `through`, in chain order — and commit them with the cursor, the
+    /// chain's `final_block` and what `protocol` says of the stored protocol
+    /// values. The final block lands with a cursor, and a write never lowers
+    /// it: a steady poll's one window reaches the target, at or past it, so a
+    /// final read never sees it ahead of the cursor; a catch-up of several
+    /// windows is withheld until its last one commits. A rollback below it
+    /// clears it, and the next window stores the node's value. An error
+    /// leaves the cursor where it was. Returns how many events were NEW — replayed
     /// journal rows are skipped by the window and not counted, so the
     /// caller's log line stays honest.
     async fn commit(
         &self,
         logs: &[Log],
         through: u64,
+        final_block: u64,
         hash: Option<B256>,
         protocol: ProtocolWrite<'_>,
     ) -> anyhow::Result<usize> {
@@ -185,7 +437,7 @@ impl Indexer {
         let mut applied = 0usize;
         // A protocol contract's logs only say when to read the protocol
         // again, which the session did before this window.
-        for log in logs.iter().filter(|log| contracts.emits(log.address())) {
+        for log in logs.iter().filter(|log| contracts.reads(log)) {
             match contracts.decode(log) {
                 Ok(Some((event, position))) => {
                     if window.apply(&event, &position).await? {
@@ -228,6 +480,9 @@ impl Indexer {
             ProtocolWrite::Read(protocol) => window.set_protocol(protocol).await?,
             ProtocolWrite::Outdated => window.clear_protocol().await?,
         }
+        // Before the kept hashes are pruned, which keeps the newest at or
+        // below it.
+        window.set_final(final_block).await?;
         if let Some(hash) = hash {
             window.record_block(through, hash).await?;
         }
@@ -296,6 +551,104 @@ impl OneLine for anyhow::Error {
     }
 }
 
+/// The logs of the splitters the list added, read through the cursor the
+/// first session that read them started at.
+#[derive(Clone)]
+struct Backfill {
+    logs: Vec<Log>,
+    /// The registry's deployment block, or the configured start block: no
+    /// log the chain indexes lies before it.
+    deployed: u64,
+    /// The cursor the reads stop at; `None` reads nothing.
+    through: Option<u64>,
+    /// How many of the windows from `deployed` through `through` are read,
+    /// in [`Indexer::added_windows`]'s order.
+    windows_read: usize,
+    /// The lowest block a rollback reached since the reads started.
+    rolled_back: Option<u64>,
+}
+
+impl Backfill {
+    /// Keep one more window's logs.
+    fn add_window(&mut self, logs: Vec<Log>) {
+        self.logs.extend(logs);
+        self.windows_read += 1;
+    }
+
+    /// Whether every window through the cursor is read.
+    fn is_read(&self, indexer: &Indexer) -> bool {
+        self.through.is_none_or(|through| {
+            self.windows_read >= indexer.added_windows(self.deployed, through).len()
+        })
+    }
+
+    /// The block the read logs are kept through: the cursor they were read
+    /// to, or the lowest block a rollback reached, when lower.
+    fn kept_through(&self) -> Option<u64> {
+        match (self.through, self.rolled_back) {
+            (Some(through), Some(low)) => Some(through.min(low)),
+            (through, _) => through,
+        }
+    }
+}
+
+/// The reads of the added splitters' logs, run while the session follows
+/// the chain.
+struct AddedReads<'a> {
+    reads: Pin<Box<dyn FusedFuture<Output = ()> + Send + 'a>>,
+}
+
+impl<'a> AddedReads<'a> {
+    /// The reads from the registry's deployment block through the cursor,
+    /// resumed where an earlier session stopped, or none when every added
+    /// splitter is listed.
+    async fn start(indexer: &'a Indexer, provider: RootProvider) -> anyhow::Result<Self> {
+        if indexer.backfilled.load(Ordering::Relaxed) {
+            return Ok(Self {
+                reads: Box::pin(Fuse::<Ready<()>>::terminated()),
+            });
+        }
+        let kept = indexer.backfill().clone();
+        let backfill = match kept {
+            Some(backfill) => backfill,
+            None => {
+                let store = indexer.writer.store();
+                let (deployed, through) = tokio::try_join!(
+                    store.deploy_block(indexer.config.contracts.registry),
+                    store.cursor()
+                )
+                .context("reading the deployment block and the cursor")?;
+                let backfill = Backfill {
+                    logs: Vec::new(),
+                    // A chain started at a set block reads from it, as its
+                    // windows do.
+                    deployed: indexer.config.start_block.or(deployed).unwrap_or(0),
+                    through,
+                    windows_read: 0,
+                    rolled_back: None,
+                };
+                *indexer.backfill() = Some(backfill.clone());
+                backfill
+            }
+        };
+        Ok(Self {
+            reads: Box::pin(indexer.read_added(provider, backfill).fuse()),
+        })
+    }
+
+    /// `work`'s output, the reads running beside it until they are done.
+    async fn beside<T>(&mut self, work: impl Future<Output = T>) -> T {
+        let mut work = pin!(work);
+        while !self.reads.is_terminated() {
+            tokio::select! {
+                out = &mut work => return out,
+                () = &mut self.reads => {}
+            }
+        }
+        work.await
+    }
+}
+
 /// One run of the loop over its own RPC client, from its first catch-up to
 /// the cancellation or first error that ends it; the next session resumes
 /// from the cursor.
@@ -317,6 +670,9 @@ struct Session<'a> {
     /// Whether this session has made sure the chain keeps a block hash to
     /// roll back to: see [`Session::anchor`].
     anchored: bool,
+    /// Whether this session has stored the chain's final block, by a window,
+    /// a poll with none, or [`Session::restore_final`].
+    final_stored: bool,
 }
 
 impl<'a> Session<'a> {
@@ -330,10 +686,13 @@ impl<'a> Session<'a> {
             outdated: false,
             stale: true,
             anchored: false,
+            final_stored: false,
         }
     }
 
-    /// Catch up now and again every poll interval, until cancelled.
+    /// Catch up now and again every poll interval, until cancelled, while
+    /// the logs of the splitters the list added are read beside it; they
+    /// are listed at the start of the first poll that finds them read.
     async fn follow(mut self, cancel: &CancellationToken) -> anyhow::Result<()> {
         let interval = self.indexer.config.poll_interval;
         self.protocol = self
@@ -344,25 +703,122 @@ impl<'a> Session<'a> {
             .await
             .context("reading the protocol values")?
             .protocol();
+        let indexer = self.indexer;
+        let mut reads = AddedReads::start(indexer, self.provider.clone()).await?;
         loop {
-            self.catch_up(cancel).await?;
-            if cancel
-                .run_until_cancelled(tokio::time::sleep(interval))
-                .await
-                .is_none()
-            {
+            // Listed before the poll's windows, which read the protocol
+            // values the backfill withdrew.
+            self.list_added().await?;
+            reads.beside(self.catch_up(cancel)).await?;
+            let wait = cancel.run_until_cancelled(tokio::time::sleep(interval));
+            if reads.beside(wait).await.is_none() {
                 return Ok(());
             }
         }
     }
 
-    /// Read the head, and the finality rule's tagged block, record the
-    /// chain's final block, and commit every block `CONFIRMATIONS` deep past
-    /// the cursor in `eth_getLogs` windows. A target that has not passed the
-    /// cursor costs no `eth_getLogs` call.
+    /// List the splitters the list added to the indexed chain once the
+    /// reads hold their logs through the cursor they started at: their logs
+    /// from there, or from the lowest block a rollback reached since, through
+    /// the cursor now are read here, and [`ChainWriter::backfill`] journals
+    /// both and rebuilds the chain from its journal at that cursor in one
+    /// transaction. A failed read of those few windows keeps none of them,
+    /// and the next poll reads them all again. A failed commit ends the
+    /// session, and the next one lists the kept reads again; nothing was
+    /// committed.
+    async fn list_added(&mut self) -> anyhow::Result<()> {
+        let indexer = self.indexer;
+        let Some(added) = indexer.backfill_read() else {
+            return Ok(());
+        };
+        let writer = &indexer.writer;
+        let cursor = writer
+            .store()
+            .cursor()
+            .await
+            .context("reading the cursor")?;
+        // Logs above a rollback's block may be of the blocks it replaced.
+        let kept_through = added.kept_through();
+        let mut logs = added.logs;
+        logs.retain(|log| {
+            log.block_number
+                .is_some_and(|block| kept_through.is_some_and(|kept| block <= kept))
+        });
+        if let Some(through) = cursor {
+            if let Some(error) = indexer.behind(&self.provider, through).await {
+                indexer.show_unread(through, error).await;
+                return Ok(());
+            }
+            let from = kept_through.map_or(0, |kept| kept + 1);
+            for (splitter, blocks) in
+                indexer.added_windows(added.deployed.max(from), through)
+            {
+                let gap = indexer
+                    .config
+                    .contracts
+                    .splitter_logs(&self.provider, &splitter, blocks.clone())
+                    .await;
+                match gap {
+                    Ok(gap) => logs.extend(gap),
+                    Err(error) => {
+                        indexer.unread(&splitter, &blocks, error).await;
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        // A rollback during this poll's reads leaves logs of blocks the
+        // windows read again once the splitters are listed.
+        logs.retain(|log| {
+            log.block_number
+                .is_some_and(|block| cursor.is_some_and(|cursor| block <= cursor))
+        });
+        logs.sort_by_key(|log| (log.block_number, log.log_index));
+        let events = indexer.events(&logs)?;
+        let withdrawn =
+            writer
+                .backfill(cursor, &events)
+                .await
+                .map_err(|error| match error {
+                    // Bare, so `run` finds a lost lease and stops.
+                    BackfillError::Window(error) => anyhow::Error::from(error),
+                    error => anyhow::Error::from(error),
+                })?;
+        indexer.backfilled.store(true, Ordering::Relaxed);
+        *indexer.backfill() = None;
+        indexer.set_backfill_error(None);
+        if let Some(cursor) = cursor.filter(|_| withdrawn) {
+            self.stale = true;
+            self.outdated = true;
+            // Read again at once: the next window may be a block away.
+            if let Some(protocol) = self.read_protocol(cursor).await {
+                let mut window = writer.begin_window().await?;
+                window.set_protocol(&protocol).await?;
+                window.commit(cursor).await?;
+                self.protocol = Some(protocol);
+                self.stale = false;
+                self.outdated = false;
+            }
+        }
+        tracing::info!(
+            splitters = ?writer.added_splitters(),
+            events = events.len(),
+            ?cursor,
+            "the added referral splitters are listed, with their logs through the cursor"
+        );
+        Ok(())
+    }
+
+    /// Read the head, and the finality rule's tagged block, and commit every
+    /// block `CONFIRMATIONS` deep past the cursor in `eth_getLogs` windows,
+    /// each with the chain's final block. A target that has not passed the
+    /// cursor costs no `eth_getLogs` call, and records the final block alone.
     async fn catch_up(&mut self, cancel: &CancellationToken) -> anyhow::Result<()> {
         let indexer = self.indexer;
         let config = &indexer.config;
+        if indexer.clear_pending.load(Ordering::Relaxed) {
+            indexer.withdraw_final(0).await;
+        }
         let (head, tagged, mut from) = tokio::try_join!(
             Head::latest(&self.provider),
             config.finality.tagged(&self.provider),
@@ -379,7 +835,6 @@ impl<'a> Session<'a> {
             .map(|tagged| config.finality.fresh(tagged, config.finality_max_age))
             .transpose()?;
         let final_block = config.final_block(head.number, tagged);
-        indexer.writer.set_chain_final(final_block).await;
         let target = config.target(head.number);
         // A node behind the cursor answers a final block below it that says
         // nothing of the blocks above: the anchor waits for one that has
@@ -401,9 +856,30 @@ impl<'a> Session<'a> {
                 target,
                 final_block,
             );
+        // A poll with no window stores the final block only over a cursor
+        // whose newest kept hash the chain still holds: a head below it, a
+        // lagging endpoint after a stop for a replay say, vouches for nothing.
+        // A rollback ends the poll's fetching: its head and final block are
+        // the replaced fork's, and a window storing that block would serve
+        // the new fork's blocks below it as final. The poll still writes its
+        // target, and as the window error the backfill read's, or none; the
+        // next poll reads the head and the final block again.
+        let mut vouched_cursor = true;
+        let mut rolled_back = false;
         if !first_keeps {
-            if let Some(fork) = self.fork(&head).await? {
-                from = fork + 1;
+            match self.fork(&head).await? {
+                Fork::Held => {}
+                Fork::Behind { unchecked } => {
+                    vouched_cursor = false;
+                    // A shorter fork may have replaced every block past the
+                    // matched kept block, the final one among them: nothing
+                    // vouches for a final block there. A failure is retried
+                    // by the next such poll. A later poll restores it from a
+                    // cursor the chain still holds, before its first window.
+                    indexer.withdraw_final(unchecked).await;
+                    self.final_stored = false;
+                }
+                Fork::RolledBack => rolled_back = true,
             }
         }
         // `head` is how far the chain has grown, `target` how far this loop
@@ -415,7 +891,27 @@ impl<'a> Session<'a> {
             .await;
 
         let mut total = 0usize;
-        while from <= target && !cancel.is_cancelled() {
+        if rolled_back {
+            // Nothing to store or fetch: the next poll reads head and tag
+            // again.
+        } else if from > target {
+            // No window this poll: the cursor stands at the target or past
+            // it, and so at the final block or past it. A chain with no
+            // cursor yet starts past the target, and reads as final nowhere
+            // until a window commits one.
+            if vouched_cursor {
+                indexer.writer.set_chain_final(final_block).await;
+                self.final_stored = true;
+            }
+        } else if !self.final_stored {
+            match self.restore_final(&head, final_block).await {
+                Ok(stored) => self.final_stored = stored,
+                Err(error) => {
+                    tracing::warn!(%error, "the final block before the first window unchecked; the window stores it")
+                }
+            }
+        }
+        while !rolled_back && from <= target && !cancel.is_cancelled() {
             let to = config.window_end(from, target);
             // Renewed before the fetch as well as after the commit: the fetch
             // is the slow part, and a report expiring during it would refuse
@@ -426,25 +922,33 @@ impl<'a> Session<'a> {
             let hash = config
                 .keeps_hash(from, to, target, final_block)
                 .then_some(&head);
-            match self.commit_fetched(from, to, target, hash).await? {
+            match self
+                .commit_fetched(from, to, target, final_block, hash)
+                .await?
+            {
                 Fetched::Committed(events) => {
                     total += events;
                     from = to + 1;
+                    self.final_stored = true;
                 }
-                Fetched::RolledBack(fork) => from = fork + 1,
+                Fetched::RolledBack => rolled_back = true,
             }
         }
-        indexer.writer.set_window_error(None).await;
+        // A backfill read refused since its last success stays shown.
+        indexer
+            .writer
+            .set_window_error(indexer.backfill_error().as_deref())
+            .await;
         if total > 0 {
-            tracing::info!(events = total, through_block = target, "indexed");
+            tracing::info!(events = total, through_block = from - 1, "indexed");
         }
         Ok(())
     }
 
-    /// Fetch blocks `from..=to` and commit them with the cursor, and how many
-    /// events were new; or, when the window keeps a hash, the block a reorg
-    /// found after that hash was read rolled the chain back to, with nothing
-    /// fetched. An event that can change a protocol value marks the
+    /// Fetch blocks `from..=to` and commit them with the cursor and
+    /// `final_block`, and how many events were new; or, when the window
+    /// keeps a hash, that a reorg found after that hash was read rolled the
+    /// chain back, with nothing fetched. An event that can change a protocol value marks the
     /// values stale, and the window that reaches `target` reads them again
     /// at its end, which takes in every change before it: a replay reads
     /// once, at the head, not at blocks an endpoint may no longer hold. The
@@ -454,6 +958,7 @@ impl<'a> Session<'a> {
         from: u64,
         to: u64,
         target: u64,
+        final_block: u64,
         keep_hash: Option<&Head>,
     ) -> anyhow::Result<Fetched> {
         // Read before the logs: a reorg between the two reads then leaves
@@ -464,21 +969,42 @@ impl<'a> Session<'a> {
         let hash = match keep_hash {
             Some(head) => {
                 let hash = self.held_hash(head, to).await?;
-                if let Some(fork) = self.fork(head).await? {
-                    return Ok(Fetched::RolledBack(fork));
+                if let Fork::RolledBack = self.fork(head).await? {
+                    return Ok(Fetched::RolledBack);
                 }
                 Some(hash)
             }
             None => None,
         };
-        let logs = self.fetch(from, to).await?;
+        let mut logs = self.fetch(from, to).await?;
+        // Before an added splitter's logs are set aside: its fee changes
+        // the protocol values all the same.
+        let changed = logs.iter().any(Protocol::changed_by);
+        // An added splitter's logs are journaled with the rest of its
+        // backfill, so a stop before it commits leaves none to list twice.
+        if !self.indexer.backfilled.load(Ordering::Relaxed) {
+            let added = self.indexer.writer.added_splitters();
+            logs.retain(|log| {
+                !added
+                    .iter()
+                    .any(|splitter| splitter.address == log.address())
+            });
+        }
         // A log of block `to` from another block than the one whose hash is
         // kept: the chain moved while the window was read, and the next
         // cycle reads it again.
         if let (Some(hash), Some(head)) = (hash, keep_hash) {
             self.check_forks(&logs, head, to, hash).await?;
         }
-        if logs.iter().any(Protocol::changed_by) {
+        // A splitter starting in the window names the bind fee from then on.
+        if changed
+            || self
+                .indexer
+                .config
+                .contracts
+                .referral_splitters
+                .start_within(from..=to)
+        {
             self.stale = true;
             self.outdated = true;
         }
@@ -494,7 +1020,7 @@ impl<'a> Session<'a> {
         };
         let applied = self
             .indexer
-            .commit(&logs, to, hash, write)
+            .commit(&logs, to, final_block, hash, write)
             .await
             .with_context(|| format!("blocks {from}..{to}"))?;
         if protocol.is_some() {
@@ -503,6 +1029,31 @@ impl<'a> Session<'a> {
             self.outdated = false;
         }
         Ok(Fetched::Committed(applied))
+    }
+
+    /// Store the final block before a window when the cursor stands at it
+    /// or past it and the cursor's kept hash is still the chain's: the index
+    /// then holds every block through it, and a window that keeps failing
+    /// leaves the chain read as final. Whether it stored: a cursor below the
+    /// final block, without a kept hash, or on a block the chain replaced
+    /// stores nothing, and the chain stays withheld until this or a window
+    /// stores it.
+    async fn restore_final(&self, head: &Head, final_block: u64) -> anyhow::Result<bool> {
+        let writer = &self.indexer.writer;
+        let (cursor, kept) =
+            tokio::try_join!(writer.store().cursor(), writer.kept_blocks())
+                .context("reading the cursor and the kept block hashes")?;
+        let Some(cursor) = cursor.filter(|cursor| final_block <= *cursor) else {
+            return Ok(false);
+        };
+        let Some(kept) = kept.iter().find(|kept| kept.number() == Ok(cursor)) else {
+            return Ok(false);
+        };
+        if self.hash_of(head, cursor).await? != Some(kept.block_hash) {
+            return Ok(false);
+        }
+        writer.set_chain_final(final_block).await;
+        Ok(true)
     }
 
     /// Keep a hash to roll back to on a chain with a cursor and no kept hash,
@@ -535,6 +1086,7 @@ impl<'a> Session<'a> {
             return Ok(None);
         }
         window.roll_back(block).await?;
+        self.indexer.rolled_back(block);
         tracing::info!(
             block,
             cursor,
@@ -548,17 +1100,19 @@ impl<'a> Session<'a> {
     }
 
     /// Compare the newest kept hash with the chain, and on a difference walk
-    /// the older kept hashes back to the newest the chain still has, roll the
-    /// chain back to it, and return it: the cycle indexes again from the block
-    /// after it. A cycle whose newest kept block is still the chain's makes no
-    /// call when the head is that block or the next one, and one otherwise.
+    /// the older kept hashes back to the newest the chain still has and roll
+    /// the chain back to it: the next poll indexes again from the block after
+    /// it. A chain that replaced every kept block also has its final block
+    /// cleared before it stops. A cycle whose newest kept block is still the
+    /// chain's makes no call when the head is that block or the next one, and
+    /// one otherwise.
     /// A chain that replaced every kept block, the one at or below its final
     /// block too, stops: its replay is the operator's. A head below the
     /// newest kept block is compared from the newest kept block at or below
     /// it: a node behind matches there, and a shorter fork differs. A head
     /// below every kept block compares nothing. A node that answers no block
     /// it should hold fails the cycle, which the next one repeats.
-    async fn fork(&mut self, head: &Head) -> anyhow::Result<Option<u64>> {
+    async fn fork(&mut self, head: &Head) -> anyhow::Result<Fork> {
         let writer = &self.indexer.writer;
         let kept = writer
             .kept_blocks()
@@ -572,16 +1126,27 @@ impl<'a> Session<'a> {
             .unwrap_or(kept.len());
         let newest_kept = kept.first().map_or(0, |kept| kept.block_number);
         let Some((newest, older)) = kept[below..].split_first() else {
-            return Ok(None);
+            return Ok(if kept.is_empty() {
+                Fork::Held
+            } else {
+                Fork::Behind { unchecked: 0 }
+            });
         };
         let newest_block = newest.number().context("a kept block number is negative")?;
         if self.held_hash(head, newest_block).await? == newest.block_hash {
-            return Ok(None);
+            return Ok(if below == 0 {
+                Fork::Held
+            } else {
+                Fork::Behind {
+                    unchecked: newest_block + 1,
+                }
+            });
         }
         for kept in older {
             let block = kept.number().context("a kept block number is negative")?;
             if self.held_hash(head, block).await? == kept.block_hash {
                 writer.begin_window().await?.roll_back(block).await?;
+                self.indexer.rolled_back(block);
                 let depth = newest_kept - kept.block_number;
                 tracing::warn!(
                     block,
@@ -592,12 +1157,13 @@ impl<'a> Session<'a> {
                 // reaches the target reads them again.
                 self.stale = true;
                 self.outdated = true;
-                return Ok(Some(block));
+                return Ok(Fork::RolledBack);
             }
         }
         let oldest = kept[below..]
             .last()
             .map_or(newest.block_number, |kept| kept.block_number);
+        self.indexer.withdraw_final(0).await;
         anyhow::bail!(
             "a reorg replaced every kept block, {oldest} through {}, at least {} deep: below the final block, so the chain needs a replay",
             newest.block_number,
@@ -725,7 +1291,7 @@ impl<'a> Session<'a> {
     /// produced it and pin this deployment to genesis scans forever.
     async fn resolve_start_block(&self) -> anyhow::Result<u64> {
         let indexer = self.indexer;
-        let contracts = indexer.config.contracts;
+        let contracts = &indexer.config.contracts;
         if let Some(block) = indexer.config.start_block {
             return Ok(block);
         }

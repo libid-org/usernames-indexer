@@ -22,13 +22,14 @@ use usernames_core::{
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
+    ChainId,
     Events,
     Reads,
     Suite,
     REPORT_VALID_FOR,
 };
 
-const CHAIN: i64 = 31411;
+const CHAIN: i64 = ChainId::StaleChain.row();
 
 static SUITE: Mutex<()> = Mutex::const_new(());
 

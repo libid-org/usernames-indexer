@@ -17,6 +17,7 @@ use sqlx::PgConnection;
 use crate::{
     explain,
     Plan,
+    CHAIN,
     RUN,
     TOUCH,
 };
@@ -33,7 +34,7 @@ impl HistoryPlans for PgConnection {
         let (address, node) = (Address::repeat_byte(2), B256::repeat_byte(1));
         let cursor = Some(HistoryCursor {
             block_time: 1_700_000_000,
-            chain_id: 1,
+            chain_id: CHAIN,
             block_number: 10,
             log_index: 0,
         });
@@ -61,12 +62,12 @@ impl HistoryPlans for PgConnection {
             (
                 "address history, one chain",
                 one,
-                page(Some(1), None).address_lookup("EXPLAIN ", address),
+                page(Some(CHAIN), None).address_lookup("EXPLAIN ", address),
             ),
             (
                 "address history, one chain, past a cursor",
                 one,
-                page(Some(1), cursor).address_lookup("EXPLAIN ", address),
+                page(Some(CHAIN), cursor).address_lookup("EXPLAIN ", address),
             ),
             (
                 "handle history",
@@ -81,12 +82,12 @@ impl HistoryPlans for PgConnection {
             (
                 "handle history, one chain",
                 handle,
-                page(Some(1), None).node_lookup("EXPLAIN ", node),
+                page(Some(CHAIN), None).node_lookup("EXPLAIN ", node),
             ),
             (
                 "handle history, one chain, past a cursor",
                 handle,
-                page(Some(1), cursor).node_lookup("EXPLAIN ", node),
+                page(Some(CHAIN), cursor).node_lookup("EXPLAIN ", node),
             ),
         ] {
             plans.push(Plan::of(self, name, Some(seeks), statement).await);
@@ -114,12 +115,12 @@ impl HistoryPlans for PgConnection {
             (
                 "a busy address's history, one chain",
                 one,
-                page(Some(1), None).address_lookup(RUN, busy),
+                page(Some(CHAIN), None).address_lookup(RUN, busy),
             ),
             (
                 "a busy address's history, one chain, past a cursor",
                 one,
-                page(Some(1), midway).address_lookup(RUN, busy),
+                page(Some(CHAIN), midway).address_lookup(RUN, busy),
             ),
         ] {
             plans.push(
@@ -135,18 +136,18 @@ impl HistoryPlans for PgConnection {
         let lopsided = Address::repeat_byte(0x6c);
         let newest_few = Some(HistoryCursor {
             block_time: 30_005,
-            chain_id: 1,
+            chain_id: CHAIN,
             block_number: 30_005,
             log_index: 0,
         });
         for (name, statement) in [
             (
                 "a lopsided address's history, one chain",
-                page(Some(1), None).address_lookup(TOUCH, lopsided),
+                page(Some(CHAIN), None).address_lookup(TOUCH, lopsided),
             ),
             (
                 "a lopsided address's history, one chain, past a cursor",
-                page(Some(1), newest_few).address_lookup(TOUCH, lopsided),
+                page(Some(CHAIN), newest_few).address_lookup(TOUCH, lopsided),
             ),
         ] {
             plans.push(
@@ -158,7 +159,7 @@ impl HistoryPlans for PgConnection {
         }
 
         let on_chain = ChainEvents {
-            chain_id: 1,
+            chain_id: CHAIN,
             day: None,
             kind: None,
             token: None,
@@ -251,7 +252,7 @@ impl HistoryPlans for PgConnection {
         let in_tx: &[&str] = &["events_tx_escrow_idx:chain_id,tx_hash"];
         let tx_cursor = Some(HistoryCursor {
             block_time: 7000,
-            chain_id: 1,
+            chain_id: CHAIN,
             block_number: 7000,
             log_index: 250,
         });
@@ -259,7 +260,7 @@ impl HistoryPlans for PgConnection {
             ("a transaction's payments", None),
             ("a transaction's payments, past a cursor", tx_cursor),
         ] {
-            let statement = page(Some(1), before).tx_lookup("EXPLAIN ", 1, batch);
+            let statement = page(Some(CHAIN), before).tx_lookup("EXPLAIN ", CHAIN, batch);
             plans.push(Plan::of(self, name, Some(in_tx), statement).await);
         }
 
@@ -271,7 +272,7 @@ impl HistoryPlans for PgConnection {
                     "ids_pkey|ids_node_chain_idx",
                 ][..],
                 sqlx::query_scalar::<_, String>(&explain(sql::PREVIOUS_HOLDERS))
-                    .bind(1i64)
+                    .bind(CHAIN)
                     .bind(node)
                     .bind(node)
                     .fetch_all(&mut *self)
@@ -281,7 +282,7 @@ impl HistoryPlans for PgConnection {
                 "the senders a claim takes from",
                 &["escrow_refundable_slot_idx"][..],
                 sqlx::query_scalar(&explain(sql::CLAIMED_SENDERS))
-                    .bind(1i64)
+                    .bind(CHAIN)
                     .bind(node)
                     .bind(address)
                     .fetch_all(&mut *self)

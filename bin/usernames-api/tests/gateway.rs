@@ -66,6 +66,7 @@ use usernames_core::{
 use usernames_fixtures::{
     database_url,
     resolve_call,
+    ChainId,
     Labels,
     Reads,
     Seed,
@@ -73,17 +74,19 @@ use usernames_fixtures::{
 };
 
 /// This suite's own chain, so it does not collide with the others.
-const CHAIN: i64 = 31341;
+const CHAIN: i64 = ChainId::GatewayChain.row();
 /// A second chain in the same store, for the multi-chain cases.
-const OTHER: i64 = 31342;
+const OTHER: i64 = ChainId::GatewayOther.row();
 /// The eden testnet: chain id `0xDEADBFEE`, bit 31 already set, so its
 /// ENSIP-11 coin type is the id itself.
-const EDEN: i64 = 3_735_928_814;
+const EDEN: i64 = ChainId::EdenTestnet.row();
 /// The chain id that lands on eden's coin type from the other side of the OR.
-const TWIN: i64 = 1_588_445_166;
+const TWIN: i64 = ChainId::EdenCoinTypeTwin.row();
+/// Ethereum mainnet, the chain coin type 60 names.
+const MAINNET: i64 = ChainId::EthereumMainnet.row();
 /// Every chain any test here may write, so a fixture can clear them all: the
 /// gateway serves whatever the store holds, so a leftover would be served.
-const SUITE_CHAINS: [i64; 5] = [CHAIN, OTHER, EDEN, TWIN, 1];
+const SUITE_CHAINS: [i64; 5] = [CHAIN, OTHER, EDEN, TWIN, MAINNET];
 /// The suite's resolver, which sits in the mainnet registry.
 const RESOLVER: Address = Address::new([0xaa; 20]);
 const SIGNER_KEY: &str =
@@ -554,7 +557,7 @@ async fn a_name_this_build_cannot_read_is_null_rather_than_an_error() {
 async fn an_unreadable_name_is_null_in_the_shape_the_caller_asked_in() {
     // Mainnet, because the legacy form is coin type 60 and a gateway that does
     // not serve it refuses unsigned rather than answering.
-    let gateway = Gateway::open(&[1], 32).await;
+    let gateway = Gateway::open(&[MAINNET], 32).await;
     let router = gateway.router();
     let labels = ["alice", "myspace"];
     let call = resolve_call(&labels.wire_name(), &labels.legacy_addr_call());

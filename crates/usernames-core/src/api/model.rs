@@ -63,7 +63,8 @@ pub enum ErrorCode {
     /// No chain in scope binds the handle.
     HandleNotBound,
     /// Under `?view=final`: no final binding answers, and a chain in scope
-    /// holds a newer bind or retirement of the handle that is not final yet.
+    /// is withheld: its newer bind or retirement of the handle is not final
+    /// yet, or its index has not reached its final block.
     HandleNotFinal,
     /// The handle was bound and retired: it no longer resolves.
     HandleRetired,
@@ -138,17 +139,26 @@ pub struct ChainStatus {
     /// The HandleEscrow the escrow rows were indexed from, when the indexer
     /// watches one.
     pub escrow: Option<Address>,
-    /// The ReferralSplitter the referrals were indexed from, when the
-    /// indexer watches one.
+    /// The ReferralSplitter the bind fee is paid to: the newest started by
+    /// the block the protocol values were read at, or by the replay's first
+    /// block before any read. Absent while those values are withdrawn, and
+    /// when the indexer watches no splitter.
     pub referral_splitter: Option<Address>,
     /// The cursor: the last block whose window committed.
     pub last_indexed_block: Option<u64>,
     /// The chain head as the indexer last saw it.
     pub chain_head_block: Option<u64>,
-    /// The newest block the chain's `FINALITY` rule called final at the
-    /// indexer's last look: `CONFIRMATIONS` behind the head under `count`,
-    /// and no further than the node's `safe` or `finalized` block under a
-    /// tag. Absent before the first cycle.
+    /// The highest block the chain's `FINALITY` rule called final that any
+    /// poll stored since the last clear: `CONFIRMATIONS` behind the head under
+    /// `count`, and no further than the node's `safe` or `finalized` block
+    /// under a tag. A process start clears it, and so do a rollback below it,
+    /// a reorg that replaced every kept block and stops the chain for a
+    /// replay, and a poll whose head stands below the newest kept block while
+    /// it stands past the kept block that poll matched, as a shorter fork's. Stored with each window, or by a poll with none over a cursor
+    /// whose newest kept hash the chain still holds, it can stand above the
+    /// cursor during a catch-up. Absent after a clear until a poll stores it:
+    /// by a window, by such a poll, or before the first window when the
+    /// cursor stands at it or past it on a block the chain still holds.
     pub final_block: Option<u64>,
     /// Blocks the cursor trails the target, the block the indexer last set
     /// out to reach, `CONFIRMATIONS` behind the head it saw; the number
@@ -170,9 +180,9 @@ pub struct ChainStatus {
     /// The registry's `proofVerifier()` at `protocol_block`: the one
     /// contract that checks every claim on this chain. Absent while unset.
     pub proof_verifier: Option<Address>,
-    /// The splitter's `fee()` at `protocol_block`, in wei as a decimal
-    /// string: what a bind through `referral_splitter` pays, exactly, with
-    /// a referral or without.
+    /// The `fee()` at `protocol_block` of the newest splitter started by
+    /// then, in wei as a decimal string: what a bind through it pays,
+    /// exactly, with a referral or without.
     #[serde_as(as = "Option<DisplayFromStr>")]
     pub bind_fee: Option<U256>,
     /// The block every protocol value here was read at: the indexer reads
@@ -277,7 +287,10 @@ pub struct HandleBinding {
     pub handle: Option<String>,
     /// The block of the last bind at this node, a re-proof by the same holder
     /// included; under `?view=final`, at or below the chain's `finalBlock`.
-    pub block: i64,
+    /// `null` on a binding an older indexer wrote that its chain's indexer has
+    /// not filled yet, which `?view=final` withholds; a binding an older
+    /// indexer rebound or retired keeps its earlier block until then.
+    pub block: Option<i64>,
 }
 
 /// `GET /v1/resolve/handle/{platform}/{handle}` and
@@ -294,8 +307,10 @@ pub struct HandleResolution {
     pub handle_node: B256,
     /// One per chain, in chain order; never empty.
     pub bindings: Vec<HandleBinding>,
-    /// Under `?view=final`: the chains left out because their newest bind
-    /// or retirement at the node is not final yet, in chain order. A holder
+    /// Under `?view=final`: the chains left out, in chain order: those whose
+    /// newest bind or retirement at the node is not final yet, and those
+    /// whose index has not reached their final block, or that have none, as
+    /// after the indexer starts until its first poll stores one. A holder
     /// read across chains is complete only while this is empty.
     #[serde(default)]
     pub withheld: Vec<i64>,
@@ -592,6 +607,9 @@ pub enum HistoryEvent {
         referrer_platform_id: B256,
         platform_id: B256,
         handle_node: B256,
+        #[serde_as(as = "Option<DisplayFromStr>")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        paid: Option<U256>,
         #[serde_as(as = "DisplayFromStr")]
         fee: U256,
         #[serde_as(as = "DisplayFromStr")]
@@ -763,6 +781,7 @@ impl From<NamesEvent> for HistoryEvent {
                 referrer_platform_id,
                 platform_id,
                 handle_node,
+                paid,
                 fee,
                 share,
                 outcome,
@@ -773,6 +792,7 @@ impl From<NamesEvent> for HistoryEvent {
                 referrer_platform_id,
                 platform_id,
                 handle_node,
+                paid,
                 fee,
                 share,
                 outcome,
@@ -809,7 +829,9 @@ pub struct HistoryEntry {
     /// The handle the event concerns, when it concerns one.
     pub handle: Option<HandleRef>,
     /// The referral the event belongs to: on a `referred` entry, and on a
-    /// deposit or forward the chain's referral splitter sent.
+    /// deposit or forward one of the chain's referral splitters sent. A
+    /// `no_referral` entry, and a `waived` one, each with its zero referrer
+    /// node, have none.
     pub referral: Option<ReferralLink>,
     /// The event itself.
     pub event: HistoryEvent,
@@ -1177,10 +1199,16 @@ pub struct Referral {
     /// The referrer's share of it, likewise.
     #[serde_as(as = "DisplayFromStr")]
     pub share: U256,
+    /// What the bind sent, where its splitter logs it: the fee, or a waived
+    /// fee of one wei. Left out where the splitter takes exactly the fee, so
+    /// those answers keep their bytes.
+    #[serde_as(as = "Option<DisplayFromStr>")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paid: Option<U256>,
     /// What became of the share.
     pub outcome: Outcome,
-    /// For a paid share, where it went: forwarded to the handle's holder on
-    /// that chain, or held for its claim, then claimed.
+    /// For a paid share above zero, where it went: forwarded to the handle's
+    /// holder on that chain, or held for its claim, then claimed.
     pub delivery: Option<Delivery>,
 }
 
@@ -1215,8 +1243,9 @@ pub struct HandleReferrals {
 /// `GET /v1/stats`: what the chains this store holds recorded, chain by
 /// chain, and the users across them, since the index's first block; the
 /// same day by day is `GET /v1/stats/days`. Every address counts but a
-/// referral splitter any chain watches, which sends every paid share: its
-/// deposits and forwards count, its wallet does not. Amounts are token
+/// referral splitter on the activity's own chain, which sends every paid
+/// share there: its deposits and forwards count, its wallet does not; on
+/// another chain it counts as any wallet. Amounts are token
 /// units; a priced token also carries them after its decimals and in USD,
 /// valued at the prices of [`Stats::priced_at`]. Tokens are named only
 /// when they are the chain's own coin, EIP-7528
@@ -1227,7 +1256,8 @@ pub struct HandleReferrals {
 /// (`STATS_FEE_RECEIVERS`); a bind may name any receiver, so every other
 /// one is counted under `other`, with its amount, since every fee is paid
 /// in the chain's own coin. The fees collected are those paid to a listed
-/// receiver or to the chain's referral splitter, listed or not.
+/// receiver, or to a referral splitter the chain lists at or after its
+/// start, listed or not.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Stats {
@@ -1237,21 +1267,24 @@ pub struct Stats {
     /// Unix seconds of the oldest price the answer uses; absent when it
     /// uses none.
     pub priced_at: Option<i64>,
-    /// The wallets across every chain the store holds: one that used
-    /// several chains counts once.
+    /// The wallets and the accounts per platform across every chain the
+    /// store holds: one that used several chains counts once.
     pub total: AllChains,
     /// Every chain the store holds, by id; a chain with nothing recorded
     /// yet included.
     pub chains: Vec<ChainStats>,
 }
 
-/// The wallets across every chain the store holds.
+/// The wallets and the accounts per platform across every chain the store
+/// holds.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AllChains {
     /// Distinct wallets that linked, sent through the escrow, or claimed
     /// from it, on any chain.
     pub users: i64,
+    /// The accounts bound per platform, by platform id.
+    pub accounts: Vec<PlatformAccounts>,
     /// What senders paid through the escrow, deposits and forwards, on
     /// every chain.
     pub payments: UsdTotal,
@@ -1432,7 +1465,7 @@ pub struct Activity {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FeeIncome {
-    /// Fees paid to a listed receiver or to the chain's referral splitter,
+    /// Fees paid to a listed receiver or to a referral splitter the chain lists,
     /// gross: the referrer's share included.
     pub collected: FeeSum,
     /// Paid shares the escrow forwarded to the referrer's holder at the
@@ -1465,6 +1498,19 @@ pub struct DayActivity {
     /// What the chain recorded that day.
     #[serde(flatten)]
     pub activity: Activity,
+}
+
+/// The accounts one platform has bound, over every chain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlatformAccounts {
+    /// The platform's short key, when this build knows the id.
+    pub platform: Option<KnownPlatform>,
+    /// The platform id the chain keys by.
+    pub platform_id: B256,
+    /// Distinct accounts (id nodes) ever bound on any chain: one bound on two
+    /// chains, or renamed, is one.
+    pub accounts: i64,
 }
 
 /// The bindings made on one platform.

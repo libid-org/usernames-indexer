@@ -12,6 +12,7 @@ use usernames_core::db::{
 
 use crate::{
     Plan,
+    CHAIN,
     RUN,
 };
 
@@ -37,16 +38,17 @@ pub(crate) trait SearchPlans {
 impl SearchPlans for PgConnection {
     async fn search_plans(&mut self) -> Vec<Plan> {
         let handle_node = sqlx::query_scalar(
-            "SELECT handle_node FROM names.handles WHERE chain_id = 1 AND handle = $1",
+            "SELECT handle_node FROM names.handles WHERE chain_id = $2 AND handle = $1",
         )
         .bind(AT_DEPTH)
+        .bind(CHAIN)
         .fetch_one(&mut *self)
         .await
         .expect("the hit at depth");
         let cursor = SearchCursor {
             group: SearchGroup::Prefix,
             handle: AT_DEPTH.to_owned(),
-            chain_id: 1,
+            chain_id: CHAIN,
             handle_node,
         };
         let search = |before: Option<SearchCursor>, offset: i64| Search {

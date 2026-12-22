@@ -199,7 +199,7 @@ impl CampaignState {
                 reached => Record::found(
                     asked,
                     self.access.person_keys(partner, reached),
-                    &activity,
+                    activity,
                 ),
             })
             .collect();

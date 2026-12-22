@@ -3450,7 +3450,7 @@ dependencies = [
 
 [[package]]
 name = "libid-contracts"
-version = "0.25.0"
+version = "0.28.0"
 dependencies = [
  "alloy",
  "include_dir",
@@ -3463,18 +3463,18 @@ dependencies = [
 
 [[package]]
 name = "libid-identity"
-version = "0.23.0"
+version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "14490de629605c21f437a2b43aa5b89b612c90b08a7ca6d2c0904245942cded9"
+checksum = "1e70537346eab1965710050edaebf31cd2f6d6b8b4002eca976ea838d4eed691"
 dependencies = [
  "sha2 0.10.9",
 ]
 
 [[package]]
 name = "libid-profiles"
-version = "0.23.0"
+version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d6e87edb239e45fe0817b7ab55d143bb5b06b26ad24f73a9b2c2a43908e5c80e"
+checksum = "f537d2abdeaf5ba3c1bd178a9d68739d6cc1a05dd50b1a949df9505bf1bfd34d"
 
 [[package]]
 name = "libid-signer"
@@ -5689,7 +5689,7 @@ checksum = "daf8dba3b7eb870caf1ddeed7bc9d2a049f3cfdfae7cb521b087cc33ae4c49da"
 
 [[package]]
 name = "usernames-api"
-version = "0.18.1"
+version = "0.20.4"
 dependencies = [
  "alloy",
  "anyhow",
@@ -5701,7 +5701,7 @@ dependencies = [
  "hex",
  "http-body-util",
  "humantime",
- "libid-contracts 0.25.0",
+ "libid-contracts 0.28.0",
  "libid-signer",
  "prometheus-client",
  "serde",
@@ -5721,7 +5721,7 @@ dependencies = [
 
 [[package]]
 name = "usernames-core"
-version = "0.18.1"
+version = "0.20.4"
 dependencies = [
  "alloy",
  "alloy-primitives",
@@ -5734,7 +5734,7 @@ dependencies = [
  "http-body-util",
  "icu_properties",
  "libid-contracts 0.23.0",
- "libid-contracts 0.25.0",
+ "libid-contracts 0.28.0",
  "libid-identity",
  "libid-profiles",
  "prometheus-client",
@@ -5758,12 +5758,12 @@ dependencies = [
 
 [[package]]
 name = "usernames-fixtures"
-version = "0.18.1"
+version = "0.20.4"
 dependencies = [
  "alloy",
  "axum",
  "http-body-util",
- "libid-contracts 0.25.0",
+ "libid-contracts 0.28.0",
  "libid-identity",
  "serde",
  "serde_json",
@@ -5779,7 +5779,7 @@ dependencies = [
 
 [[package]]
 name = "usernames-indexer"
-version = "0.18.1"
+version = "0.20.4"
 dependencies = [
  "alloy",
  "anyhow",

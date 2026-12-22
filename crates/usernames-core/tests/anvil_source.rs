@@ -40,13 +40,14 @@ use usernames_fixtures::{
         Proof,
         Transacts,
     },
+    ChainId,
     Entries,
     IndexedChain,
     Reads,
 };
 
 /// The indexed chain, apart from every other suite's.
-const CHAIN: u64 = 43196;
+const CHAIN: u64 = ChainId::AnvilSourceChain.id();
 
 /// An escrow payment entry, as the suite compares it.
 trait Payment {

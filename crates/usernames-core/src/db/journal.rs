@@ -96,6 +96,8 @@ pub struct EventColumns {
     pub source_platform: Option<B256>,
     pub source_id: Option<B256>,
     pub source_fee: Option<String>,
+    /// What a `BindFee` bind paid; `None` on every other row.
+    pub paid: Option<String>,
 }
 
 /// One journal row with where its log sat, as a rollback reads the journal
@@ -234,6 +236,7 @@ impl EventColumns {
                 session_id,
                 referrer_platform_id,
                 platform_id,
+                paid,
                 fee,
                 share,
                 outcome,
@@ -247,6 +250,7 @@ impl EventColumns {
                 amount: text(fee),
                 share: text(share),
                 outcome: Some(outcome.to_string()),
+                paid: paid.as_ref().and_then(text),
                 ..base
             },
             NamesEvent::Escrow(EscrowEvent::Forwarded {
@@ -343,6 +347,7 @@ impl EventColumns {
             .bind(self.source_platform)
             .bind(self.source_id)
             .bind(&self.source_fee)
+            .bind(&self.paid)
             .execute(&mut **tx)
             .await?;
         Ok(written.rows_affected() == 1)
@@ -501,6 +506,11 @@ impl TryFrom<&EventColumns> for NamesEvent {
                     .need(row.referrer_platform, "referrer_platform")?,
                 platform_id: platform_id()?,
                 handle_node: handle_node()?,
+                paid: row
+                    .paid
+                    .is_some()
+                    .then(|| row.number(&row.paid, "paid"))
+                    .transpose()?,
                 fee: row.number(&row.amount, "amount")?,
                 share: row.number(&row.share, "share")?,
                 outcome: row.need(row.outcome.as_deref(), "outcome")?.parse()?,

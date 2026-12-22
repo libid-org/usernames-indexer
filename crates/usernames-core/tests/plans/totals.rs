@@ -14,6 +14,7 @@ use sqlx::PgConnection;
 use crate::{
     explain,
     Plan,
+    CHAIN,
 };
 
 /// An address's totals, planned.
@@ -33,9 +34,9 @@ impl TotalsPlans for PgConnection {
             ("totals, many handles", Address::repeat_byte(0x4E)),
             ("totals, a node deep in spam", Address::repeat_byte(0x7A)),
         ];
-        // The coin is named on every chain; one priced token on chain 1.
+        // The coin is named on every chain; one priced token on the probed chain.
         let (chains, tokens) = ListedAddress::columns(&[ListedAddress {
-            chain_id: 1,
+            chain_id: CHAIN,
             address: Address::repeat_byte(0xE5),
         }]);
         let seeks: &[&str] = &[

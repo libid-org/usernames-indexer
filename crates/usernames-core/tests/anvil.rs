@@ -44,6 +44,7 @@ use usernames_core::{
     chain::{
         self,
         Contracts,
+        Splitters,
     },
     db::{
         self,
@@ -65,6 +66,7 @@ use usernames_fixtures::{
         Transacts,
         CEREMONY_VERSION,
     },
+    ChainId,
     ChainWatch,
     Entries,
     IdNode,
@@ -74,7 +76,7 @@ use usernames_fixtures::{
 /// The indexed chain. Not 31337: the read-model tests use anvil's default id
 /// against the same database, and chain_id keying is the isolation this
 /// exercises.
-const CHAIN: u64 = 43117;
+const CHAIN: u64 = ChainId::AnvilChain.id();
 
 /// A Google account id as the platform issues it: the OIDC `sub`.
 const GOOGLE_USER_ID: &str = "123456789012345678901";
@@ -166,7 +168,7 @@ async fn indexes_a_real_chain_end_to_end() {
     let contracts = Contracts {
         registry,
         escrow: Some(escrow),
-        referral_splitter: None,
+        referral_splitters: Splitters::default(),
     };
     contracts
         .check_escrow(provider)
@@ -180,14 +182,17 @@ async fn indexes_a_real_chain_end_to_end() {
     let escrow_as_registry = Contracts {
         registry: escrow,
         escrow: None,
-        referral_splitter: None,
+        referral_splitters: Splitters::default(),
     };
     assert!(matches!(
         escrow_as_registry.check_registry(provider).await,
         Err(chain::RegistryRefused::Unread { .. })
     ));
     let mut lease = store.acquire_writer().await.expect("writer lease");
-    let writer = store.prepare(&mut lease, contracts).await.expect("prepare");
+    let writer = store
+        .prepare(&mut lease, &contracts)
+        .await
+        .expect("prepare");
 
     // Run the real loop: no start override (detection must find the deploy
     // block), a tiny window so catch-up spans several chunks, and one
@@ -487,7 +492,7 @@ async fn an_escrow_of_another_registry_is_refused() {
     let refused = Contracts {
         registry: indexed,
         escrow: Some(escrow),
-        referral_splitter: None,
+        referral_splitters: Splitters::default(),
     }
     .check_escrow(provider)
     .await;
@@ -526,7 +531,7 @@ async fn an_escrow_naming_another_coin_is_refused() {
     let refused = Contracts {
         registry: indexed,
         escrow: Some(escrow),
-        referral_splitter: None,
+        referral_splitters: Splitters::default(),
     }
     .check_escrow(provider)
     .await;

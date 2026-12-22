@@ -10,6 +10,7 @@ use sqlx::PgConnection;
 use crate::{
     explain,
     Plan,
+    CHAIN,
 };
 use usernames_core::db::links::*;
 
@@ -25,10 +26,10 @@ impl ReferralLinkPlans for PgConnection {
         // half payments just before a referral of their block.
         let mut keys = LinkKeys::default();
         for i in 1..=50 {
-            keys.referred.chains.push(1);
+            keys.referred.chains.push(CHAIN);
             keys.referred.blocks.push(i * 97);
             keys.referred.logs.push(3);
-            keys.paid.chains.push(1);
+            keys.paid.chains.push(CHAIN);
             keys.paid.blocks.push(i * 89);
             keys.paid.logs.push(1);
             keys.nodes.push(B256::repeat_byte(3).to_vec());
