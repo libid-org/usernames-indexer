@@ -779,9 +779,10 @@ events, and this one stops at an escrow topic it does not read: the window
 fails, `/v1/status` shows it as `lastWindowError`, and the cursor stays
 before the log until an indexer that reads it runs. The release whose
 deposits carry a `source` and its fee adds migration `007`, taken in place
-with no replay: a deposit indexed before it reads as one with no source and
-a source fee of 0, as its log was, and `protocolBlock` and every protocol
-value answer null until the indexer's first read. Once the escrow runs that code, every
+with no replay: a deposit indexed before it, or after it by an older
+indexer, reads as one with no source and a source fee of 0, as its log was,
+and a chain's `protocolBlock` and protocol values answer null until its
+first read on this release. Once the escrow runs that code, every
 `Deposited` and `Forwarded` it logs has the new shape, with a source or
 without, and its source fee settings are new events too. If the escrow's
 `Upgraded` to it is at or below a chain's cursor when the older indexer

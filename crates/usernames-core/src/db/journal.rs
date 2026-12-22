@@ -469,7 +469,11 @@ impl TryFrom<&EventColumns> for NamesEvent {
                 amount: row.number(&row.amount, "amount")?,
                 refundable_at: unsigned(row.refundable_at, "refundable_at")?,
                 source: row.source()?,
-                source_fee: row.number(&row.source_fee, "source_fee")?,
+                // An older indexer's deposit has none.
+                source_fee: match row.source_fee {
+                    Some(_) => row.number(&row.source_fee, "source_fee")?,
+                    None => U256::ZERO,
+                },
             }),
             EventKind::Forwarded => Self::Escrow(EscrowEvent::Forwarded {
                 handle_node: handle_node()?,

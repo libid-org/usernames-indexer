@@ -19,6 +19,7 @@ use alloy::{
     primitives::{
         Address,
         B256,
+        U256,
     },
 };
 use sqlx::{
@@ -41,11 +42,16 @@ use usernames_core::{
     },
     db::{
         connect_and_migrate,
+        journal::EventColumns,
+        sql::JOURNAL_PAGE,
         ChainStore,
         MIGRATOR,
         STATS_RULE,
     },
-    events::NamesEvent,
+    events::{
+        EscrowEvent,
+        NamesEvent,
+    },
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
@@ -73,6 +79,9 @@ const V0_17_1_UPSERT_HANDLE: &str =
 /// keep.
 const V0_17_1_RECORD_REFERRAL: &str =
     include_str!("fixtures/v0_17_1_writes/record_referral.sql");
+/// v0.17.1's statement that journals an event.
+const V0_17_1_JOURNAL_EVENT: &str =
+    include_str!("fixtures/v0_17_1_writes/journal_event.sql");
 /// Every statement of v0.17.1 that writes the read model, one file each, and
 /// the parts its stats fold is composed of. Regenerate: for each file
 /// `git grep -l -i -E "(insert into|update names|delete from)" v0.17.1 --
@@ -726,33 +735,52 @@ async fn migration_007_withdraws_the_protocol_values() {
     database.close().await;
 }
 
-/// After 007 a deposit without a source fee is refused: an older build that
-/// leaves the column out fails its insert rather than journal a row this one
-/// cannot read.
+/// An older indexer still running when 007 applied journals its deposits
+/// without a source fee: each reads as one with no source and a fee of 0.
+/// Break: have 007 require a deposit's fee, or the journal need it.
 #[tokio::test]
-async fn a_deposit_without_a_source_fee_is_refused_after_007() {
-    let database = Empty::open("usernames_migrations_007_refusal").await;
+async fn a_deposit_v0_17_1_writes_after_007_reads_with_a_source_fee_of_0() {
+    let database = Empty::open("usernames_migrations_007_older_deposit").await;
     let pool = database.pool().await;
     MIGRATOR.run(&pool).await.expect("this build's migrations");
-    let deposit = |log_index: i64, source_fee: Option<&'static str>| {
-        sqlx::query(
-            "INSERT INTO names.events (chain_id, block_number, log_index, tx_hash,
-                 block_time, kind, handle_node, token, sender, round, amount,
-                 refundable_at, source_fee)
-             VALUES (1, 1, $1, '\\x00', 0, 'deposited', '\\x01', '\\x02', '\\x03', 0, 5,
-                 0, $2::numeric)",
-        )
-        .bind(log_index)
-        .bind(source_fee)
+    let [node, tx] = [0x0D, 0x01].map(B256::repeat_byte);
+    let [token, sender] = [0x02, 0x03].map(Address::repeat_byte);
+    let bytes = |value: &[u8]| format!("'\\x{}'", hex::encode(value));
+    let deposit = format!(
+        "PREPARE deposit AS {V0_17_1_JOURNAL_EVENT};
+         EXECUTE deposit (1, 1, 0, {tx}, 0, 'deposited', {node}, NULL, NULL, NULL, NULL,
+             NULL, NULL, NULL, NULL, NULL, {token}, {sender}, NULL, NULL, 0, 5, NULL,
+             NULL, 0, NULL, NULL, NULL, NULL)",
+        tx = bytes(tx.as_slice()),
+        node = bytes(node.as_slice()),
+        token = bytes(token.as_slice()),
+        sender = bytes(sender.as_slice()),
+    );
+    sqlx::raw_sql(&deposit)
         .execute(&pool)
-    };
-    deposit(0, Some("0")).await.expect("a deposit with its fee");
-    let refused = deposit(1, None)
         .await
-        .expect_err("a deposit without its fee");
-    assert!(
-        refused.to_string().contains("events_source_fee_check"),
-        "{refused}"
+        .expect("v0.17.1's deposit");
+
+    let row: EventColumns = sqlx::query_as(JOURNAL_PAGE)
+        .bind(1i64)
+        .bind(0i64)
+        .bind(0i64)
+        .bind(1i64)
+        .fetch_one(&pool)
+        .await
+        .expect("the journaled deposit");
+    assert_eq!(
+        NamesEvent::try_from(&row).expect("a deposit"),
+        NamesEvent::Escrow(EscrowEvent::Deposited {
+            handle_node: node,
+            token,
+            sender,
+            round: U256::ZERO,
+            amount: U256::from(5),
+            refundable_at: 0,
+            source: None,
+            source_fee: U256::ZERO,
+        })
     );
     pool.close().await;
     database.close().await;

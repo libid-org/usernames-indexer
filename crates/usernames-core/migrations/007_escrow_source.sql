@@ -25,12 +25,12 @@ ALTER TABLE names.events
     ADD COLUMN source_platform BYTEA,
     ADD COLUMN source_id       BYTEA,
     -- A `deposited` row's `fee` for its source, in the chain's own coin:
-    -- 0 without a source, and for a log from before the fee.
+    -- 0 without a source, and for a log from before the fee. NULL, which
+    -- reads as 0, on a deposit an indexer from before this column journaled.
     ADD COLUMN source_fee      NUMERIC(78,0);
 
 UPDATE names.events SET source_fee = 0 WHERE kind = 'deposited';
 
--- Every `deposited` row has its fee, and no other row has one: a build
--- that leaves the column out fails its insert.
+-- Only a `deposited` row has a fee.
 ALTER TABLE names.events
-    ADD CONSTRAINT events_source_fee_check CHECK ((kind = 'deposited') = (source_fee IS NOT NULL));
+    ADD CONSTRAINT events_source_fee_check CHECK (kind = 'deposited' OR source_fee IS NULL);
