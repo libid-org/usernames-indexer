@@ -913,7 +913,7 @@ impl ChainStore {
             .bind(starts)
             .execute(&mut *tx)
             .await?;
-        tx.clear_rollups(self.chain_id).await?;
+        tx.take_back_rollups(self.chain_id).await?;
         tx.commit().await?;
         tracing::info!(
             chain_id = self.chain_id,
@@ -1519,9 +1519,9 @@ impl Window {
                 self.replay(&event, &row.position()).await?;
             }
         }
-        // After the replay, which touches no rollup: the clear's lock holds
+        // After the replay, which touches no rollup: the lock it takes holds
         // off every other chain's fold until this transaction commits.
-        self.tx.clear_rollups(self.chain_id).await?;
+        self.tx.take_back_rollups(self.chain_id).await?;
         let mut after = JournalPosition::START;
         while let Some(through) =
             self.tx.page_end(self.chain_id, after, FOLD_PAGE).await?

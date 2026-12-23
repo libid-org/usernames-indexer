@@ -9,8 +9,6 @@
 //! Runs against the Postgres at `DATABASE_URL` and `anvil` on PATH, and
 //! fails without either.
 
-use std::collections::BTreeMap;
-
 use alloy::{
     primitives::U256,
     providers::{
@@ -47,12 +45,12 @@ use usernames_fixtures::{
     },
     relay::Relay,
     ChainId,
+    Derived,
     Entries,
     IndexedChain,
     OwnDatabase,
     Reads,
     Reply,
-    Tables,
     PATIENCE,
 };
 
@@ -82,27 +80,6 @@ const ADDED_SPLITTER_CHAIN: u64 = ChainId::AnvilReorgAddedSplitterChain.id();
 
 /// A day, which the rollups count by.
 const DAY: u64 = 86_400;
-
-/// Columns that say who indexed a chain, when and through which block, or in
-/// which order the chains folded a wallet: they tell two indexes of the same
-/// events apart. `moved_from` is written with a first day's move and read by
-/// that same statement alone.
-const LEFT_OUT: [&str; 11] = [
-    "writer",
-    "stats_writer",
-    "reported_at",
-    "valid_until",
-    "cursor",
-    "head",
-    "target",
-    "protocol_block",
-    "final_block",
-    "final_indexed",
-    "moved_from",
-];
-
-/// The table of kept hashes, which follow where each index's windows ended.
-const KEPT_HASHES: &str = "blocks";
 
 /// The tables no block writes: the chains' names, and the splitters a
 /// deployment lists.
@@ -192,48 +169,6 @@ impl Reorged {
     /// `path`, as this chain answers it.
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Reply<T> {
         self.pool.get_on(self.chain.store.chain_id(), path).await
-    }
-}
-
-/// A day's users across every chain: the day, or `None` for every day
-/// together, its wallets and its new wallets.
-type AcrossDay = (Option<i64>, i64, i64);
-
-/// What an index derives from its chains' events.
-#[derive(Debug, PartialEq)]
-struct Derived {
-    /// Every table's rows by its name, but what tells two indexes of the
-    /// same events apart.
-    tables: BTreeMap<String, Vec<String>>,
-    /// The users across the chains, which `tables` leaves out of the rollups:
-    /// the chain that folds a wallet first counts it.
-    across: Vec<AcrossDay>,
-}
-
-impl Derived {
-    async fn of(pool: &PgPool) -> Self {
-        let mut tables = pool.contents(&LEFT_OUT).await;
-        tables.remove(KEPT_HASHES).expect("the kept hashes");
-        for rollup in ["stats_counts", "stats_totals"] {
-            tables
-                .get_mut(rollup)
-                .expect("a rollup")
-                .retain(|row| !row.contains(r#""all_chains_users""#));
-        }
-        let across = sqlx::query_as(include_str!("sql/users_across_chains.sql"))
-            .fetch_all(pool)
-            .await
-            .expect("the users across the chains");
-        Self { tables, across }
-    }
-
-    /// Fails at the first table whose rows differ from `fresh`'s.
-    fn assert_equals(&self, fresh: &Self) {
-        assert!(self.tables.keys().eq(fresh.tables.keys()));
-        for (table, rows) in &self.tables {
-            assert_eq!(rows, &fresh.tables[table], "{table}");
-        }
-        assert_eq!(self.across, fresh.across);
     }
 }
 
@@ -1152,8 +1087,8 @@ async fn an_upgraded_chain_under_count_keeps_its_cursors_hash() {
 /// removed blocks and the other chain name the same wallets on days either
 /// side of each other. The removed blocks write every table a block writes,
 /// so a table added later is compared, and joins the blocks below first.
-/// Break: leave a table out of `roll_back_chain.sql`, or the other chains'
-/// refold out of `clear_rollups`.
+/// Break: leave a table out of `roll_back_chain.sql`, or the correction out
+/// of `take_back_rollups`.
 #[tokio::test]
 async fn a_reorged_chain_equals_a_fresh_index_of_its_final_fork() {
     let database = OwnDatabase::open("usernames_reorg_compared").await;
@@ -1221,6 +1156,11 @@ async fn a_reorged_chain_equals_a_fresh_index_of_its_final_fork() {
         .await;
     libid.pass_refund_grace().await;
     libid.refund(payer, refunded).await;
+    // A row inserted in escrow_held, one in escrow_refundable, and that one
+    // updated.
+    let removed_only = x("compared_removed");
+    libid.deposit(payer, removed_only, 30).await;
+    libid.deposit(payer, removed_only, 5).await;
     libid.set_bind_fee(fee + U256::from(1u64)).await;
     reorged.index().await;
     let removed = Derived::of(&pool).await;
@@ -1348,8 +1288,9 @@ async fn a_chain_reorged_after_an_added_splitter_equals_a_fresh_index() {
 }
 
 /// A wallet two chains count on one day, whose blocks both chains lose one
-/// after the other, leaves every table as it was before the binds, with no user across them.
-/// Break: leave the shared rows out of `stats_clear.sql`.
+/// after the other, leaves every table as it was before the binds, with no
+/// user across them. Break: leave `stats_across_empty.sql` out of
+/// `correct_across`.
 #[tokio::test]
 async fn a_wallet_two_chains_lose_is_counted_nowhere() {
     let database = OwnDatabase::open("usernames_reorg_uncounted").await;

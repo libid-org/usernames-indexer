@@ -308,6 +308,13 @@ pub enum ChainId {
     AnvilReorgUncountedChain = 43262,
     /// Anvil reorg: the other chain that loses it.
     AnvilReorgUncountedBesideChain = 43263,
+    /// Users across chains: the chains that roll back and fold beside each
+    /// other, in databases of the suite's own.
+    UsersAcrossA = 43264,
+    /// The second of them.
+    UsersAcrossB = 43265,
+    /// The third of them.
+    UsersAcrossC = 43266,
     /// Anvil referrals chain.
     AnvilReferralsChain = 43300,
     /// Anvil reorg split chain.
