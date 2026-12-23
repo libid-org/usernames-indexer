@@ -1109,8 +1109,8 @@ impl<'a> Session<'a> {
     /// cleared before it stops. A cycle whose newest kept block is still the
     /// chain's makes no call when the head is that block or the next one, and
     /// one otherwise.
-    /// A chain that replaced every kept block, the one at or below its final
-    /// block too, stops: its replay is the operator's. A head below the
+    /// A chain that replaced every kept block, `reorg_depth` below its final
+    /// block and deeper, stops: its replay is the operator's. A head below the
     /// newest kept block is compared from the newest kept block at or below
     /// it: a node behind matches there, and a shorter fork differs. A head
     /// below every kept block compares nothing. A node that answers no block

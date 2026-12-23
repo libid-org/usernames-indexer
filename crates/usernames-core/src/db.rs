@@ -1332,7 +1332,7 @@ impl ChainWriter {
     }
 
     /// The block hashes kept for this chain, newest first: the last block of
-    /// each committed window down to the newest at or below its final block.
+    /// each committed window, as deep as [`Window::record_block`] keeps them.
     pub async fn kept_blocks(&self) -> Result<Vec<KeptBlock>, sqlx::Error> {
         sqlx::query_as(sql::KEPT_BLOCKS)
             .bind(self.store.chain_id)
