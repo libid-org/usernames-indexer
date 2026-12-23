@@ -422,7 +422,7 @@ async fn a_write_outside_block_order_drops_its_chains_undo_alone() {
 
     undone.record(1, "undo_rule").await;
     undone
-        .run_unrecorded(include_str!("sql/earlier_stats_rule.sql"))
+        .run_unrecorded(include_str!("sql/earlier_fold_rule.sql"))
         .await;
     let writer = store.writer().await;
     assert_eq!(undone.windows().await, [], "folded under another rule");

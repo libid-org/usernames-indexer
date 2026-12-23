@@ -652,10 +652,13 @@ journal's `(chain, block, log)` conflict gates the projection writes and
 the fold, so a crash or an overlap replays a window and converges. A chain
 whose journal was written before the rollups existed is folded page by page
 (10,000 rows) when its indexer next starts, before it indexes; each page
-commits with how far the fold got, so a restart goes on from there. Clearing
-a chain clears its rollups and the users across chains, then folds every
-other chain's journal into those again. Folds share an advisory lock that a
-clear takes alone. Two chains' folds of one wallet write its rows across
+commits with how far the fold got, so a restart goes on from there. A
+rollback, a replay and an added splitter's backfill delete the chain's own
+rollups and read no other chain's journal: of the wallets the chain held,
+the days and first days that no chain's `users` rows hold any more leave
+chain 0, and come off the chain's own share, which may go below zero. Folds
+share an advisory lock that such a correction, or a clear, takes alone.
+Two chains' folds of one wallet write its rows across
 chains in wallet order, so the second waits on the first and they never
 deadlock; a window that fails anyway is retried from the cursor.
 One process holds a per-chain Postgres advisory lock while it may write; a
@@ -677,7 +680,9 @@ folds, and `/v1/stats` and `/v1/stats/days` serve partial counts for that
 chain and across chains until it ends. Each chain's fold also refolds the
 users across every other chain's journal under the clear lock, so the first
 start of N chains runs N such folds, and the other chains' writes wait on
-each. A chain no indexer starts keeps the
+each. This is the one path that builds the users across chains from the
+journals alone, so a wrong row there, which a rollback and a replay leave,
+goes with a bump. A chain no indexer starts keeps the
 rollups the earlier rule folded. A change to the tables is a new
 migration after the last one, which the running database takes in place at
 the next start and which needs no bump (see **Database** under Deploying).
