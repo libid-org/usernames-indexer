@@ -116,10 +116,14 @@ pub(crate) trait Rollups {
     /// nothing, for rollups another fold rule wrote.
     async fn clear_rollups(&mut self, chain_id: i64) -> Result<(), sqlx::Error>;
 
-    /// Delete chain `chain_id`'s rollups and take what only it counted off
-    /// the users across every chain, reading no journal. Takes the clear
-    /// lock, so no fold runs meanwhile.
-    async fn take_back_rollups(&mut self, chain_id: i64) -> Result<(), sqlx::Error>;
+    /// Delete chain `chain_id`'s rollups but its share of the users across
+    /// every chain: the wallets it held under [`Measure::Users`], for
+    /// [`Self::correct_across`] once the rows that remain are folded again.
+    /// Takes the clear lock, so no fold of another chain runs meanwhile.
+    async fn take_back_rollups(
+        &mut self,
+        chain_id: i64,
+    ) -> Result<Vec<Vec<u8>>, sqlx::Error>;
 
     /// Correct the users across every chain for `wallets`, whose rows under
     /// [`Measure::Users`] chain `chain_id` took back in this transaction:
@@ -205,15 +209,17 @@ impl Rollups for PgConnection {
         Ok(())
     }
 
-    async fn take_back_rollups(&mut self, chain_id: i64) -> Result<(), sqlx::Error> {
+    async fn take_back_rollups(
+        &mut self,
+        chain_id: i64,
+    ) -> Result<Vec<Vec<u8>>, sqlx::Error> {
         sqlx::query(sql::STATS_CLEAR_LOCK)
             .execute(&mut *self)
             .await?;
-        let wallets: Vec<Vec<u8>> = sqlx::query_scalar(sql::STATS_TAKE_BACK)
+        sqlx::query_scalar(sql::STATS_TAKE_BACK)
             .bind(chain_id)
             .fetch_all(&mut *self)
-            .await?;
-        self.correct_across(chain_id, &wallets).await
+            .await
     }
 
     async fn correct_across(

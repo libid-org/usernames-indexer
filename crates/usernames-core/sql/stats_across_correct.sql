@@ -8,27 +8,28 @@
 -- waits inside this statement would read the rows from before the wait.
 WITH touched AS MATERIALIZED (
     SELECT DISTINCT wallet FROM unnest($2::bytea[]) AS t (wallet)
+), held AS MATERIALIZED (
+    SELECT DISTINCT own.wallet, own.day
+    FROM touched
+    CROSS JOIN names.chains c
+    JOIN names.stats_wallet_days own
+      ON own.chain_id = c.chain_id AND own.measure = 'users'
+         AND own.key = '' AND own.wallet = touched.wallet
 ), gone AS (
     DELETE FROM names.stats_wallet_days AS shared
     USING touched
     WHERE shared.chain_id = 0 AND shared.measure = 'all_chains_users'
       AND shared.key = '' AND shared.wallet = touched.wallet
       AND NOT EXISTS (
-          SELECT 1
-          FROM names.chains c
-          JOIN names.stats_wallet_days own
-            ON own.chain_id = c.chain_id AND own.measure = 'users'
-               AND own.key = '' AND own.wallet = shared.wallet
-               AND own.day = shared.day)
+          SELECT 1 FROM held
+          WHERE held.wallet = shared.wallet AND held.day = shared.day)
     RETURNING shared.day
+), held_firsts AS (
+    SELECT wallet, min(day) AS day FROM held GROUP BY wallet
 ), firsts AS MATERIALIZED (
-    SELECT shared.wallet, shared.day AS was, (
-               SELECT min(own.day)
-               FROM names.chains c
-               JOIN names.stats_firsts own
-                 ON own.chain_id = c.chain_id AND own.measure = 'users'
-                    AND own.key = '' AND own.wallet = shared.wallet) AS day
+    SELECT shared.wallet, shared.day AS was, held_firsts.day
     FROM touched
+    LEFT JOIN held_firsts ON held_firsts.wallet = touched.wallet
     JOIN names.stats_firsts shared
       ON shared.chain_id = 0 AND shared.measure = 'all_chains_users'
          AND shared.key = '' AND shared.wallet = touched.wallet
