@@ -161,6 +161,7 @@ use self::{
     journal::JournalRow,
     undo::{
         Undo,
+        HEX,
         UNSET,
     },
 };
@@ -457,7 +458,7 @@ pub const DEFAULT_API_STATEMENT_TIMEOUT: Duration = Duration::from_secs(10);
 pub async fn connect_and_migrate(database_url: &str) -> Result<PgPool, ConnectError> {
     // A startup parameter, so no connection of the pool, nor the writer
     // lease's own, is without it.
-    let options = PgConnectOptions::from_str(database_url)?.options([UNSET]);
+    let options = PgConnectOptions::from_str(database_url)?.options([UNSET, HEX]);
     let pool = PgPoolOptions::new()
         .max_connections(INDEXER_CONNECTIONS)
         .connect_with(options)

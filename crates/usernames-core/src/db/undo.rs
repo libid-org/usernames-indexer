@@ -13,6 +13,10 @@ use super::{
 /// table is refused until its transaction says what it records.
 pub(crate) const UNSET: (&str, &str) = ("names.undo", "unset");
 
+/// The startup setting beside it: the undo names a row by its key as text,
+/// so bytes are written one way, whatever the server's default.
+pub(crate) const HEX: (&str, &str) = ("bytea_output", "hex");
+
 /// A chain's undo, on a connection inside a transaction. A write to a
 /// derived table fails until the transaction has called [`Self::undo_off`]
 /// or [`Self::undo_record`].

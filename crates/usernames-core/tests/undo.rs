@@ -34,6 +34,7 @@ use usernames_fixtures::{
     database_url,
     ChainId,
     Events,
+    OwnDatabase,
     Reads,
     Seed,
     SPLITTER,
@@ -318,9 +319,9 @@ async fn a_rollback_undoes_several_windows() {
 
 /// A rollback the undo doesn't cover replays the journal, which drops the
 /// undo, and keeps the texts disclosed by the block it goes to: across a
-/// window that recorded nothing, though those around it did, and to a block
-/// inside a window that did. Break: leave `follows` out of
-/// `undo_covered.sql`.
+/// window that recorded nothing, between two that did or the newest, and to a
+/// block inside a window that did. Break: leave `follows`, or the cursor,
+/// out of `undo_covered.sql`.
 #[tokio::test]
 async fn a_rollback_the_undo_does_not_cover_replays_the_journal() {
     let undone = Undone::open(ChainId::UndoUncoveredChain).await;
@@ -346,6 +347,15 @@ async fn a_rollback_the_undo_does_not_cover_replays_the_journal() {
     undone.record(3, "undo_uncovered_3").await;
     assert_eq!(undone.windows().await, [(0, 1, true), (3, 3, true)]);
 
+    let window = undone.writer.begin_window().await.expect("a window");
+    window.roll_back(1).await.expect("the rollback");
+    assert_eq!(texts().await, [1]);
+    assert_eq!(undone.windows().await, []);
+
+    undone.record(2, "undo_uncovered_2").await;
+    let mut window = undone.writer.begin_window().await.expect("a window");
+    Undone::apply(&mut window, 3, TODAY, bind(3)).await;
+    window.commit(3).await.expect("the window commits");
     let window = undone.writer.begin_window().await.expect("a window");
     window.roll_back(1).await.expect("the rollback");
     assert_eq!(texts().await, [1]);
@@ -448,6 +458,34 @@ async fn a_window_records_on_a_pool_without_the_setting() {
     let plain = Undone { writer, ..undone };
     plain.record(1, "undo_plain").await;
     assert_eq!(plain.windows().await, [(0, 1, true)]);
+}
+
+/// The undo names a row by the same text whatever the server writes bytes
+/// as: a change of that default between two windows would give one row two
+/// keys. Break: open the pool without `HEX`.
+#[tokio::test]
+async fn the_undo_writes_bytes_as_hex_whatever_the_servers_default() {
+    let database = OwnDatabase::open("usernames_undo_escape").await;
+    let pool = database.pool().await;
+    sqlx::query(include_str!("sql/undo_escape_bytes.sql"))
+        .execute(&pool)
+        .await
+        .expect("the server's default");
+    pool.close().await;
+    let pool = db::connect_and_migrate(&database.url())
+        .await
+        .expect("database");
+    let store = ChainStore::new(pool.clone(), ChainId::UndoPlainPoolChain.row());
+    let writer = store.writer().await;
+    let undone = Undone { pool, writer };
+    undone.record(1, "undo_hex").await;
+    let keys: Vec<String> = sqlx::query_scalar(include_str!("sql/undo_handles.sql"))
+        .fetch_all(&undone.pool)
+        .await
+        .expect("the undo's keys");
+    assert_eq!(keys, [format!("\\x{:x}", node("undo_hex"))]);
+    undone.pool.close().await;
+    database.close().await;
 }
 
 /// The undo goes with the block hashes: down to the newest kept block at or
