@@ -227,9 +227,12 @@ impl Rollups for PgConnection {
         chain_id: i64,
         wallets: &[Vec<u8>],
     ) -> Result<(), sqlx::Error> {
+        // Not a cached statement: after five runs Postgres may plan it once for
+        // ten wallets, and a nested loop over the days of a whole chain's.
         let left: Vec<i64> = sqlx::query_scalar(sql::STATS_ACROSS_CORRECT)
             .bind(chain_id)
             .bind(wallets)
+            .persistent(false)
             .fetch_all(&mut *self)
             .await?;
         sqlx::query(sql::STATS_ACROSS_EMPTY)
