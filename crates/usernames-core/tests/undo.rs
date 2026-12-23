@@ -33,6 +33,7 @@ use usernames_fixtures::{
     database_url,
     ChainId,
     Events,
+    OwnDatabase,
     Seed,
     SPLITTER,
 };
@@ -343,6 +344,34 @@ async fn a_window_records_on_a_pool_without_the_setting() {
     let plain = Undone { writer, ..undone };
     plain.record(1, "undo_plain").await;
     assert_eq!(plain.windows().await, [(0, 1, true)]);
+}
+
+/// The undo names a row by the same text whatever the server writes bytes
+/// as: a change of that default between two windows would give one row two
+/// keys. Break: open the pool without `HEX`.
+#[tokio::test]
+async fn the_undo_writes_bytes_as_hex_whatever_the_servers_default() {
+    let database = OwnDatabase::open("usernames_undo_escape").await;
+    let pool = database.pool().await;
+    sqlx::query(include_str!("sql/undo_escape_bytes.sql"))
+        .execute(&pool)
+        .await
+        .expect("the server's default");
+    pool.close().await;
+    let pool = db::connect_and_migrate(&database.url())
+        .await
+        .expect("database");
+    let store = ChainStore::new(pool.clone(), ChainId::UndoPlainPoolChain.row());
+    let writer = store.writer().await;
+    let undone = Undone { pool, writer };
+    undone.record(1, "undo_hex").await;
+    let keys: Vec<String> = sqlx::query_scalar(include_str!("sql/undo_handles.sql"))
+        .fetch_all(&undone.pool)
+        .await
+        .expect("the undo's keys");
+    assert_eq!(keys, [format!("\\x{:x}", node("undo_hex"))]);
+    undone.pool.close().await;
+    database.close().await;
 }
 
 /// The undo goes with the block hashes: down to the newest kept block at or
