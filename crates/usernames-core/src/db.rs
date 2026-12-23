@@ -76,6 +76,7 @@ pub mod search;
 pub mod sql;
 pub mod stats;
 pub mod totals;
+mod undo;
 
 pub use self::{
     escrow::{
@@ -158,6 +159,11 @@ use self::{
     },
     history::Involvement,
     journal::JournalRow,
+    undo::{
+        Undo,
+        HEX,
+        UNSET,
+    },
 };
 use crate::events::ShareMove;
 
@@ -450,9 +456,12 @@ pub const DEFAULT_API_STATEMENT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Connect and apply the migrations the database lacks, or refuse one that
 /// holds a migration of this build with other bytes, or a failed one.
 pub async fn connect_and_migrate(database_url: &str) -> Result<PgPool, ConnectError> {
+    // A startup parameter, so no connection of the pool, nor the writer
+    // lease's own, is without it.
+    let options = PgConnectOptions::from_str(database_url)?.options([UNSET, HEX]);
     let pool = PgPoolOptions::new()
         .max_connections(INDEXER_CONNECTIONS)
-        .connect(database_url)
+        .connect_with(options)
         .await?;
     MIGRATOR.run(&pool).await?;
     Ok(pool)
@@ -750,6 +759,7 @@ impl ChainStore {
             lease.chain_id, self.chain_id
         );
         let mut tx = lease.conn.begin().await?;
+        tx.undo_off().await?;
         sqlx::query(sql::LOCK_CHAIN)
             .bind(self.chain_id)
             .execute(&mut *tx)
@@ -817,11 +827,17 @@ impl ChainStore {
                     "set the block of handles an older writer wrote"
                 );
             }
-            let (writer, folded): (i64, bool) = sqlx::query_as(sql::CLAIM_CHAIN)
-                .bind(self.chain_id)
-                .bind(STATS_RULE)
-                .fetch_one(&mut *tx)
-                .await?;
+            let (writer, folded, recorded): (i64, bool, bool) =
+                sqlx::query_as(sql::CLAIM_CHAIN)
+                    .bind(self.chain_id)
+                    .bind(STATS_RULE)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            // Rows an unrecorded writer or this start changed: the undo's
+            // images are older than them.
+            if !recorded || !folded || filled > 0 {
+                tx.undo_drop(self.chain_id).await?;
+            }
             // Rollups another fold rule wrote, or a build that does not check
             // the rule folded since the last check: the journal holds every
             // row, so they are folded again below, page by page.
@@ -946,6 +962,7 @@ impl ChainStore {
             lease.chain_id, self.chain_id
         );
         let mut tx = lease.conn.begin().await?;
+        tx.undo_off().await?;
         let folded: Option<JournalPosition> = sqlx::query_as(sql::STATS_BACKFILL)
             .bind(self.chain_id)
             .fetch_optional(&mut *tx)
@@ -963,6 +980,7 @@ impl ChainStore {
             tx.commit().await?;
             return Ok(false);
         };
+        tx.undo_drop(self.chain_id).await?;
         tx.fold(self.chain_id, Fold::Page { after, through }, &Measure::ALL)
             .await?;
         sqlx::query(sql::STATS_BACKFILLED)
@@ -1039,6 +1057,7 @@ impl ChainStore {
     #[cfg(feature = "test-helpers")]
     pub async fn forget(&self) {
         let mut tx = self.pool.begin().await.expect("a transaction");
+        tx.undo_off().await.expect("no undo is recorded");
         for statement in [sql::CLEAR_CHAIN, sql::FORGET_CHAIN, sql::CLEAR_CHAIN_NAMES] {
             sqlx::query(statement)
                 .bind(self.chain_id)
@@ -1058,6 +1077,7 @@ impl ChainStore {
     #[cfg(feature = "test-helpers")]
     pub async fn unfold(&self) {
         let mut tx = self.pool.begin().await.expect("a transaction");
+        tx.undo_off().await.expect("no undo is recorded");
         tx.clear_rollups(self.chain_id)
             .await
             .expect("the chain's rollups are cleared");
@@ -1314,7 +1334,7 @@ impl ChainWriter {
     }
 
     /// The block hashes kept for this chain, newest first: the last block of
-    /// each committed window down to the newest at or below its final block.
+    /// each committed window, as deep as [`Window::record_block`] keeps them.
     pub async fn kept_blocks(&self) -> Result<Vec<KeptBlock>, sqlx::Error> {
         sqlx::query_as(sql::KEPT_BLOCKS)
             .bind(self.store.chain_id)
@@ -1323,8 +1343,25 @@ impl ChainWriter {
     }
 
     /// Open a window. Everything applied through it commits atomically
-    /// with the cursor when [`Window::commit`] runs, or not at all.
+    /// with the cursor when [`Window::commit`] runs, or not at all. It
+    /// records no undo: no rollback undoes it.
     pub async fn begin_window(&self) -> Result<Window, WindowError> {
+        let mut window = self.hold_window().await?;
+        window.tx.undo_off().await?;
+        Ok(window)
+    }
+
+    /// Open the window from the chain's cursor through block `through`, past
+    /// it, as [`Self::begin_window`] does, and record what its writes replace.
+    pub async fn begin_recorded(&self, through: u64) -> Result<Window, WindowError> {
+        let through = i64::try_from(through).unwrap_or(i64::MAX);
+        let mut window = self.hold_window().await?;
+        window.tx.undo_record(window.chain_id, through).await?;
+        Ok(window)
+    }
+
+    /// A transaction that holds the chain's row under this writer.
+    async fn hold_window(&self) -> Result<Window, WindowError> {
         let chain_id = self.store.chain_id;
         let mut tx = self.store.pool.begin().await?;
         let held: Option<bool> = sqlx::query_scalar(sql::HOLD_CHAIN)
@@ -1469,17 +1506,20 @@ impl Window {
     }
 
     /// Keep `hash` as block `number`'s, the last block this window commits
-    /// through, for the next cycle's comparison with the chain; older hashes
-    /// go but the newest at or below the chain's final block.
+    /// through, for the next cycle's comparison with the chain. Older hashes
+    /// go but the newest at or `depth` blocks below the chain's final block,
+    /// and with them the undo through it.
     pub async fn record_block(
         &mut self,
         number: u64,
         hash: B256,
+        depth: u64,
     ) -> Result<(), ApplyError> {
         sqlx::query(sql::RECORD_BLOCK)
             .bind(self.chain_id)
             .bind(as_i64(number, "block")?)
             .bind(hash)
+            .bind(as_i64(depth, "reorg depth")?)
             .execute(&mut *self.tx)
             .await?;
         Ok(())
@@ -1492,6 +1532,8 @@ impl Window {
     /// reader sees the index before the rollback or after it, never between.
     pub async fn roll_back(mut self, to: u64) -> Result<(), ApplyError> {
         let to = as_i64(to, "block")?;
+        self.tx.undo_off().await?;
+        self.tx.undo_drop(self.chain_id).await?;
         sqlx::query(sql::ROLL_BACK_CHAIN)
             .bind(self.chain_id)
             .bind(to)

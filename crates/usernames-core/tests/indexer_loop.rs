@@ -226,6 +226,7 @@ impl Chain {
             confirmations,
             finality: Finality::Count,
             finality_max_age: Duration::from_secs(30 * 60),
+            reorg_depth: 0,
             poll_interval: Duration::from_millis(100),
             max_block_range: 5,
             max_log_addresses: NonZeroUsize::MIN,
@@ -933,6 +934,69 @@ async fn a_reorg_that_needs_a_replay_withdraws_the_final_block() {
         ErrorCode::HandleNotFinal
     );
     assert_eq!(state.final_block(), None);
+    chain.stop(running).await;
+}
+
+/// Under `count` the final block is the newest indexed one, and a reorg that
+/// replaces it is rolled back while a kept hash within `REORG_DEPTH` below it
+/// still stands: the final block goes with the bind it covered. Break: prune
+/// the hashes at the final block, and the chain stops for a replay.
+#[tokio::test]
+async fn a_reorg_below_the_final_block_within_the_depth_rolls_back() {
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopAReorgBelowTheFinalBlockWithinTheDepthRollsBack.id();
+    const DEPTH: u64 = 20;
+    let mut chain = Chain::start(CHAIN_ID).await;
+    let alice = chain.accounts()[0];
+    let running = chain.run(IndexerConfig {
+        reorg_depth: DEPTH,
+        ..chain.config(0)
+    });
+    let before = chain.head().await;
+    chain.wait_for_catch_up(before, before).await;
+    let bound = chain.bind("alice", alice).await;
+    chain.wait_for_index(bound).await;
+
+    let head = chain.head().await;
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    // The first window after the rollback waits, so its state can be read.
+    chain.relay.hold_logs_of(bound);
+    let provider = &chain.node.provider;
+    provider
+        .anvil_rollback(Some(head - bound + 1))
+        .await
+        .expect("the rollback");
+    provider
+        .anvil_drop_all_transactions()
+        .await
+        .expect("the bind dropped");
+    let replaced = head + 2;
+    provider
+        .anvil_mine(Some(replaced - bound + 1), None)
+        .await
+        .expect("a longer chain");
+    let rolled_back = watch
+        .until(|state| {
+            state.window_error.is_some()
+                || state.position().cursor.is_some_and(|at| at < bound)
+        })
+        .await;
+    assert_eq!(rolled_back.window_error, None, "{rolled_back:?}");
+    assert_eq!(rolled_back.final_block(), None);
+    chain.relay.release();
+    let state = watch
+        .until(|state| {
+            state.window_error.is_some()
+                || state.position().cursor.is_some_and(|at| at >= replaced)
+        })
+        .await;
+
+    assert_eq!(state.window_error, None, "{state:?}");
+    assert_eq!(state.final_block(), Some(replaced));
+    assert_eq!(
+        chain.final_read("alice").await.refusal().1,
+        ErrorCode::HandleNotBound
+    );
     chain.stop(running).await;
 }
 
@@ -1800,6 +1864,7 @@ async fn a_tagged_block_older_than_its_limit_lets_the_report_expire() {
     let running = chain.run(IndexerConfig {
         finality: Finality::Finalized,
         finality_max_age: Duration::from_secs(2),
+        reorg_depth: 0,
         stale_after,
         ..chain.config(1)
     });

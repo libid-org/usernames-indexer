@@ -128,6 +128,11 @@ pub struct Config {
     #[arg(long, env = "FINALITY_MAX_AGE", default_value = "1h", value_parser = humantime::parse_duration)]
     pub finality_max_age: Duration,
 
+    /// How many blocks below the final block a reorg may reach and still be
+    /// rolled back; a deeper one stops the chain for a replay.
+    #[arg(long, env = "REORG_DEPTH", default_value_t = 128)]
+    pub reorg_depth: u64,
+
     /// The poll cycle, and the retry delay after a failure: `5s`, `1500ms`.
     #[arg(long, env = "POLL_INTERVAL", default_value = "5s", value_parser = humantime::parse_duration)]
     pub poll_interval: Duration,
@@ -187,6 +192,7 @@ impl Config {
             confirmations: self.confirmations,
             finality: self.finality,
             finality_max_age: self.finality_max_age()?,
+            reorg_depth: self.reorg_depth,
             poll_interval: self.poll_interval()?,
             max_block_range: self.max_block_range,
             max_log_addresses: self.max_log_addresses,
