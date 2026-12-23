@@ -339,6 +339,10 @@ pub enum ChainId {
     IndexerLoopAReorgBelowTheFinalBlockWithinTheDepthRollsBack = 43316,
     /// Undo plain pool chain.
     UndoPlainPoolChain = 43317,
+    /// Undo several chain.
+    UndoSeveralChain = 43318,
+    /// Undo uncovered chain.
+    UndoUncoveredChain = 43319,
     /// The chain id whose ENSIP-11 coin type, set with bit 31, is eden's.
     EdenCoinTypeTwin = 1_588_445_166,
     /// The eden testnet, `0xDEADBFEE`: bit 31 is already set, so its
