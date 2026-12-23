@@ -647,60 +647,57 @@ reports, with the block they were read at.
 
 Each window commits in one transaction — journal, projections, the rows it
 journaled folded into the stats rollups, and cursor together — and the
-journal's `(chain, block, log)` conflict gates the projection writes and
-the fold, so a crash or an overlap replays a window and converges. A chain
-whose journal was written before the rollups existed is folded page by page
-(10,000 rows) when its indexer next starts, before it indexes; each page
-commits with how far the fold got, so a restart goes on from there. A
-rollback, a replay and an added splitter's backfill delete the chain's own
-rollups and read no other chain's journal: of the wallets the chain held,
-the days and first days that no chain's `users` rows hold any more leave
-chain 0, and come off the chain's own share, which may go below zero. Folds
-share an advisory lock that such a correction, or a clear, takes alone. Two chains' folds of one wallet write its rows across
-chains in wallet order, so the second waits on the first and they never
-deadlock; a window that fails anyway is retried from the cursor.
-One process holds a per-chain Postgres advisory lock while it may write; a
-second instance (a rolling-deploy overlap) blocks on it instead of
-interleaving.
+journal's `(chain, block, log)` conflict gates the projection writes and the
+fold, so a crash or an overlap replays a window and converges. A chain whose
+journal was written before the rollups existed is folded page by page (10,000
+rows) when its indexer next starts, before it indexes; each page commits with
+how far the fold got, so a restart goes on from there. A rollback, a replay and
+an added splitter's backfill delete the chain's own rollups and read no other
+chain's journal: of the wallets the chain held, the days and first days that no
+chain's `users` rows hold any more leave chain 0, and come off the chain's own
+share, which may go below zero. Folds share an advisory lock that such a
+correction, or a clear, takes alone. Two chains' folds of one wallet write its
+rows across chains in wallet order, so the second waits on the first and they
+never deadlock; a window that fails anyway is retried from the cursor. One
+process holds a per-chain Postgres advisory lock while it may write; a second
+instance (a rolling-deploy overlap) blocks on it instead of interleaving.
 
-Bump `SHAPE_VERSION` (in `db.rs`) when what the indexer writes changes but
-the tables do not, such as a new value in an existing column: the next start
-clears that chain's rows — co-tenant chains untouched — and replays it from
-the deployment block. Bump `STATS_RULE` (in `db.rs`) when what a journal row
-counts in the stats rollups changes: each chain's next start clears its
-rollups and the users across every chain, and folds its journal again, page
-by page under its writer lease, with no replay; the other chains' journals
-fold those users again as far as their rollups hold them. A start after an
-older build, one without `chains.stats_rule`, claimed the chain folds again
-the same way, since that build folds by its own rule. The fold runs in the
-start, before the chain indexes again: its cursor waits while the journal
-folds, and `/v1/stats` and `/v1/stats/days` serve partial counts for that
-chain and across chains until it ends. Each chain's fold also refolds the
-users across every other chain's journal under the clear lock, so the first
-start of N chains runs N such folds, and the other chains' writes wait on
-each. This is the one path that builds the users across chains from the journals
-alone, so a wrong row there, which a rollback and a replay leave, goes with
-a bump. A chain no indexer starts keeps the
-rollups the earlier rule folded. A change to the tables is a new
-migration after the last one, which the running database takes in place at
-the next start and which needs no bump (see **Database** under Deploying).
-A replay is only for data the index lacks; the change that needs one names
-that data and the replay's cost. The stored version
-also lists every `KnownPlatform`, so a build that learns a platform replays
-too, and keeps that platform's disclosed text. Changing
-`IDENTITY_REGISTRY_ADDRESS` or `HANDLE_ESCROW_ADDRESS` triggers the same
-per-chain replay, because the old contract's bindings are not the new
-contract's bindings. Adding a referral splitter does not: every binding
-stays valid, and the indexer reads the new splitter's logs from its start
-to the cursor, journals them and rebuilds the chain's projections and
-stats from the journal, as a rollback does (`REFERRAL_SPLITTERS`).
-A `ReferralSplitterV2` logs `BindFee` for every bind through it, which
-the indexer reads as a referral with what the bind paid. A bind that named
-no referrer logs the zero node, as `no_referral`, or as `waived` when it
-paid the waived fee; the journal keeps it, and no referrer lists it. A share of zero (a share rate of zero) makes no escrow deposit, so it
-has no delivery and counts under neither `shared_forwarded` nor
-`shared_escrowed`; the bind's fee counts under `fees` and `splitter_fees`
-as every fee does.
+Bump `SHAPE_VERSION` (in `db.rs`) when what the indexer writes changes but the
+tables do not, such as a new value in an existing column: the next start clears
+that chain's rows — co-tenant chains untouched — and replays it from the
+deployment block. Bump `STATS_RULE` (in `db.rs`) when what a journal row counts
+in the stats rollups changes: each chain's next start clears its rollups and
+the users across every chain, and folds its journal again, page by page under
+its writer lease, with no replay; the other chains' journals fold those users
+again as far as their rollups hold them. A start after an older build, one
+without `chains.stats_rule`, claimed the chain folds again the same way, since
+that build folds by its own rule. The fold runs in the start, before the chain
+indexes again: its cursor waits while the journal folds, and `/v1/stats` and
+`/v1/stats/days` serve partial counts for that chain and across chains until it
+ends. Each chain's fold also refolds the users across every other chain's
+journal under the clear lock, so the first start of N chains runs N such folds,
+and the other chains' writes wait on each. This is the one path that builds the
+users across chains from the journals alone, so a wrong row there, which a
+rollback and a replay leave, goes with a bump. A chain no indexer starts keeps
+the rollups the earlier rule folded. A change to the tables is a new migration
+after the last one, which the running database takes in place at the next start
+and which needs no bump (see **Database** under Deploying). A replay is only
+for data the index lacks; the change that needs one names that data and the
+replay's cost. The stored version also lists every `KnownPlatform`, so a build
+that learns a platform replays too, and keeps that platform's disclosed text.
+Changing `IDENTITY_REGISTRY_ADDRESS` or `HANDLE_ESCROW_ADDRESS` triggers the
+same per-chain replay, because the old contract's bindings are not the new
+contract's bindings. Adding a referral splitter does not: every binding stays
+valid, and the indexer reads the new splitter's logs from its start to the
+cursor, journals them and rebuilds the chain's projections and stats from the
+journal, as a rollback does (`REFERRAL_SPLITTERS`). A `ReferralSplitterV2` logs
+`BindFee` for every bind through it, which the indexer reads as a referral with
+what the bind paid. A bind that named no referrer logs the zero node, as
+`no_referral`, or as `waived` when it paid the waived fee; the journal keeps
+it, and no referrer lists it. A share of zero (a share rate of zero) makes no
+escrow deposit, so it has no delivery and counts under neither
+`shared_forwarded` nor `shared_escrowed`; the bind's fee counts under `fees`
+and `splitter_fees` as every fee does.
 
 ## Deploying
 
