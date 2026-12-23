@@ -64,6 +64,8 @@ const EXIT_WITHIN: Duration = Duration::from_secs(20);
 const LOGGED_WITHIN: Duration = Duration::from_secs(120);
 const STARTED: &str = "usernames indexer starting";
 const REPLAYED: &str = "replay armed";
+/// The version a chain no indexer ran before replays from.
+const UNINDEXED: &str = "<none>";
 
 /// Which program indexes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -288,8 +290,8 @@ impl Running {
         self.log.borrow().iter().any(|line| line.contains(text))
     }
 
-    /// Stop it as a supervisor does. It replayed nothing and warned of
-    /// nothing.
+    /// Stop it as a supervisor does. It replayed no chain another indexer ran
+    /// before, and what it warned of is said.
     async fn stop(mut self) {
         assert!(
             self.child.try_wait().expect("its state").is_none(),
@@ -322,7 +324,11 @@ impl Running {
             .expect("the indexer stops in time")
             .expect("its exit status");
         assert!(status.success(), "{}: {status}", self.name);
-        assert!(!self.has_logged(REPLAYED), "{} replayed", self.name);
+        assert!(
+            !self.has_logged(REPLAYED) || self.has_logged(UNINDEXED),
+            "{} replayed",
+            self.name
+        );
         for line in self.log.borrow().iter() {
             if line.contains(" WARN ") || line.contains(" ERROR ") {
                 say(format!("{:?} logged: {line}", self.program));
