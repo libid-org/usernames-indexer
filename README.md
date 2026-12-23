@@ -653,14 +653,15 @@ the fold, so a crash or an overlap replays a window and converges. A chain
 whose journal was written before the rollups existed is folded page by page
 (10,000 rows) when its indexer next starts, before it indexes; each page
 commits with how far the fold got, so a restart goes on from there. A
-rollback, a replay and an added splitter's backfill delete the chain's own
-rollups and read no other chain's journal: of the wallets the chain held,
-the days and first days that no chain's `users` rows hold any more leave
+rollback by the undo gives the chain's own rollups back as they stood; one that
+replays the journal, and an added splitter's backfill, delete them and fold the
+journal again. Neither reads another chain's journal: of the wallets whose rows
+went, the days and first days that no chain's `users` rows hold any more leave
 chain 0, and come off the chain's own share, which may go below zero. Folds
-share an advisory lock that such a correction, or a clear, takes alone.
-Two chains' folds of one wallet write its rows across
-chains in wallet order, so the second waits on the first and they never
-deadlock; a window that fails anyway is retried from the cursor.
+share an advisory lock that such a correction, or a clear, takes alone. Two
+chains' folds of one wallet write its rows across chains in wallet order, so
+the second waits on the first and they never deadlock; a window that fails
+anyway is retried from the cursor.
 One process holds a per-chain Postgres advisory lock while it may write; a
 second instance (a rolling-deploy overlap) blocks on it instead of
 interleaving.
@@ -695,7 +696,7 @@ per-chain replay, because the old contract's bindings are not the new
 contract's bindings. Adding a referral splitter does not: every binding
 stays valid, and the indexer reads the new splitter's logs from its start
 to the cursor, journals them and rebuilds the chain's projections and
-stats from the journal, as a rollback does (`REFERRAL_SPLITTERS`).
+stats from the journal (`REFERRAL_SPLITTERS`).
 A `ReferralSplitterV2` logs `BindFee` for every bind through it, which
 the indexer reads as a referral with what the bind paid. A bind that named
 no referrer logs the zero node, as `no_referral`, or as `waived` when it
@@ -772,24 +773,27 @@ compose Postgres — set `RPC_URL` and `IDENTITY_REGISTRY_ADDRESS` in
 - **Reorgs**: the loop commits nothing above `CONFIRMATIONS` blocks behind
   the head. It keeps the hash of each committed window's last block, down to
   the newest at or `REORG_DEPTH` blocks below the final block, and each poll
-  compares the newest with the chain. A chain with a cursor and no kept hash,
-  as an upgrade from a release before `names.blocks` leaves it, first keeps the
-  hash of its cursor, or of its final block when that is lower, and then
-  indexes the
-  blocks above that one again: under a `FINALITY` tag, once per chain, a
-  rollback that replays its journal. On a difference it walks back to the
-  newest kept block the chain still holds and, in one transaction, deletes
-  the journal above it, rebuilds every projection and the stats rollups from
-  the journal that remains, and withdraws the protocol values until the next
-  read. A reorg that also replaced the oldest kept block stops the chain with
-  a window error naming the blocks replaced; it needs a replay, which a
-  `SHAPE_VERSION` bump or a new database starts. A rollback replays the whole
-  journal, about as long as indexing it took.
-- **Undo**: each window that keeps its hash also records, in `names.undo`,
-  the rows its writes replaced, down to the same block. A trigger on every
-  derived table does it. A repair of such a table by hand runs in a
-  transaction that starts with `SELECT set_config('names.undo', 'off', true)`
-  and deletes the chain's rows from `names.undo` and `names.undo_windows`.
+  compares the newest with the chain. On a difference it walks back to the
+  newest kept block the chain still holds and, in one transaction, takes the
+  chain back to it: the journal above it goes, every projection and the stats
+  rollups stand as they did there, and the protocol values are withdrawn until
+  the next read. A reorg that also replaced the oldest kept block stops the
+  chain with a window error naming the blocks replaced; it needs a replay,
+  which a `SHAPE_VERSION` bump or a new database starts. A chain with a cursor
+  and no kept hash, as an upgrade from a release before `names.blocks` leaves
+  it, first keeps the hash of its cursor, or of its final block when that is
+  lower, and then indexes the blocks above that one again: under a `FINALITY`
+  tag, once per chain, a rollback that replays its journal.
+- **Undo**: each window that keeps its hash also records, in `names.undo`, the
+  rows its writes replaced, down to the same block. A trigger on every derived
+  table does it. A rollback puts those rows back, so it takes as long as the
+  blocks it removes need. Where a window above its block recorded nothing (one
+  of an earlier release, one deep below the head, or one before a write that
+  drops the undo), it rebuilds everything from the journal instead, about as
+  long as indexing it took. The log says which. A repair of such a table by
+  hand runs in a transaction that starts with `SELECT set_config('names.undo',
+  'off', true)` and deletes the chain's rows from `names.undo` and
+  `names.undo_windows`.
 - **Unknown platforms** index fine (events are self-describing), but their
   disclosed text cannot be checked, so it is not stored, and they cannot be
   asked by text, until `KnownPlatform` (`crates/usernames-core/src/nodes.rs`)

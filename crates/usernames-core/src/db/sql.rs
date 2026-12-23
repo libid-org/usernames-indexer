@@ -38,6 +38,12 @@ pub const RECORD_BLOCK: &str = include_str!("../../sql/record_block.sql");
 pub const UNDO_OFF: &str = include_str!("../../sql/undo_off.sql");
 pub const UNDO_RECORD: &str = include_str!("../../sql/undo_record.sql");
 pub const UNDO_DROP: &str = include_str!("../../sql/undo_drop.sql");
+/// A rollback by that undo, one statement after the other.
+pub const UNDO_COVERED: &str = include_str!("../../sql/undo_covered.sql");
+pub const UNDO_DELETE: &str = include_str!("../../sql/undo_delete.sql");
+pub const UNDO_PUT_BACK: &str = include_str!("../../sql/undo_put_back.sql");
+pub const UNDO_WALLETS: &str = include_str!("../../sql/undo_wallets.sql");
+pub const UNDO_FORGET: &str = include_str!("../../sql/undo_forget.sql");
 pub const KEPT_BLOCKS: &str = include_str!("../../sql/kept_blocks.sql");
 pub const WRITER_TRY_LOCK: &str = include_str!("../../sql/writer_try_lock.sql");
 pub const WRITER_LOCK: &str = include_str!("../../sql/writer_lock.sql");

@@ -49,6 +49,8 @@
   changes its columns, runs `SELECT set_config('names.undo', 'off', true)`
   and empties `names.undo` and `names.undo_windows`: the images in them are
   older than its rows.
+- A new table that a block's events write gets the trigger `undo_recorded`,
+  and an entry in `sql/undo_delete.sql` and `sql/undo_put_back.sql`.
 - Chains upgrade one at a time, so a migration leaves tables the previous
   release's indexer can still write: a new column is nullable or has a
   default, and the new release's indexer sets, at its chain's start, what an
