@@ -767,9 +767,10 @@ compose Postgres — set `RPC_URL` and `IDENTITY_REGISTRY_ADDRESS` in
 - **Reorgs**: the loop commits nothing above `CONFIRMATIONS` blocks behind
   the head. It keeps the hash of each committed window's last block, down to
   the newest at or `REORG_DEPTH` blocks below the final block, and each poll
-  compares the newest with the chain. A chain with a cursor and no kept hash, as an upgrade from
-  a release before `names.blocks` leaves it, first keeps the hash of its
-  cursor, or of its final block when that is lower, and then indexes the
+  compares the newest with the chain. A chain with a cursor and no kept hash,
+  as an upgrade from a release before `names.blocks` leaves it, first keeps the
+  hash of its cursor, or of its final block when that is lower, and then
+  indexes the
   blocks above that one again: under a `FINALITY` tag, once per chain, a
   rollback that replays its journal. On a difference it walks back to the
   newest kept block the chain still holds and, in one transaction, deletes

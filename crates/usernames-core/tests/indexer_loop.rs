@@ -938,9 +938,9 @@ async fn a_reorg_that_needs_a_replay_withdraws_the_final_block() {
 }
 
 /// Under `count` the final block is the newest indexed one, and a reorg that
-/// replaces it is rolled back while a kept hash within `REORG_DEPTH` below
-/// it still stands: the final block goes with the bind it covered. Break: prune the hashes at the final block, and the
-/// chain stops for a replay.
+/// replaces it is rolled back while a kept hash within `REORG_DEPTH` below it
+/// still stands: the final block goes with the bind it covered. Break: prune
+/// the hashes at the final block, and the chain stops for a replay.
 #[tokio::test]
 async fn a_reorg_below_the_final_block_within_the_depth_rolls_back() {
     const CHAIN_ID: u64 =
