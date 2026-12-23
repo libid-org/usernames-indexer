@@ -975,8 +975,14 @@ async fn a_reorg_below_the_final_block_within_the_depth_rolls_back() {
         .anvil_mine(Some(replaced - bound + 1), None)
         .await
         .expect("a longer chain");
-    chain.relay.holding().await;
-    let rolled_back = chain.writer.store().state().await.expect("the chain's row");
+    let rolled_back = watch
+        .until(|state| {
+            state.window_error.is_some()
+                || state.position().cursor.is_some_and(|at| at < bound)
+        })
+        .await;
+    assert_eq!(rolled_back.window_error, None, "{rolled_back:?}");
+    assert_eq!(rolled_back.final_block(), None);
     chain.relay.release();
     let state = watch
         .until(|state| {
@@ -985,11 +991,6 @@ async fn a_reorg_below_the_final_block_within_the_depth_rolls_back() {
         })
         .await;
 
-    assert!(
-        rolled_back.position().cursor.is_some_and(|at| at < bound),
-        "{rolled_back:?}"
-    );
-    assert_eq!(rolled_back.final_block(), None);
     assert_eq!(state.window_error, None, "{state:?}");
     assert_eq!(state.final_block(), Some(replaced));
     assert_eq!(
