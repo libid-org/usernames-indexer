@@ -10,9 +10,10 @@ use crate::Tables;
 /// which order the chains folded a wallet: they tell two indexes of the same
 /// events apart. `moved_from` is written with a first day's move and read by
 /// that same statement alone.
-const LEFT_OUT: [&str; 11] = [
+const LEFT_OUT: [&str; 12] = [
     "writer",
     "stats_writer",
+    "undo_writer",
     "reported_at",
     "valid_until",
     "cursor",
@@ -24,8 +25,9 @@ const LEFT_OUT: [&str; 11] = [
     "moved_from",
 ];
 
-/// The table of kept hashes, which follow where each index's windows ended.
-const KEPT_HASHES: &str = "blocks";
+/// The tables of kept hashes and of undo, which follow where each index's
+/// windows ended.
+const BY_WINDOW: [&str; 3] = ["blocks", "undo", "undo_windows"];
 
 /// A day's users across every chain: the day, or `None` for every day
 /// together, its wallets and its new wallets.
@@ -46,7 +48,9 @@ impl Derived {
     /// What `pool`'s database holds.
     pub async fn of(pool: &PgPool) -> Self {
         let mut tables = pool.contents(&LEFT_OUT).await;
-        tables.remove(KEPT_HASHES).expect("the kept hashes");
+        for table in BY_WINDOW {
+            tables.remove(table).expect("a table by window");
+        }
         for rollup in ["stats_counts", "stats_totals"] {
             tables
                 .get_mut(rollup)

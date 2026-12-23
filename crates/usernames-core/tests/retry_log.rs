@@ -46,6 +46,7 @@ async fn the_retry_log_names_no_endpoint() {
         confirmations: 0,
         finality: Finality::Count,
         finality_max_age: Duration::from_secs(30 * 60),
+        reorg_depth: 0,
         poll_interval: Duration::from_secs(1),
         max_block_range: 1,
         max_log_addresses: NonZeroUsize::MIN,

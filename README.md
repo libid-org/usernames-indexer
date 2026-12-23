@@ -67,8 +67,9 @@ indexer's settings.
 | `CHAIN_ID` | indexer | unset | Refuse to start unless the RPC reports this chain id. The API takes none: it serves every chain the store holds, and a request narrows with `?chain=` |
 | `CHAIN_NAMES` | indexer | — | Required. The names this chain goes by in an ENS name, comma-separated: the `base` in `alice.x.base.handles.link`. Labels only, never a platform key. Written to the store at every start for the gateway to read; a name belongs to one chain across the store, and declaring one another chain holds refuses to start |
 | `CONFIRMATIONS` | indexer | `5` | Blocks behind the head to stay (shallow-reorg protection) |
-| `FINALITY` | indexer | `count` | The rule for the chain's final block, which `/v1/status` serves as `finalBlock`: the highest any poll stored since the last clear (a process start, a rollback below it, a stop for a replay, or a poll whose head stands below the newest kept block while it stands past the newest kept block at or below that head, the one the poll compares: a lagging backend and a shorter fork look alike above that block, so such polls withdraw it and final reads withhold until the endpoint catches up), written with each window or alone in a poll with no window over a cursor the chain still holds; the loop commits `CONFIRMATIONS` deep under every rule. `count`: `CONFIRMATIONS` behind the head. `safe` or `finalized`: also no further than the block the chain's node tags so, read beside the head every poll. An endpoint that answers no such block refuses to start. A reorg rolls the index back to the newest kept block the chain still holds, at most to the kept block at or below the final one; replacing that one too stops the chain until a replay. Under a tag, a tag that moves back leaves the stored block; a rollback below the final block clears it, and so do a stop for a replay and a poll behind the newest kept block past the one it matched, until a poll over a cursor the chain holds stores it again. Under `count` the final block is the commit target, so only its hash is kept, and a reorg deeper than `CONFIRMATIONS` stops the chain until a `SHAPE_VERSION` bump or a new database replays it |
+| `FINALITY` | indexer | `count` | The rule for the chain's final block, which `/v1/status` serves as `finalBlock`: the highest any poll stored since the last clear (a process start, a rollback below it, a stop for a replay, or a poll whose head stands below the newest kept block while it stands past the newest kept block at or below that head, the one the poll compares: a lagging backend and a shorter fork look alike above that block, so such polls withdraw it and final reads withhold until the endpoint catches up), written with each window or alone in a poll with no window over a cursor the chain still holds; the loop commits `CONFIRMATIONS` deep under every rule. `count`: `CONFIRMATIONS` behind the head. `safe` or `finalized`: also no further than the block the chain's node tags so, read beside the head every poll. An endpoint that answers no such block refuses to start. A reorg rolls the index back to the newest kept block the chain still holds, at most to the newest kept block at least `REORG_DEPTH` below the final one; replacing that one too stops the chain until a replay. Under a tag, a tag that moves back leaves the stored block; a rollback below the final block clears it, and so do a stop for a replay and a poll behind the newest kept block past the one it matched, until a poll over a cursor the chain holds stores it again. Under `count` the final block is the commit target, so a reorg deeper than `CONFIRMATIONS` replaces blocks served as final |
 | `FINALITY_MAX_AGE` | indexer | `1h` | Under a `FINALITY` tag, how old the tagged block may be. A poll that finds it older renews no report, as with a stale head. At least a second, and must exceed the tag's distance behind the head on a healthy chain plus the chain's longest gap between blocks. On healthy chains `finalized` ran 13 to 19 minutes old on Ethereum and Arbitrum, and up to 26 minutes on Base and 28 on Optimism Sepolia, whose `finalized` waits for L1 finality and the batcher |
+| `REORG_DEPTH` | indexer | `128` | How many blocks below the final block a reorg may reach and still be rolled back; a deeper one stops the chain for a replay |
 | `POLL_INTERVAL` | indexer | `5s` | The poll cycle, and the retry delay after a failure; above zero. See [Polling](#polling) |
 | `STALE_AFTER` | indexer | four poll intervals + 1m | How long readers may trust this indexer's last report; the ENS gateway refuses this chain once it expires. Must exceed `POLL_INTERVAL` and the chain's longest gap between blocks, from a second to a year. Half of it also bounds every RPC call, and a head block older than it ends the poll unreported |
 | `MAX_BLOCK_RANGE` | indexer | `10000` | Largest `eth_getLogs` window |
@@ -770,19 +771,25 @@ compose Postgres — set `RPC_URL` and `IDENTITY_REGISTRY_ADDRESS` in
   by node only.
 - **Reorgs**: the loop commits nothing above `CONFIRMATIONS` blocks behind
   the head. It keeps the hash of each committed window's last block, down to
-  the newest at or below the final block, and each poll compares the newest
-  with the chain. A chain with a cursor and no kept hash, as an upgrade from
-  a release before `names.blocks` leaves it, first keeps the hash of its
-  cursor, or of its final block when that is lower, and then indexes the
+  the newest at or `REORG_DEPTH` blocks below the final block, and each poll
+  compares the newest with the chain. A chain with a cursor and no kept hash,
+  as an upgrade from a release before `names.blocks` leaves it, first keeps the
+  hash of its cursor, or of its final block when that is lower, and then
+  indexes the
   blocks above that one again: under a `FINALITY` tag, once per chain, a
   rollback that replays its journal. On a difference it walks back to the
   newest kept block the chain still holds and, in one transaction, deletes
   the journal above it, rebuilds every projection and the stats rollups from
   the journal that remains, and withdraws the protocol values until the next
-  read. A reorg that also replaced the kept block at or below the final
-  block stops the chain with a window error naming the blocks replaced; it
-  needs a replay, which a `SHAPE_VERSION` bump or a new database starts. A
-  rollback replays the whole journal, about as long as indexing it took.
+  read. A reorg that also replaced the oldest kept block stops the chain with
+  a window error naming the blocks replaced; it needs a replay, which a
+  `SHAPE_VERSION` bump or a new database starts. A rollback replays the whole
+  journal, about as long as indexing it took.
+- **Undo**: each window that keeps its hash also records, in `names.undo`,
+  the rows its writes replaced, down to the same block. A trigger on every
+  derived table does it. A repair of such a table by hand runs in a
+  transaction that starts with `SELECT set_config('names.undo', 'off', true)`
+  and deletes the chain's rows from `names.undo` and `names.undo_windows`.
 - **Unknown platforms** index fine (events are self-describing), but their
   disclosed text cannot be checked, so it is not stored, and they cannot be
   asked by text, until `KnownPlatform` (`crates/usernames-core/src/nodes.rs`)
