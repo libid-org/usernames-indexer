@@ -11,7 +11,6 @@ use std::{
     borrow::Cow,
     fs,
     path::Path,
-    str::FromStr,
 };
 
 use alloy::{
@@ -28,8 +27,6 @@ use sqlx::{
         MigrationType,
         Migrator,
     },
-    postgres::PgConnectOptions,
-    ConnectOptions,
     Executor,
     PgPool,
 };
@@ -49,10 +46,11 @@ use usernames_core::{
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
-    database_url,
     ChainId,
     Events,
+    OwnDatabase,
     Seed,
+    Tables,
     Writes,
 };
 
@@ -114,52 +112,10 @@ const RELEASED_CHECKSUMS: [(i64, &str); 6] = [
     ),
 ];
 
-/// A database of one test's own, created empty.
-struct Empty {
-    server: PgPool,
-    name: &'static str,
-    options: PgConnectOptions,
-}
-
-impl Empty {
-    /// The database `name`, emptied of what an earlier run left.
-    async fn open(name: &'static str) -> Self {
-        let url = database_url();
-        let server = PgPool::connect(&url).await.expect("connecting");
-        server
-            .execute(format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)").as_str())
-            .await
-            .expect("dropping the earlier run's database");
-        server
-            .execute(format!("CREATE DATABASE {name}").as_str())
-            .await
-            .expect("creating the database");
-        let options = PgConnectOptions::from_str(&url)
-            .expect("DATABASE_URL")
-            .database(name);
-        Self {
-            server,
-            name,
-            options,
-        }
-    }
-
-    /// A new pool on the database.
-    async fn pool(&self) -> PgPool {
-        PgPool::connect_with(self.options.clone())
-            .await
-            .expect("connecting to the test's database")
-    }
-
-    /// Drop the database.
-    async fn close(self) {
-        let name = self.name;
-        self.server
-            .execute(format!("DROP DATABASE {name} WITH (FORCE)").as_str())
-            .await
-            .expect("dropping the database");
-    }
-}
+/// Columns that differ between a migrated chain and one indexed fresh: the
+/// time a chain last reported is the clock's, and a migrated chain passes its
+/// fold rule check at its next start (stats_rules.sql reads it).
+const LEFT_OUT: [&str; 4] = ["reported_at", "valid_until", "stats_rule", "stats_writer"];
 
 /// Migrations a database applied before this build runs on it: stand-ins of
 /// `versions` with a `001` no release applied ([`Release::of`]), or this
@@ -221,9 +177,6 @@ trait Schema {
     async fn applied(&self) -> Vec<i64>;
     /// Whether this build's tables exist.
     async fn built(&self) -> bool;
-    /// Each table's name, then its rows, in an order that does not depend
-    /// on the order its columns were added in.
-    async fn contents(&self) -> Vec<String>;
     /// Each chain, the fold rule its rollups hold its journal by, and
     /// whether its writer last checked it.
     async fn stats_rules(&self) -> Vec<(i64, i32, bool)>;
@@ -253,25 +206,6 @@ impl Schema for PgPool {
             .fetch_one(self)
             .await
             .expect("whether names.chains exists")
-    }
-
-    async fn contents(&self) -> Vec<String> {
-        let mut contents = Vec::new();
-        let tables: Vec<String> =
-            sqlx::query_scalar(include_str!("sql/names_tables.sql"))
-                .fetch_all(self)
-                .await
-                .expect("the tables");
-        for table in tables {
-            let rows = include_str!("sql/table_rows.sql").replace("{table}", &table);
-            let rows: Vec<String> = sqlx::query_scalar(&rows)
-                .fetch_all(self)
-                .await
-                .expect("a table's rows");
-            contents.push(table);
-            contents.extend(rows);
-        }
-        contents
     }
 
     async fn stats_rules(&self) -> Vec<(i64, i32, bool)> {
@@ -346,7 +280,7 @@ impl FixtureChain for PgPool {
 
 #[tokio::test]
 async fn two_first_starts_on_an_empty_database_build_it_once() {
-    let db = Empty::open("usernames_migrations_first_starts").await;
+    let db = OwnDatabase::open("usernames_migrations_first_starts").await;
     let (a, b) = (db.pool().await, db.pool().await);
 
     let (built_a, built_b) = tokio::join!(MIGRATOR.run(&a), MIGRATOR.run(&b));
@@ -364,7 +298,7 @@ async fn two_first_starts_on_an_empty_database_build_it_once() {
 /// migrator, which refuses the database with `VersionMissing(99)`.
 #[tokio::test]
 async fn a_database_a_later_release_migrated_still_starts_this_build() {
-    let db = Empty::open("usernames_migrations_later").await;
+    let db = OwnDatabase::open("usernames_migrations_later").await;
     let pool = db.pool().await;
     let mut later = MIGRATOR.migrations.to_vec();
     later.push(Migration::new(
@@ -382,11 +316,7 @@ async fn a_database_a_later_release_migrated_still_starts_this_build() {
     .await;
 
     MIGRATOR.run(&pool).await.expect("this build's migrations");
-    let url = database_url();
-    let url = PgConnectOptions::from_str(&url)
-        .expect("DATABASE_URL")
-        .database(db.name);
-    let started = connect_and_migrate(url.to_url_lossy().as_ref())
+    let started = connect_and_migrate(&db.url())
         .await
         .expect("this build's start");
     ChainStore::new(started.clone(), UPGRADED_CHAIN)
@@ -409,7 +339,7 @@ async fn a_database_a_later_release_migrated_still_starts_this_build() {
 /// this build migrated it refuses to start, so no v0.17.1 starts after 002.
 #[tokio::test]
 async fn v0_17_1_refuses_a_database_this_build_migrated() {
-    let db = Empty::open("usernames_migrations_v0_17_1_after").await;
+    let db = OwnDatabase::open("usernames_migrations_v0_17_1_after").await;
     let pool = db.pool().await;
     MIGRATOR.run(&pool).await.expect("this build's migrations");
 
@@ -427,7 +357,7 @@ async fn v0_17_1_refuses_a_database_this_build_migrated() {
 /// v0.17.1 does not write as `NOT NULL` with no default.
 #[tokio::test]
 async fn every_v0_17_1_write_plans_on_the_migrated_tables() {
-    let db = Empty::open("usernames_migrations_v0_17_1_writes").await;
+    let db = OwnDatabase::open("usernames_migrations_v0_17_1_writes").await;
     let pool = db.pool().await;
     MIGRATOR.run(&pool).await.expect("this build's migrations");
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join(V0_17_1_WRITES);
@@ -492,7 +422,7 @@ async fn every_v0_17_1_write_plans_on_the_migrated_tables() {
 /// and the blocks stay NULL.
 #[tokio::test]
 async fn handles_v0_17_1_added_after_002_take_their_blocks_at_the_chain_s_first_start() {
-    let upgraded = Empty::open("usernames_migrations_added_after").await;
+    let upgraded = OwnDatabase::open("usernames_migrations_added_after").await;
     let upgraded_pool = upgraded.pool().await;
     // The index before the upgrade, so 003 lists the chain's splitter and
     // the start takes the path that keeps the chain's rows.
@@ -511,7 +441,7 @@ async fn handles_v0_17_1_added_after_002_take_their_blocks_at_the_chain_s_first_
         .writer()
         .await;
 
-    let fresh = Empty::open("usernames_migrations_added_fresh").await;
+    let fresh = OwnDatabase::open("usernames_migrations_added_fresh").await;
     let fresh_pool = fresh.pool().await;
     MIGRATOR.run(&fresh_pool).await.expect("a fresh database");
     fresh_pool.index_the_fixture_chain().await;
@@ -541,7 +471,7 @@ async fn handles_v0_17_1_added_after_002_take_their_blocks_at_the_chain_s_first_
 /// fill by the final block.
 #[tokio::test]
 async fn a_rebind_v0_17_1_wrote_after_002_takes_its_block_at_the_chain_s_first_start() {
-    let db = Empty::open("usernames_migrations_rebind_after").await;
+    let db = OwnDatabase::open("usernames_migrations_rebind_after").await;
     let pool = db.pool().await;
     Release::first_of_this_build().migrate(&pool).await;
     sqlx::raw_sql(V0_17_1_INDEX)
@@ -605,7 +535,7 @@ async fn a_rebind_v0_17_1_wrote_after_002_takes_its_block_at_the_chain_s_first_s
 
 #[tokio::test]
 async fn a_database_another_001_built_is_refused() {
-    let db = Empty::open("usernames_migrations_another_001").await;
+    let db = OwnDatabase::open("usernames_migrations_another_001").await;
     let pool = db.pool().await;
     Release::of(&[1]).migrate(&pool).await;
 
@@ -622,7 +552,7 @@ async fn a_database_another_001_built_is_refused() {
 /// handle's block is its last bind's or retirement's, a re-proof included.
 #[tokio::test]
 async fn a_database_v0_17_1_indexed_upgrades_to_a_fresh_index() {
-    let upgraded = Empty::open("usernames_migrations_upgraded").await;
+    let upgraded = OwnDatabase::open("usernames_migrations_upgraded").await;
     let upgraded_pool = upgraded.pool().await;
     Release::first_of_this_build().migrate(&upgraded_pool).await;
     sqlx::raw_sql(V0_17_1_INDEX)
@@ -631,13 +561,16 @@ async fn a_database_v0_17_1_indexed_upgrades_to_a_fresh_index() {
         .expect("v0.17.1's index");
     MIGRATOR.run(&upgraded_pool).await.expect("the upgrade");
 
-    let fresh = Empty::open("usernames_migrations_fresh").await;
+    let fresh = OwnDatabase::open("usernames_migrations_fresh").await;
     let fresh_pool = fresh.pool().await;
     MIGRATOR.run(&fresh_pool).await.expect("a fresh database");
     fresh_pool.index_the_fixture_chain().await;
 
     assert_eq!(upgraded_pool.applied().await, [1, 2, 3, 4, 5, 6]);
-    assert_eq!(upgraded_pool.contents().await, fresh_pool.contents().await);
+    assert_eq!(
+        upgraded_pool.contents(&LEFT_OUT).await,
+        fresh_pool.contents(&LEFT_OUT).await
+    );
     // The upgraded chain folds its journal again at its next start.
     assert_eq!(
         upgraded_pool.stats_rules().await,
@@ -658,7 +591,7 @@ async fn a_database_v0_17_1_indexed_upgrades_to_a_fresh_index() {
 /// indexer configured as before keeps the chain and `collected` stays.
 #[tokio::test]
 async fn a_database_with_one_splitter_keeps_its_chain_and_its_fees() {
-    let db = Empty::open("usernames_migrations_one_splitter").await;
+    let db = OwnDatabase::open("usernames_migrations_one_splitter").await;
     let pool = db.pool().await;
     Release::first_of_this_build().migrate(&pool).await;
     sqlx::raw_sql(V0_17_1_INDEX)
@@ -761,7 +694,7 @@ impl<'a> Insert<'a> {
 /// a `BindFee` row has it, and both inserts fail.
 #[tokio::test]
 async fn a_v0_17_1_referral_records_on_the_migrated_tables() {
-    let db = Empty::open("usernames_migrations_v0_17_1_referrals").await;
+    let db = OwnDatabase::open("usernames_migrations_v0_17_1_referrals").await;
     let pool = db.pool().await;
     MIGRATOR.run(&pool).await.expect("this build's migrations");
 

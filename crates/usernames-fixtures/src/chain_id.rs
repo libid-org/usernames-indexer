@@ -298,6 +298,16 @@ pub enum ChainId {
     /// cursor withholds final reads.
     IndexerLoopAPollAfterABehindWithdrawalUnderATagPastTheCursorWithholdsFinalReads =
         43258,
+    /// Anvil reorg: the chain whose reorged index is compared with a fresh one.
+    AnvilReorgComparedChain = 43259,
+    /// Anvil reorg: the chain that shares its wallets with the compared one.
+    AnvilReorgBesideChain = 43260,
+    /// Anvil reorg: the chain reorganised after a splitter was added to it.
+    AnvilReorgAddedSplitterChain = 43261,
+    /// Anvil reorg: the chain that loses a wallet two chains count.
+    AnvilReorgUncountedChain = 43262,
+    /// Anvil reorg: the other chain that loses it.
+    AnvilReorgUncountedBesideChain = 43263,
     /// Anvil referrals chain.
     AnvilReferralsChain = 43300,
     /// Anvil reorg split chain.
