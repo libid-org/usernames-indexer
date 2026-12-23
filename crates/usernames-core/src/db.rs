@@ -929,7 +929,8 @@ impl ChainStore {
             .bind(starts)
             .execute(&mut *tx)
             .await?;
-        tx.take_back_rollups(self.chain_id).await?;
+        let wallets = tx.take_back_rollups(self.chain_id).await?;
+        tx.correct_across(self.chain_id, &wallets).await?;
         tx.commit().await?;
         tracing::info!(
             chain_id = self.chain_id,
@@ -1600,7 +1601,7 @@ impl Window {
         }
         // After the replay, which touches no rollup: the lock it takes holds
         // off every other chain's fold until this transaction commits.
-        self.tx.take_back_rollups(self.chain_id).await?;
+        let wallets = self.tx.take_back_rollups(self.chain_id).await?;
         let mut after = JournalPosition::START;
         while let Some(through) =
             self.tx.page_end(self.chain_id, after, FOLD_PAGE).await?
@@ -1609,6 +1610,8 @@ impl Window {
             self.tx.fold(self.chain_id, page, &Measure::ALL).await?;
             after = through;
         }
+        // After the fold, so a wallet's rows that stay are not written.
+        self.tx.correct_across(self.chain_id, &wallets).await?;
         // The whole journal is folded now: a backfill that was under way
         // would fold its rows a second time.
         sqlx::query(sql::STATS_FOLDED)
