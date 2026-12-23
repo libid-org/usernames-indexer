@@ -290,7 +290,8 @@ async fn a_wallet_two_chains_take_back_at_once_is_counted_nowhere() {
 /// A row across the chains that no journal accounts for outlives a rollback,
 /// which corrects only its own wallets, and goes when the rollups are folded
 /// again under another rule: that builds the rows under chain 0 from the
-/// journals alone.
+/// journals alone. Break: `take_back_rollups` in place of `clear_rollups` in
+/// `ChainStore::prepare`.
 #[tokio::test]
 async fn a_stray_row_across_chains_goes_with_another_fold_rule() {
     let compared =
