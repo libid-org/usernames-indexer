@@ -190,6 +190,11 @@ pub const STATS_REFOLD: &str = include_str!("../../sql/stats_refold.sql");
 /// whose journals count those users again.
 pub const STATS_CLEAR: &str = include_str!("../../sql/stats_clear.sql");
 pub const STATS_REFOLDS: &str = include_str!("../../sql/stats_refolds.sql");
+/// One chain's own rollups, and the users across every chain corrected for
+/// the wallets it took back.
+pub const STATS_TAKE_BACK: &str = include_str!("../../sql/stats_take_back.sql");
+pub const STATS_ACROSS_CORRECT: &str = include_str!("../../sql/stats_across_correct.sql");
+pub const STATS_ACROSS_EMPTY: &str = include_str!("../../sql/stats_across_empty.sql");
 /// The bound handle nodes; the caller bounds them by a referral code's prefix
 /// and takes two.
 pub const REFERRAL_CODE_OWNER: &str = include_str!("../../sql/referral_code_owner.sql");
