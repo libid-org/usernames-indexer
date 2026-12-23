@@ -32,6 +32,8 @@
 //!   changes.
 //! - [`OwnDatabase`]: a database of one test's own, and [`Tables`], every row
 //!   a database holds.
+//! - [`Derived`]: what an index derives from its chains' events, compared
+//!   with another index of them.
 //! - [`StatsRoute`] and [`ChainEntry`]: `/v1/stats` from a router of the
 //!   suite's own, one chain's entry at a time.
 //! - [`IndexedChain`]: anvil running those contracts, indexed by the
@@ -46,6 +48,7 @@
 #![deny(dead_code)]
 
 mod chain_id;
+mod derived;
 mod indexed;
 pub mod libid;
 mod log;
@@ -167,6 +170,10 @@ pub fn resolve_call(name: &[u8], inner: &[u8]) -> Vec<u8> {
 }
 
 pub use chain_id::ChainId;
+pub use derived::{
+    AcrossDay,
+    Derived,
+};
 pub use indexed::{
     Following,
     IndexedChain,
