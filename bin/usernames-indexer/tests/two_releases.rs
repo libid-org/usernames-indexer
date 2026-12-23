@@ -244,7 +244,8 @@ impl Chain {
     /// Pay `to` once, without waiting for the block anvil mines for it.
     async fn pay(&self, payer: Address, platform: B256, to: B256) {
         let amount = U256::from(3u64);
-        self.libid
+        let pending = self
+            .libid
             .escrow
             .deposit(platform, to, self.libid.native, amount)
             .from(payer)
@@ -252,6 +253,7 @@ impl Chain {
             .send()
             .await
             .expect("the payment is accepted");
+        drop(pending);
     }
 
     /// Pay a waiting handle again and again until `stop`; how many times.
