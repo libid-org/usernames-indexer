@@ -53,6 +53,10 @@ async fn an_account_bound_on_two_chains_is_one() {
         .execute(&mut *tx)
         .await
         .expect("one snapshot");
+    sqlx::query(sql::UNDO_OFF)
+        .execute(&mut *tx)
+        .await
+        .expect("no undo is recorded");
     let before = accounts(&mut tx).await;
     let x = keccak256("stats_store: one X account");
     let github = keccak256("stats_store: one GitHub account");

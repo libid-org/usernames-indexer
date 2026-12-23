@@ -96,6 +96,9 @@ pub struct IndexerConfig {
     /// How old the tagged block may be before a poll refuses it, as it
     /// refuses a head older than `stale_after`.
     pub finality_max_age: Duration,
+    /// How far below the chain's final block a reorg may reach and still be
+    /// rolled back: the block hashes and the undo kept there.
+    pub reorg_depth: u64,
     /// The poll cycle, and the retry delay after a failure.
     pub poll_interval: Duration,
     /// Largest `eth_getLogs` window, sized to the RPC provider's limits.
@@ -150,11 +153,13 @@ impl IndexerConfig {
     }
 
     /// Whether the window `from..=to` keeps its last block's hash for the
-    /// next cycles' comparison: every window that ends at the target, and
-    /// those near or past the final block, where the walk to a fork stops.
+    /// next cycles' comparison, and records its undo: every window that ends
+    /// at the target, and those near or past the block `reorg_depth` below the
+    /// final one, where the walk to a fork stops.
     fn keeps_hash(&self, from: u64, to: u64, target: u64, final_block: u64) -> bool {
         let span = to - from + 1;
-        to == target || to.saturating_add(span) >= final_block
+        to == target
+            || to.saturating_add(span) >= final_block.saturating_sub(self.reorg_depth)
     }
 }
 
@@ -432,7 +437,10 @@ impl Indexer {
         protocol: ProtocolWrite<'_>,
     ) -> anyhow::Result<usize> {
         let contracts = &self.config.contracts;
-        let mut window = self.writer.begin_window().await?;
+        let mut window = match hash {
+            Some(_) => self.writer.begin_recorded(through).await?,
+            None => self.writer.begin_window().await?,
+        };
         let mut applied = 0usize;
         // A protocol contract's logs only say when to read the protocol
         // again, which the session did before this window.
@@ -475,7 +483,9 @@ impl Indexer {
         // below it.
         window.set_final(final_block).await?;
         if let Some(hash) = hash {
-            window.record_block(through, hash).await?;
+            window
+                .record_block(through, hash, self.config.reorg_depth)
+                .await?;
         }
         window.commit(through).await?;
         Ok(applied)
@@ -1071,7 +1081,9 @@ impl<'a> Session<'a> {
         let block = cursor.min(final_block);
         let hash = self.held_hash(head, block).await?;
         let mut window = writer.begin_window().await?;
-        window.record_block(block, hash).await?;
+        window
+            .record_block(block, hash, self.indexer.config.reorg_depth)
+            .await?;
         if block == cursor {
             window.commit(cursor).await?;
             return Ok(None);

@@ -34,6 +34,10 @@ pub const CLEAR_CHAIN: &str = include_str!("../../sql/clear_chain.sql");
 pub const ROLL_BACK_CHAIN: &str = include_str!("../../sql/roll_back_chain.sql");
 pub const JOURNAL_PAGE: &str = include_str!("../../sql/journal_page.sql");
 pub const RECORD_BLOCK: &str = include_str!("../../sql/record_block.sql");
+/// What a transaction records of the rows its writes replace.
+pub const UNDO_OFF: &str = include_str!("../../sql/undo_off.sql");
+pub const UNDO_RECORD: &str = include_str!("../../sql/undo_record.sql");
+pub const UNDO_DROP: &str = include_str!("../../sql/undo_drop.sql");
 pub const KEPT_BLOCKS: &str = include_str!("../../sql/kept_blocks.sql");
 pub const WRITER_TRY_LOCK: &str = include_str!("../../sql/writer_try_lock.sql");
 pub const WRITER_LOCK: &str = include_str!("../../sql/writer_lock.sql");

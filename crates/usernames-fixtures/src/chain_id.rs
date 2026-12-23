@@ -306,6 +306,22 @@ pub enum ChainId {
     IndexerLoopAFailedWindowNamesAnEndpointWithUserinfoByItsSetting = 43304,
     /// Indexer loop a window aborted in its fold is retried and counts once.
     IndexerLoopAWindowAbortedInItsFoldIsRetriedAndCountsOnce = 43305,
+    /// Undo every table chain.
+    UndoEveryTableChain = 43310,
+    /// Undo refused chain.
+    UndoRefusedChain = 43311,
+    /// Undo depth chain.
+    UndoDepthChain = 43312,
+    /// Undo claimed chain.
+    UndoClaimedChain = 43313,
+    /// Undo unordered chain.
+    UndoUnorderedChain = 43314,
+    /// Undo beside chain, which no test writes past its first window.
+    UndoBesideChain = 43315,
+    /// Indexer loop a reorg below the final block within the depth rolls back.
+    IndexerLoopAReorgBelowTheFinalBlockWithinTheDepthRollsBack = 43316,
+    /// Undo plain pool chain.
+    UndoPlainPoolChain = 43317,
     /// The chain id whose ENSIP-11 coin type, set with bit 31, is eden's.
     EdenCoinTypeTwin = 1_588_445_166,
     /// The eden testnet, `0xDEADBFEE`: bit 31 is already set, so its
