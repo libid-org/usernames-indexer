@@ -11,6 +11,7 @@ use alloy::primitives::{
 };
 use sqlx::{
     postgres::PgQueryResult,
+    PgConnection,
     PgPool,
 };
 use usernames_core::{
@@ -34,6 +35,7 @@ use usernames_fixtures::{
     ChainId,
     Events,
     OwnDatabase,
+    Reads,
     Seed,
     SPLITTER,
 };
@@ -44,22 +46,6 @@ const BOB: Address = Address::repeat_byte(0xB2);
 const CAROL: Address = Address::repeat_byte(0xC3);
 const DAY: u64 = 24 * 60 * 60;
 const TODAY: u64 = 19_700 * DAY;
-
-/// Every table a window derives from its events.
-const DERIVED: [&str; 12] = [
-    "ids",
-    "handles",
-    "handle_nodes",
-    "published",
-    "escrow_held",
-    "escrow_refundable",
-    "address_events",
-    "referrals",
-    "stats_counts",
-    "stats_totals",
-    "stats_wallet_days",
-    "stats_firsts",
-];
 
 fn node(handle: &str) -> B256 {
     X.handle_node(handle).expect("an X handle")
@@ -166,6 +152,27 @@ impl Undone {
             .expect("the oldest undo")
     }
 
+    /// How many undo rows are of a window above `block`.
+    async fn above(&self, block: i64) -> i64 {
+        sqlx::query_scalar(include_str!("sql/undo_above.sql"))
+            .bind(self.chain())
+            .bind(block)
+            .fetch_one(&self.pool)
+            .await
+            .expect("the undo rows")
+    }
+
+    /// How many of the chain's rows of `table` differ in any byte from its
+    /// snapshot, which `reader`'s session holds.
+    async fn differing(&self, reader: &mut PgConnection, table: &str) -> i64 {
+        let differing = include_str!("sql/undo_differing.sql").replace("{table}", table);
+        sqlx::query_scalar(&differing)
+            .bind(self.chain())
+            .fetch_one(reader)
+            .await
+            .expect("the rows compared")
+    }
+
     /// `statement` run on the chain as a build without undo runs it.
     async fn run_unrecorded(&self, statement: &str) {
         let earlier = PgPool::connect(&database_url()).await.expect("connect");
@@ -180,12 +187,14 @@ impl Undone {
     }
 }
 
-/// The undo of a window that inserts, updates and deletes in the derived
-/// tables gives back each one's rows to the byte, the largest amount an
-/// event can carry included. Break: drop any table's trigger, or record NEW
-/// as the image of an update.
+/// A rollback by the undo of a window that inserts, updates and deletes in
+/// the derived tables gives back each one's rows to the byte, the largest
+/// amount an event can carry included, and leaves nothing of the window. The
+/// tables are those with the trigger, so one that joins them joins the
+/// blocks here too. Break: drop any table's trigger or its entry in
+/// `undo_put_back.sql`, or record NEW as the image of an update.
 #[tokio::test]
-async fn the_undo_of_a_window_restores_every_derived_table() {
+async fn a_rollback_restores_every_derived_table() {
     let undone = Undone::open(ChainId::UndoEveryTableChain).await;
     let share = U256::from(300);
     let mut first = undone.writer.begin_recorded(1).await.expect("a window");
@@ -215,7 +224,12 @@ async fn the_undo_of_a_window_restores_every_derived_table() {
     first.commit(1).await.expect("the first window commits");
 
     let mut reader = undone.pool.acquire().await.expect("a connection");
-    for table in DERIVED {
+    let recorded: Vec<String> =
+        sqlx::query_scalar(include_str!("sql/undo_recorded_tables.sql"))
+            .fetch_all(&mut *reader)
+            .await
+            .expect("the tables with the trigger");
+    for table in &recorded {
         let snapshot = include_str!("sql/undo_snapshot.sql")
             .replace("{table}", table)
             .replace("{chain}", &undone.chain().to_string());
@@ -224,13 +238,6 @@ async fn the_undo_of_a_window_restores_every_derived_table() {
             .await
             .expect("the rows before");
     }
-    // Only the second window's undo is asked about.
-    sqlx::query(db::sql::UNDO_DROP)
-        .bind(undone.chain())
-        .execute(&undone.pool)
-        .await
-        .expect("the first window's undo goes");
-
     // A day earlier, so the wallets' first days move.
     let mut second = undone.writer.begin_recorded(2).await.expect("a window");
     let mut events = NamesEvent::bind(ALICE, X, "1", "undo_named", 2_000, false);
@@ -246,16 +253,123 @@ async fn the_undo_of_a_window_restores_every_derived_table() {
     Undone::apply(&mut second, 2, TODAY - DAY, events).await;
     second.commit(2).await.expect("the second window commits");
 
-    for table in DERIVED {
-        let restored = include_str!("sql/undo_restored.sql").replace("{table}", table);
-        let (differing, undo): (i64, i64) = sqlx::query_as(&restored)
-            .bind(undone.chain())
-            .fetch_one(&mut *reader)
-            .await
-            .expect("the rows restored");
-        assert_eq!(differing, 0, "rows of {table} the undo does not give back");
-        assert!(undo > 0, "the window wrote no row of {table}");
+    for table in &recorded {
+        let differing = undone.differing(&mut reader, table).await;
+        assert!(differing > 0, "the window changed no row of {table}");
     }
+    let window = undone.writer.begin_window().await.expect("a window");
+    window.roll_back(1).await.expect("the rollback");
+    for table in &recorded {
+        let differing = undone.differing(&mut reader, table).await;
+        assert_eq!(differing, 0, "rows of {table} the undo does not give back");
+    }
+    assert_eq!(undone.windows().await, [(0, 1, true)]);
+    assert_eq!(undone.above(1).await, 0);
+}
+
+/// Several windows are undone at once, newest first: a handle each of them
+/// rebound stands as the block rolled back to left it, and the chain goes on
+/// from there as if they had never been. Break: put back the newest image
+/// of a row in place of the oldest.
+#[tokio::test]
+async fn a_rollback_undoes_several_windows() {
+    let undone = Undone::open(ChainId::UndoSeveralChain).await;
+    let holder = |block: u8| Address::repeat_byte(block);
+    let bind = |block: u8| {
+        NamesEvent::bind(
+            holder(block),
+            X,
+            &block.to_string(),
+            "undo_several",
+            1,
+            true,
+        )
+    };
+    for block in 1..=4u8 {
+        let number = u64::from(block);
+        let mut window = undone
+            .writer
+            .begin_recorded(number)
+            .await
+            .expect("a window");
+        Undone::apply(&mut window, number, TODAY, bind(block)).await;
+        window.commit(number).await.expect("the window commits");
+    }
+    let owner = || async {
+        sqlx::query_scalar::<_, Vec<u8>>(include_str!("sql/handle_owner.sql"))
+            .bind(undone.chain())
+            .bind(node("undo_several"))
+            .fetch_one(&undone.pool)
+            .await
+            .expect("the handle's holder")
+    };
+    assert_eq!(owner().await, holder(4).to_vec());
+
+    let window = undone.writer.begin_window().await.expect("a window");
+    window.roll_back(2).await.expect("the rollback");
+    assert_eq!(owner().await, holder(2).to_vec());
+    assert_eq!(undone.windows().await, [(0, 1, true), (2, 2, true)]);
+    assert_eq!(undone.above(2).await, 0);
+
+    let mut window = undone.writer.begin_recorded(3).await.expect("a window");
+    Undone::apply(&mut window, 3, TODAY, bind(5)).await;
+    window.commit(3).await.expect("the window commits");
+    assert_eq!(owner().await, holder(5).to_vec());
+}
+
+/// A rollback the undo doesn't cover replays the journal, which drops the
+/// undo, and keeps the texts disclosed by the block it goes to: across a
+/// window that recorded nothing, between two that did or the newest, and to a
+/// block inside a window that did. Break: leave `follows`, or the cursor,
+/// out of `undo_covered.sql`.
+#[tokio::test]
+async fn a_rollback_the_undo_does_not_cover_replays_the_journal() {
+    let undone = Undone::open(ChainId::UndoUncoveredChain).await;
+    let bind = |block: u64| {
+        let handle = format!("undo_uncovered_{block}");
+        NamesEvent::bind(BOB, X, &block.to_string(), &handle, 1, true)
+    };
+    let chain = undone.chain();
+    let texts = || async {
+        let mut kept = Vec::new();
+        for block in 1..=5 {
+            let handle = node(&format!("undo_uncovered_{block}"));
+            if undone.pool.disclosed(chain, handle).await.is_some() {
+                kept.push(block);
+            }
+        }
+        kept
+    };
+    undone.record(1, "undo_uncovered_1").await;
+    let mut window = undone.writer.begin_window().await.expect("a window");
+    Undone::apply(&mut window, 2, TODAY, bind(2)).await;
+    window.commit(2).await.expect("the window commits");
+    undone.record(3, "undo_uncovered_3").await;
+    assert_eq!(undone.windows().await, [(0, 1, true), (3, 3, true)]);
+
+    let window = undone.writer.begin_window().await.expect("a window");
+    window.roll_back(1).await.expect("the rollback");
+    assert_eq!(texts().await, [1]);
+    assert_eq!(undone.windows().await, []);
+
+    undone.record(2, "undo_uncovered_2").await;
+    let mut window = undone.writer.begin_window().await.expect("a window");
+    Undone::apply(&mut window, 3, TODAY, bind(3)).await;
+    window.commit(3).await.expect("the window commits");
+    let window = undone.writer.begin_window().await.expect("a window");
+    window.roll_back(1).await.expect("the rollback");
+    assert_eq!(texts().await, [1]);
+    assert_eq!(undone.windows().await, []);
+
+    let mut window = undone.writer.begin_recorded(5).await.expect("a window");
+    for block in [4, 5] {
+        Undone::apply(&mut window, block, TODAY, bind(block)).await;
+    }
+    window.commit(5).await.expect("the window commits");
+    let window = undone.writer.begin_window().await.expect("a window");
+    window.roll_back(4).await.expect("the rollback");
+    assert_eq!(texts().await, [1, 4]);
+    assert_eq!(undone.windows().await, []);
 }
 
 /// On the indexer's connections a write to a derived table is refused unless
@@ -441,7 +555,7 @@ async fn a_claim_after_an_unrecorded_writer_drops_the_undo() {
 /// rollups folded again under another rule or from an unfolded journal, a
 /// handle's block filled at a start, a rollback that rebuilds from the
 /// journal, and a chain cleared. Break: leave out the `undo_drop`
-/// of a journal page, of a filled block or of `roll_back`.
+/// of a journal page, of a filled block or of `rebuild`.
 #[tokio::test]
 async fn a_write_outside_block_order_drops_its_chains_undo_alone() {
     let beside = Undone::open(ChainId::UndoBesideChain).await;
@@ -471,7 +585,9 @@ async fn a_write_outside_block_order_drops_its_chains_undo_alone() {
     assert_eq!(undone.windows().await, [], "a handle's block filled");
 
     let undone = Undone { writer, ..undone };
-    undone.record(4, "undo_replayed").await;
+    let window = undone.writer.begin_window().await.expect("a window");
+    window.commit(4).await.expect("the window commits");
+    undone.record(5, "undo_replayed").await;
     let window = undone.writer.begin_window().await.expect("a window");
     window.roll_back(3).await.expect("the rollback");
     assert_eq!(undone.windows().await, [], "rebuilt from the journal");

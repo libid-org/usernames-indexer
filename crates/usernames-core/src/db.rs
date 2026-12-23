@@ -1526,21 +1526,58 @@ impl Window {
     }
 
     /// Roll the chain back to block `to` and commit: the journal and kept
-    /// hashes above it go, every projection and the stats rollups are rebuilt
-    /// from the journal that remains, the protocol values are withdrawn until
-    /// the next read, and the cursor moves to `to`. One transaction, so a
-    /// reader sees the index before the rollback or after it, never between.
+    /// hashes above it go, every projection and the stats rollups stand as
+    /// they did at `to`, the protocol values are withdrawn until the next
+    /// read, and the cursor moves to `to`. By the undo of the windows above
+    /// `to` where it covers every one, else by [`Self::rebuild`]. One
+    /// transaction, so a reader sees the index before the rollback or after
+    /// it, never between.
     pub async fn roll_back(mut self, to: u64) -> Result<(), ApplyError> {
+        let block = as_i64(to, "block")?;
+        let Some(rows) = self.tx.undo_covered(self.chain_id, block).await? else {
+            tracing::info!(
+                chain_id = self.chain_id,
+                to,
+                "rolling back by a replay of the journal: the undo doesn't reach the block"
+            );
+            return self.rebuild(to).await;
+        };
+        tracing::info!(
+            chain_id = self.chain_id,
+            to,
+            rows,
+            "rolling back by the undo"
+        );
+        self.tx.undo_off().await?;
+        self.tx.undo_to(self.chain_id, block).await?;
+        self.rolled_back(block).await
+    }
+
+    /// What a rollback to block `to` ends with: the protocol values
+    /// withdrawn, the cursor moved, and the commit.
+    async fn rolled_back(mut self, to: i64) -> Result<(), ApplyError> {
+        sqlx::query(sql::CLEAR_PROTOCOL)
+            .bind(self.chain_id)
+            .execute(&mut *self.tx)
+            .await?;
+        sqlx::query(sql::SET_CURSOR)
+            .bind(self.chain_id)
+            .bind(to)
+            .execute(&mut *self.tx)
+            .await?;
+        Ok(self.tx.commit().await?)
+    }
+
+    /// Roll the chain back to block `to`, its cursor or below, as
+    /// [`Self::roll_back`] does, with every projection and the stats rollups
+    /// rebuilt from the journal that remains. Drops the chain's undo.
+    async fn rebuild(mut self, to: u64) -> Result<(), ApplyError> {
         let to = as_i64(to, "block")?;
         self.tx.undo_off().await?;
         self.tx.undo_drop(self.chain_id).await?;
         sqlx::query(sql::ROLL_BACK_CHAIN)
             .bind(self.chain_id)
             .bind(to)
-            .execute(&mut *self.tx)
-            .await?;
-        sqlx::query(sql::CLEAR_PROTOCOL)
-            .bind(self.chain_id)
             .execute(&mut *self.tx)
             .await?;
         let mut after = JournalPosition::START;
@@ -1582,18 +1619,13 @@ impl Window {
             .bind(true)
             .execute(&mut *self.tx)
             .await?;
-        sqlx::query(sql::SET_CURSOR)
-            .bind(self.chain_id)
-            .bind(to)
-            .execute(&mut *self.tx)
-            .await?;
-        Ok(self.tx.commit().await?)
+        self.rolled_back(to).await
     }
 
     /// Take in the logs splitters added to an indexed chain emitted through
     /// `cursor`, as [`ChainWriter::backfill`] does, and commit. When one
     /// `started` by the cursor, the journal gains their rows and everything
-    /// is rebuilt from it by a rollback to the cursor, which also withdraws
+    /// is rebuilt from it at the cursor ([`Self::rebuild`]), which also withdraws
     /// the protocol values: the stats fold reads the list, so rollups folded
     /// without it count the splitter as a user. Returns whether the values
     /// were withdrawn.
@@ -1624,7 +1656,7 @@ impl Window {
             let row = EventColumns::of(event, involvement.handle_node)?;
             row.journal(&mut self.tx, self.chain_id, &at).await?;
         }
-        self.roll_back(cursor).await?;
+        self.rebuild(cursor).await?;
         Ok(true)
     }
 

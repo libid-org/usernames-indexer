@@ -45,6 +45,7 @@ use usernames_core::{
         ChainStore,
         ChainWriter,
         Store,
+        Window,
     },
     events::{
         LogPosition,
@@ -138,13 +139,28 @@ pub trait Writes {
         events: Vec<NamesEvent>,
     ) -> impl Future<Output = ()> + Send;
 
+    /// [`Self::apply_tx`] in a window that records its undo.
+    fn record_tx(
+        &self,
+        block: u64,
+        events: Vec<NamesEvent>,
+    ) -> impl Future<Output = ()> + Send;
+
     /// Apply one event alone in its block.
     fn apply(&self, block: u64, event: NamesEvent) -> impl Future<Output = ()> + Send;
 }
 
-impl Writes for ChainWriter {
-    async fn apply_tx(&self, block: u64, events: Vec<NamesEvent>) {
-        let mut window = self.begin_window().await.expect("begin");
+/// A window that applies one transaction's events and commits.
+trait Transaction {
+    fn transact(
+        self,
+        block: u64,
+        events: Vec<NamesEvent>,
+    ) -> impl Future<Output = ()> + Send;
+}
+
+impl Transaction for Window {
+    async fn transact(mut self, block: u64, events: Vec<NamesEvent>) {
         for (log_index, event) in (0u64..).zip(events) {
             let pos = LogPosition {
                 block_number: block,
@@ -152,12 +168,24 @@ impl Writes for ChainWriter {
                 tx_hash: B256::left_padding_from(&block.to_be_bytes()),
                 block_time: 1_700_000_000 + block,
             };
-            window.apply(&event, &pos).await.expect("apply");
+            self.apply(&event, &pos).await.expect("apply");
         }
-        window.commit(block).await.expect("commit");
+        self.commit(block).await.expect("commit");
+    }
+}
+
+impl Writes for ChainWriter {
+    async fn apply_tx(&self, block: u64, events: Vec<NamesEvent>) {
+        let window = self.begin_window().await.expect("begin");
+        window.transact(block, events).await;
         // The indexer reports its target every cycle; a read of one chain
         // refuses an index that cannot say how far behind it is.
         self.set_chain_target(block, REPORT_VALID_FOR).await;
+    }
+
+    async fn record_tx(&self, block: u64, events: Vec<NamesEvent>) {
+        let window = self.begin_recorded(block).await.expect("begin");
+        window.transact(block, events).await;
     }
 
     async fn apply(&self, block: u64, event: NamesEvent) {
