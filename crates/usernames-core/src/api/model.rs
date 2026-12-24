@@ -970,7 +970,7 @@ pub struct Unclaimed {
 
 /// `GET /v1/escrow/totals/{address}`: what the address may claim now and
 /// what binding its handles elsewhere makes claimable, per chain and token,
-/// in each chain's coin and the tokens `/v1/stats` prices.
+/// in each chain's coin, the listed tokens and the tokens `/v1/stats` prices.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AddressTotals {

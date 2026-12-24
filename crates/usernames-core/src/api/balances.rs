@@ -94,10 +94,7 @@ use super::{
 };
 use crate::{
     chain::NATIVE_COIN,
-    db::{
-        ListedAddress,
-        NamedTokens,
-    },
+    db::ListedAddress,
 };
 
 /// The calls one process may make in 30 days, by default.
@@ -321,14 +318,7 @@ pub(crate) async fn balances(
         None => {
             let chains = state.store.chains().await?;
             let quotes = state.quotes().await;
-            // The listed tokens stay without their prices, so an answer
-            // read while the price source is down still lists them.
-            let kept = state
-                .listed_tokens
-                .iter()
-                .copied()
-                .chain(quotes.named())
-                .collect();
+            let kept = state.kept_tokens(&quotes).into_iter().collect();
             let ask = Ask {
                 address,
                 covered: balances.networks.covered(&chains),
