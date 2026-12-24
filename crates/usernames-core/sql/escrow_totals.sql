@@ -6,7 +6,7 @@
 -- shares inside each. Each node seeks each named key by
 -- the escrow's primary key, LIMIT 1 keeping it a seek, so tokens nobody
 -- named cost nothing however many spam tokens anyone deposited.
-WITH n AS (
+WITH n AS MATERIALIZED (
     SELECT DISTINCT handle_node
     FROM names.handles
     WHERE owner = $1
@@ -37,8 +37,13 @@ CROSS JOIN LATERAL (
     WHERE e.token = $4::bytea
       AND r.chain_id = e.chain_id AND r.referrer_node = e.handle_node
       AND r.token = e.token AND r.delivery = 'held') r
-LEFT JOIN names.handles o
-  ON o.chain_id = e.chain_id AND o.handle_node = e.handle_node
+-- LIMIT 1 keeps the holder a seek too: the planner takes every node to hold
+-- every named key, and would read all handles for a wallet with many.
+LEFT JOIN LATERAL (
+    SELECT o.owner
+    FROM names.handles o
+    WHERE o.chain_id = e.chain_id AND o.handle_node = e.handle_node
+    LIMIT 1) o ON true
 -- A node another wallet holds on a chain is that wallet's claim there.
 WHERE o.owner = $1 OR o.owner IS NULL
 GROUP BY e.chain_id, e.token
