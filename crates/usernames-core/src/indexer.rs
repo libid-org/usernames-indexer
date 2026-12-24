@@ -120,16 +120,15 @@ pub struct IndexerConfig {
 }
 
 impl IndexerConfig {
-    /// The newest block to commit: `confirmations` behind `head`.
-    fn target(&self, head: u64) -> u64 {
-        head.saturating_sub(self.confirmations)
-    }
-
-    /// The newest final block: the target, and at or below `tagged`, the
-    /// block the finality rule's tag names, when it names one.
-    fn final_block(&self, head: u64, tagged: Option<u64>) -> u64 {
-        let counted = self.target(head);
-        tagged.map_or(counted, |tagged| counted.min(tagged))
+    /// What a catch-up under `head` works toward. The final block is the
+    /// target, and at or below `tagged`, the block the finality rule's tag
+    /// names, when it names one.
+    fn goal(&self, head: u64, tagged: Option<u64>) -> Goal {
+        let target = head.saturating_sub(self.confirmations);
+        Goal {
+            target,
+            final_block: tagged.map_or(target, |tagged| target.min(tagged)),
+        }
     }
 
     /// A client for `rpc` as this loop uses it, each call failing once
@@ -165,12 +164,12 @@ impl IndexerConfig {
     }
 }
 
-/// The two blocks a catch-up works toward.
+/// The two blocks a catch-up works toward, from [`IndexerConfig::goal`].
 #[derive(Clone, Copy)]
 struct Goal {
-    /// The newest block to commit.
+    /// The newest block to commit: `confirmations` behind the head.
     target: u64,
-    /// The newest block no reorg replaces.
+    /// The newest final block.
     final_block: u64,
 }
 
@@ -457,15 +456,15 @@ impl Indexer {
         }
     }
 
-    /// Apply `window`'s logs and commit them with the cursor, the chain's
-    /// final block and the stored protocol values. The final block lands with a cursor, and a write never lowers
-    /// it: a steady poll's one window reaches the target, at or past it, so a
-    /// final read never sees it ahead of the cursor; a catch-up of several
-    /// windows is withheld until its last one commits. A rollback below it
-    /// clears it, and the next window stores the node's value. An error
-    /// leaves the cursor where it was. Returns how many events were NEW — replayed
-    /// journal rows are skipped by the window and not counted, so the
-    /// caller's log line stays honest.
+    /// Apply `window`'s logs and commit them with the cursor, the chain's final
+    /// block and the stored protocol values. The final block lands with a
+    /// cursor, and a write never lowers it: a steady poll's one window reaches
+    /// the target, at or past it, so a final read never sees it ahead of the
+    /// cursor; a catch-up of several windows is withheld until its last one
+    /// commits. A rollback below it clears it, and the next window stores the
+    /// node's value. An error leaves the cursor where it was. Returns how many
+    /// events were NEW — replayed journal rows are skipped by the window and
+    /// not counted, so the caller's log line stays honest.
     async fn commit(&self, window: FetchedWindow<'_>) -> anyhow::Result<usize> {
         let FetchedWindow {
             logs,
@@ -863,12 +862,11 @@ impl<'a> Session<'a> {
         let tagged = tagged
             .map(|tagged| config.finality.fresh(tagged, config.finality_max_age))
             .transpose()?;
-        let final_block = config.final_block(head.number, tagged);
-        let target = config.target(head.number);
-        let goal = Goal {
+        let goal = config.goal(head.number, tagged);
+        let Goal {
             target,
             final_block,
-        };
+        } = goal;
         // A node behind the cursor answers a final block below it that says
         // nothing of the blocks above: the anchor waits for one that has
         // caught up, as `fork` compares nothing above such a head.
@@ -972,11 +970,12 @@ impl<'a> Session<'a> {
     /// Fetch the blocks of `window` and commit them with the cursor and
     /// `goal`'s final block, and how many events were new; or, when the window
     /// keeps a hash, that a reorg found after that hash was read rolled the
-    /// chain back, with nothing fetched. An event that can change a protocol value marks the
-    /// values outdated, and the window that reaches the target reads them again
-    /// at its end, which takes in every change before it: a replay reads
-    /// once, at the head, not at blocks an endpoint may no longer hold. The
-    /// contracts the new values name are watched from the next window on.
+    /// chain back, with nothing fetched. An event that can change a protocol
+    /// value marks the values outdated, and the window that reaches the target
+    /// reads them again at its end, which takes in every change before it: a
+    /// replay reads once, at the head, not at blocks an endpoint may no longer
+    /// hold. The contracts the new values name are watched from the next window
+    /// on.
     async fn commit_fetched(
         &mut self,
         window: RangeInclusive<u64>,
