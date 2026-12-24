@@ -152,15 +152,55 @@ impl IndexerConfig {
             .min(through)
     }
 
-    /// Whether the window `from..=to` keeps its last block's hash for the
+    /// Whether `window` keeps its last block's hash for the
     /// next cycles' comparison, and records its undo: every window that ends
     /// at the target, and those near or past the block `reorg_depth` below the
     /// final one, where the walk to a fork stops.
-    fn keeps_hash(&self, from: u64, to: u64, target: u64, final_block: u64) -> bool {
+    fn keeps_hash(&self, window: &RangeInclusive<u64>, goal: Goal) -> bool {
+        let (from, to) = (*window.start(), *window.end());
         let span = to - from + 1;
-        to == target
-            || to.saturating_add(span) >= final_block.saturating_sub(self.reorg_depth)
+        to == goal.target
+            || to.saturating_add(span)
+                >= goal.final_block.saturating_sub(self.reorg_depth)
     }
+}
+
+/// The two blocks a catch-up works toward.
+#[derive(Clone, Copy)]
+struct Goal {
+    /// The newest block to commit.
+    target: u64,
+    /// The newest block no reorg replaces.
+    final_block: u64,
+}
+
+/// A fetched window, as [`Indexer::commit`] takes it.
+struct FetchedWindow<'a> {
+    /// Every watched log past the cursor through block `through`, in chain
+    /// order.
+    logs: &'a [Log],
+    /// The window's last block, where its commit leaves the cursor.
+    through: u64,
+    /// The chain's newest final block.
+    final_block: u64,
+    /// The hash of block `through`, when the window keeps it.
+    hash: Option<B256>,
+    /// What the window writes of the stored protocol values.
+    protocol: ProtocolWrite<'a>,
+}
+
+/// How a session's protocol values stand against the chain.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProtocolValues {
+    /// A read took in every indexed change.
+    Current,
+    /// To be read at the next catch-up's target: every session starts here,
+    /// so a value that changed while no session ran is read again.
+    Unread,
+    /// An indexed change is in no read yet: every window withdraws the
+    /// stored values, so no client prices from a value the chain has moved
+    /// past, and the next catch-up's target reads them again.
+    Outdated,
 }
 
 /// How a window of the catch-up ended.
@@ -417,10 +457,8 @@ impl Indexer {
         }
     }
 
-    /// Apply `logs` — every watched log past the cursor through block
-    /// `through`, in chain order — and commit them with the cursor, the
-    /// chain's `final_block` and what `protocol` says of the stored protocol
-    /// values. The final block lands with a cursor, and a write never lowers
+    /// Apply `window`'s logs and commit them with the cursor, the chain's
+    /// final block and the stored protocol values. The final block lands with a cursor, and a write never lowers
     /// it: a steady poll's one window reaches the target, at or past it, so a
     /// final read never sees it ahead of the cursor; a catch-up of several
     /// windows is withheld until its last one commits. A rollback below it
@@ -428,14 +466,14 @@ impl Indexer {
     /// leaves the cursor where it was. Returns how many events were NEW — replayed
     /// journal rows are skipped by the window and not counted, so the
     /// caller's log line stays honest.
-    async fn commit(
-        &self,
-        logs: &[Log],
-        through: u64,
-        final_block: u64,
-        hash: Option<B256>,
-        protocol: ProtocolWrite<'_>,
-    ) -> anyhow::Result<usize> {
+    async fn commit(&self, window: FetchedWindow<'_>) -> anyhow::Result<usize> {
+        let FetchedWindow {
+            logs,
+            through,
+            final_block,
+            hash,
+            protocol,
+        } = window;
         let contracts = &self.config.contracts;
         let mut window = match hash {
             Some(_) => self.writer.begin_recorded(through).await?,
@@ -659,15 +697,8 @@ struct Session<'a> {
     /// The protocol values as last stored, whose contracts the windows watch
     /// beside the indexer's own.
     protocol: Option<Protocol>,
-    /// Whether an indexed change has not yet been taken in by a read: while
-    /// it holds, every window withdraws the stored values, so no client
-    /// prices from a value the chain has moved past.
-    outdated: bool,
-    /// Whether the protocol values are read at the next catch-up's target:
-    /// set by an event that can change one, by a failed read, and at every
-    /// session's start, so a value that changed while no session ran is
-    /// read again.
-    stale: bool,
+    /// How the stored protocol values stand against the chain.
+    values: ProtocolValues,
     /// Whether this session has made sure the chain keeps a block hash to
     /// roll back to: see [`Session::anchor`].
     anchored: bool,
@@ -684,8 +715,7 @@ impl<'a> Session<'a> {
             indexer,
             provider,
             protocol: None,
-            outdated: false,
-            stale: true,
+            values: ProtocolValues::Unread,
             anchored: false,
             final_stored: false,
         }
@@ -789,16 +819,14 @@ impl<'a> Session<'a> {
         *indexer.backfill() = None;
         indexer.set_backfill_error(None);
         if let Some(cursor) = cursor.filter(|_| withdrawn) {
-            self.stale = true;
-            self.outdated = true;
+            self.values = ProtocolValues::Outdated;
             // Read again at once: the next window may be a block away.
             if let Some(protocol) = self.read_protocol(cursor).await {
                 let mut window = writer.begin_window().await?;
                 window.set_protocol(&protocol).await?;
                 window.commit(cursor).await?;
                 self.protocol = Some(protocol);
-                self.stale = false;
-                self.outdated = false;
+                self.values = ProtocolValues::Current;
             }
         }
         tracing::info!(
@@ -837,6 +865,10 @@ impl<'a> Session<'a> {
             .transpose()?;
         let final_block = config.final_block(head.number, tagged);
         let target = config.target(head.number);
+        let goal = Goal {
+            target,
+            final_block,
+        };
         // A node behind the cursor answers a final block below it that says
         // nothing of the blocks above: the anchor waits for one that has
         // caught up, as `fork` compares nothing above such a head.
@@ -851,12 +883,7 @@ impl<'a> Session<'a> {
         // after reading it instead, which a reorg between the two reads
         // cannot slip past.
         let first_keeps = from <= target
-            && config.keeps_hash(
-                from,
-                config.window_end(from, target),
-                target,
-                final_block,
-            );
+            && config.keeps_hash(&(from..=config.window_end(from, target)), goal);
         // A poll with no window stores the final block only over a cursor
         // whose newest kept hash the chain still holds: a head below it, a
         // lagging endpoint after a stop for a replay say, vouches for nothing.
@@ -920,13 +947,9 @@ impl<'a> Session<'a> {
             if vouched {
                 indexer.writer.touch_chain_target(config.stale_after).await;
             }
-            let hash = config
-                .keeps_hash(from, to, target, final_block)
-                .then_some(&head);
-            match self
-                .commit_fetched(from, to, target, final_block, hash)
-                .await?
-            {
+            let window = from..=to;
+            let hash = config.keeps_hash(&window, goal).then_some(&head);
+            match self.commit_fetched(window, goal, hash).await? {
                 Fetched::Committed(events) => {
                     total += events;
                     from = to + 1;
@@ -946,22 +969,21 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
-    /// Fetch blocks `from..=to` and commit them with the cursor and
-    /// `final_block`, and how many events were new; or, when the window
+    /// Fetch the blocks of `window` and commit them with the cursor and
+    /// `goal`'s final block, and how many events were new; or, when the window
     /// keeps a hash, that a reorg found after that hash was read rolled the
     /// chain back, with nothing fetched. An event that can change a protocol value marks the
-    /// values stale, and the window that reaches `target` reads them again
+    /// values outdated, and the window that reaches the target reads them again
     /// at its end, which takes in every change before it: a replay reads
     /// once, at the head, not at blocks an endpoint may no longer hold. The
     /// contracts the new values name are watched from the next window on.
     async fn commit_fetched(
         &mut self,
-        from: u64,
-        to: u64,
-        target: u64,
-        final_block: u64,
+        window: RangeInclusive<u64>,
+        goal: Goal,
         keep_hash: Option<&Head>,
     ) -> anyhow::Result<Fetched> {
+        let (from, to) = (*window.start(), *window.end());
         // Read before the logs: a reorg between the two reads then leaves
         // the replaced fork's hash kept, which the next comparison finds.
         // The newest kept hash is compared after it: a reorg before the read
@@ -1004,30 +1026,34 @@ impl<'a> Session<'a> {
                 .config
                 .contracts
                 .referral_splitters
-                .start_within(from..=to)
+                .start_within(window)
         {
-            self.stale = true;
-            self.outdated = true;
+            self.values = ProtocolValues::Outdated;
         }
-        let protocol = if self.stale && to == target {
+        let protocol = if self.values != ProtocolValues::Current && to == goal.target {
             self.read_protocol(to).await
         } else {
             None
         };
         let write = match &protocol {
             Some(read) => ProtocolWrite::Read(read),
-            None if self.outdated => ProtocolWrite::Outdated,
+            None if self.values == ProtocolValues::Outdated => ProtocolWrite::Outdated,
             None => ProtocolWrite::Keep,
         };
         let applied = self
             .indexer
-            .commit(&logs, to, final_block, hash, write)
+            .commit(FetchedWindow {
+                logs: &logs,
+                through: to,
+                final_block: goal.final_block,
+                hash,
+                protocol: write,
+            })
             .await
             .with_context(|| format!("blocks {from}..{to}"))?;
         if protocol.is_some() {
             self.protocol = protocol;
-            self.stale = false;
-            self.outdated = false;
+            self.values = ProtocolValues::Current;
         }
         Ok(Fetched::Committed(applied))
     }
@@ -1097,8 +1123,7 @@ impl<'a> Session<'a> {
         );
         // The rollback withdrew the protocol values: the window that reaches
         // the target reads them again.
-        self.stale = true;
-        self.outdated = true;
+        self.values = ProtocolValues::Outdated;
         Ok(Some(block))
     }
 
@@ -1158,8 +1183,7 @@ impl<'a> Session<'a> {
                 );
                 // The rollback withdrew the protocol values: the window that
                 // reaches the target reads them again.
-                self.stale = true;
-                self.outdated = true;
+                self.values = ProtocolValues::Outdated;
                 return Ok(Fork::RolledBack);
             }
         }
@@ -1231,7 +1255,7 @@ impl<'a> Session<'a> {
     /// window commits without them and the next catch-up reads again. The
     /// resolution and escrow answers do not wait on these values, so their
     /// failure never holds the cursor.
-    async fn read_protocol(&mut self, block: u64) -> Option<Protocol> {
+    async fn read_protocol(&self, block: u64) -> Option<Protocol> {
         let read =
             Protocol::read(&self.provider, &self.indexer.config.contracts, block).await;
         match read {
@@ -1239,7 +1263,6 @@ impl<'a> Session<'a> {
             Err(error) => {
                 let error = self.indexer.rpc.redact(&error.into());
                 tracing::warn!(%error, block, "protocol values unread; the next catch-up reads them");
-                self.stale = true;
                 None
             }
         }
