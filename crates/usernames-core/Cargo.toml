@@ -48,3 +48,6 @@ libid-profiles.workspace = true
 http-body-util.workspace = true
 tower = { workspace = true, features = ["util"] }
 tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

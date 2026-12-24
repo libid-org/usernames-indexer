@@ -1,0 +1,21 @@
+too-many-arguments-threshold = 4
+disallowed-macros = [
+    { path = "serde_json::json", reason = "a serde type owns each JSON document" },
+]
+disallowed-methods = [
+    { path = "core::result::Result::ok", reason = "counted" },
+    { path = "core::result::Result::unwrap_or_default", reason = "counted" },
+    { path = "core::result::Result::is_ok", reason = "counted" },
+    { path = "std::thread::sleep", reason = "counted" },
+    { path = "std::time::SystemTime::now", reason = "counted" },
+    { path = "tokio::time::sleep", reason = "counted" },
+]
+disallowed-types = [
+    { path = "serde_json::Value", reason = "a serde type owns each JSON document" },
+]
+absolute-paths-allowed-crates = ["core", "std", "tracing"]
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-print-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
