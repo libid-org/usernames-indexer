@@ -165,32 +165,57 @@ pub(crate) async fn days(
 }
 
 /// `GET /v1/prices` — the coin prices the served totals are valued at,
-/// cached by clients for as long as the totals are served. A failed
-/// computation answers its error, uncached, never an empty list.
+/// cached by clients for as long as the totals are served. While the totals
+/// cannot be computed, the last prices, uncached; with none held, the error,
+/// never an empty list.
 pub(crate) async fn prices(State(state): State<AppState>) -> Response {
     let cache = state.stats.cache_control();
-    match state.served_stats().await {
+    match state.clone().served_stats().await {
         Ok(served) => (
             [(CACHE_CONTROL, cache)],
             Json(PriceList::from(&*served.quotes)),
         )
             .into_response(),
-        Err(error) => ([(CACHE_CONTROL, "no-store".to_string())], error).into_response(),
+        Err(error) => {
+            let uncached = [(CACHE_CONTROL, "no-store")];
+            let held = state.held_quotes();
+            if held.0.is_empty() {
+                return (uncached, error).into_response();
+            }
+            tracing::warn!(%error, "the last prices served: the stats computation failed");
+            (uncached, Json(PriceList::from(&held))).into_response()
+        }
     }
 }
 
 impl AppState {
     /// The prices the served totals hold, to value amounts on a request
-    /// path without asking the source: none, with a warning, when the
-    /// totals cannot be computed, so an amount list never fails on them.
+    /// path without asking the source: the last prices, with a warning, when
+    /// the totals cannot be computed, so an amount list never fails on them.
     pub(crate) async fn quotes(&self) -> Arc<Quotes> {
         match self.clone().served_stats().await {
             Ok(served) => served.quotes,
             Err(error) => {
-                tracing::warn!(%error, "amounts served unpriced: the stats computation failed");
-                Arc::default()
+                tracing::warn!(%error, "amounts valued at the last prices: the stats computation failed");
+                Arc::new(self.held_quotes())
             }
         }
+    }
+
+    /// The last prices the source gave, each while it may still value its
+    /// coin; none without a source.
+    fn held_quotes(&self) -> Quotes {
+        self.prices.as_deref().map(Prices::held).unwrap_or_default()
+    }
+
+    /// The tokens an address's answer keeps beside each chain's coin: the
+    /// deployment's listed ones, priced or not, and those `quotes` prices.
+    pub(crate) fn kept_tokens(&self, quotes: &Quotes) -> Vec<ListedAddress> {
+        self.listed_tokens
+            .iter()
+            .copied()
+            .chain(quotes.named())
+            .collect()
     }
 
     /// The latest totals, computed when none are fresh.

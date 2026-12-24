@@ -1072,9 +1072,11 @@ async fn a_failed_computation_keeps_the_last_prices() {
             NamesEvent::bind(HOLDER, KnownPlatform::X, "901", "dave", 5_000, false),
         )
         .await;
-    // No answer is kept, so every request computes.
+    // No answer is kept, so every request computes. A token both listed and
+    // priced counts once.
     let api = AppState::new(Store::new(suite.pool.clone()))
         .pricing(mock.source())
+        .listed_tokens(listed(&[USDC]))
         .stats_timing(Duration::ZERO, Duration::from_secs(2))
         .router();
     let path = format!("/v1/escrow/totals/{HOLDER}");
