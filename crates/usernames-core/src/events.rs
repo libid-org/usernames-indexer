@@ -578,7 +578,16 @@ impl NamesEvent {
                 handle,
                 ..
             } => Some((*platform_id, *handle_node, handle.as_ref()?)),
-            _ => None,
+            Self::IdentityBound { .. }
+            | Self::HandlePublished { .. }
+            | Self::HandleUnpublished { .. }
+            | Self::HandleRetired { .. }
+            | Self::ProofVerifierConfigured { .. }
+            | Self::CeremonyBound { .. }
+            | Self::BindFeePaid { .. }
+            | Self::BindFeeSet { .. }
+            | Self::Referred { .. }
+            | Self::Escrow(_) => None,
         }
     }
 }
@@ -632,7 +641,10 @@ impl EscrowEvent {
                 round: Some(round),
                 delivery: Delivery::Held,
             }),
-            _ => None,
+            Self::Deposited { .. }
+            | Self::Forwarded { .. }
+            | Self::Claimed { .. }
+            | Self::Refunded { .. } => None,
         }
     }
 
@@ -652,7 +664,9 @@ impl EscrowEvent {
                 round: Some(round),
                 delivery: Delivery::Claimed,
             }),
-            _ => None,
+            Self::Deposited { .. } | Self::Forwarded { .. } | Self::Refunded { .. } => {
+                None
+            }
         }
     }
 
