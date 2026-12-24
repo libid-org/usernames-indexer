@@ -965,8 +965,63 @@ async fn totals_are_valued_at_the_served_prices() {
     suite.done();
 }
 
-/// When the `/v1/stats` computation fails, escrow amounts still answer, in
-/// raw units and with no `pricedAt`.
+/// A listed token without a price stays in an address's totals: its amount
+/// in raw units, no USD, and nothing in the sums. A token the deployment
+/// does not list is left out.
+#[tokio::test]
+async fn a_listed_token_without_a_price_stays_in_the_totals() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let mock = MockSource::start().await;
+    mock.fail();
+    let deposits = vec![
+        NamesEvent::deposited(USDC, PAYER, U256::from(1_234_567u64)),
+        NamesEvent::deposited(SPAM, SENDER, U256::from(5u64)),
+    ];
+    suite.apply_tx(10, deposits).await;
+    suite
+        .apply_tx(
+            11,
+            NamesEvent::bind(HOLDER, KnownPlatform::X, "901", "dave", 5_000, false),
+        )
+        .await;
+
+    let totals: AddressTotals = AppState::new(Store::new(suite.pool.clone()))
+        .pricing(mock.source())
+        .listed_tokens(listed(&[USDC]))
+        .router()
+        .answer(&format!("/v1/escrow/totals/{HOLDER}"))
+        .await;
+    let unpriced = |amount: u64| Amount {
+        amount: U512::from(amount),
+        value: None,
+        usd: None,
+    };
+    assert_eq!(
+        totals,
+        AddressTotals {
+            address: HOLDER,
+            priced_at: None,
+            chains: vec![ChainTotals {
+                chain_id: CHAIN,
+                tokens: vec![TokenTotals {
+                    token: USDC,
+                    symbol: None,
+                    decimals: None,
+                    claimable: unpriced(1_234_567),
+                    awaiting: unpriced(0),
+                    referrals: None,
+                }],
+                usd: Totals::default(),
+            }],
+            usd: Totals::default(),
+        }
+    );
+    suite.store().forget().await;
+    suite.done();
+}
+
+/// When the first `/v1/stats` computation fails, no price is held: escrow
+/// amounts still answer, in raw units and with no `pricedAt`.
 #[tokio::test]
 async fn a_failed_stats_computation_leaves_escrow_amounts_unpriced() {
     let suite = Suite::open(&SUITE, CHAIN).await;
@@ -993,6 +1048,56 @@ async fn a_failed_stats_computation_leaves_escrow_amounts_unpriced() {
         held.priced(),
         BTreeMap::from([(NATIVE, TokenValue::default())])
     );
+    suite.store().forget().await;
+    suite.done();
+}
+
+/// When a later `/v1/stats` computation fails, the last prices stay in use:
+/// the totals answer as before, and `/v1/prices` lists the same prices,
+/// which no client keeps.
+#[tokio::test]
+async fn a_failed_computation_keeps_the_last_prices() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let mock = MockSource::start().await;
+    mock.price(NATIVE, Coin::priced(2000.5, 18, "ETH"));
+    mock.price(USDC, Coin::priced(0.9998, 6, "USDC"));
+    let deposits = vec![
+        NamesEvent::deposited(NATIVE, SENDER, ether(15)),
+        NamesEvent::deposited(USDC, PAYER, U256::from(1_234_567u64)),
+    ];
+    suite.apply_tx(10, deposits).await;
+    suite
+        .apply_tx(
+            11,
+            NamesEvent::bind(HOLDER, KnownPlatform::X, "901", "dave", 5_000, false),
+        )
+        .await;
+    // No answer is kept, so every request computes.
+    let api = AppState::new(Store::new(suite.pool.clone()))
+        .pricing(mock.source())
+        .stats_timing(Duration::ZERO, Duration::from_secs(2))
+        .router();
+    let path = format!("/v1/escrow/totals/{HOLDER}");
+    let before: AddressTotals = api.answer(&path).await;
+    assert_eq!(before.usd.claimable, usd("3001.98"));
+    let (priced, _) = api.cached::<PriceList>("/v1/prices").await;
+
+    let mut lock = suite.pool.begin().await.expect("a transaction");
+    sqlx::query("LOCK TABLE names.stats_totals IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .expect("the stats rollups locked");
+    let after: AddressTotals = api.answer(&path).await;
+    let (held, held_cache) = api.cached::<PriceList>("/v1/prices").await;
+    let stats = api.refusal("/v1/stats").await;
+    lock.rollback().await.expect("the lock released");
+    assert_eq!(
+        stats,
+        (StatusCode::SERVICE_UNAVAILABLE, ErrorCode::StatsBackingOff)
+    );
+    assert_eq!(after, before);
+    assert_eq!(held.answer(), priced.answer());
+    assert_eq!(held_cache.as_deref(), Some("no-store"));
     suite.store().forget().await;
     suite.done();
 }
@@ -1681,8 +1786,9 @@ async fn prices_are_kept_for_the_stats_time_to_live() {
     suite.done();
 }
 
-/// While the stats computation fails, `GET /v1/prices` refuses in the error
-/// envelope, never with an empty list, and no client keeps the refusal.
+/// While the stats computation fails and no price is held, `GET /v1/prices`
+/// refuses in the error envelope, never with an empty list, and no client
+/// keeps the refusal.
 #[tokio::test]
 async fn a_failed_computation_refuses_prices_uncached() {
     let suite = Suite::open(&SUITE, CHAIN).await;
