@@ -1,6 +1,7 @@
 //! A read of one chain refuses an index the ENS gateway would refuse: 503
 //! `stale` when its indexer's report expired or it trails its target past
-//! `max_lag_blocks`. A read across chains answers as before.
+//! `max_lag_blocks`. A read across chains answers, and the escrow totals
+//! name such a chain.
 //!
 //! Runs against the Postgres at `DATABASE_URL`, and fails without it.
 //! The suite's chain is its own.
@@ -14,6 +15,7 @@ use sqlx::PgPool;
 use tokio::sync::Mutex;
 use usernames_core::{
     api::model::{
+        AddressTotals,
         ErrorBody,
         ErrorCode,
     },
@@ -135,6 +137,15 @@ async fn refused_on_chain_only(suite: &Suite) {
     }
 }
 
+/// Whether the escrow totals name the suite's chain as behind.
+async fn named_behind(suite: &Suite) -> bool {
+    let totals: AddressTotals = suite
+        .get(&format!("/v1/escrow/totals/{HOLDER}"))
+        .await
+        .answer();
+    totals.behind.contains(&CHAIN)
+}
+
 /// Panics unless each route asked for the suite's chain answers.
 async fn answered_on_chain(suite: &Suite) {
     for path in on_chain_routes() {
@@ -147,6 +158,7 @@ async fn answered_on_chain(suite: &Suite) {
 async fn a_current_chain_answers_every_route() {
     let suite = indexed().await;
     answered_on_chain(&suite).await;
+    assert!(!named_behind(&suite).await);
     suite.done();
 }
 
@@ -155,6 +167,7 @@ async fn a_chain_whose_report_expired_is_stale_on_every_route() {
     let suite = indexed().await;
     suite.store().set_chain_target_valid_until(1).await;
     refused_on_chain_only(&suite).await;
+    assert!(named_behind(&suite).await);
     suite.done();
 }
 
@@ -169,6 +182,7 @@ async fn a_chain_past_max_lag_blocks_is_stale_on_every_route() {
             .await
     );
     refused_on_chain_only(&suite).await;
+    assert!(named_behind(&suite).await);
     suite.done();
 }
 
@@ -183,5 +197,6 @@ async fn a_chain_at_max_lag_blocks_still_answers() {
             .await
     );
     answered_on_chain(&suite).await;
+    assert!(!named_behind(&suite).await);
     suite.done();
 }

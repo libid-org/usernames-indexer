@@ -982,6 +982,9 @@ pub struct AddressTotals {
     pub priced_at: Option<i64>,
     /// By chain id; a chain where nothing is held is absent.
     pub chains: Vec<ChainTotals>,
+    /// The chains whose index is not current, by id: what they hold may be
+    /// missing here or already claimed. Empty when every chain is current.
+    pub behind: Vec<i64>,
     /// Across chains, the priced tokens only.
     pub usd: Totals<Usd>,
 }

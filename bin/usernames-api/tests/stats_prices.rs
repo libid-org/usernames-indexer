@@ -940,6 +940,8 @@ async fn totals_are_valued_at_the_served_prices() {
         AddressTotals {
             address: HOLDER,
             priced_at: Some(oldest),
+            // Other suites leave chains in this database.
+            behind: totals.behind.clone(),
             chains: vec![ChainTotals {
                 chain_id: CHAIN,
                 tokens: vec![
@@ -1001,6 +1003,8 @@ async fn a_listed_token_without_a_price_stays_in_the_totals() {
         AddressTotals {
             address: HOLDER,
             priced_at: None,
+            // Other suites leave chains in this database.
+            behind: totals.behind.clone(),
             chains: vec![ChainTotals {
                 chain_id: CHAIN,
                 tokens: vec![TokenTotals {

@@ -211,6 +211,26 @@ impl AppState {
         }
     }
 
+    /// The chains whose index a request naming one of them would be refused
+    /// for, in chain order, once any chain has a first window: a read across
+    /// chains may answer older for these.
+    async fn behind(&self) -> Result<Vec<i64>, ApiError> {
+        let chains = self.store.chain_statuses().await?;
+        if chains.iter().all(|chain| chain.state.cursor.is_none()) {
+            return Err(ApiError::not_synced(None));
+        }
+        let stale = |chain: &ChainStatusRow| {
+            Lag::of(Some(chain.state.position()))
+                .staleness(self.max_lag_blocks)
+                .is_some()
+        };
+        Ok(chains
+            .into_iter()
+            .filter(stale)
+            .map(|chain| chain.state.chain_id)
+            .collect())
+    }
+
     /// The routes, without middleware.
     ///
     /// No CORS layer here: a `layer` wraps only the routes already on
