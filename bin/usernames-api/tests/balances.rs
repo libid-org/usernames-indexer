@@ -1426,10 +1426,16 @@ async fn a_joiner_whose_share_is_spent_keeps_the_cut_read() {
     upstream.wait(None, Duration::from_millis(300));
 
     let held = format!("{:#x}", wallet(0xD4));
-    let (cut, joined) = tokio::join!(api.get(&held, &starter), async {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        api.get(&held, &joiner).await
-    });
+    let (cut, joined) = tokio::join!(
+        async {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            api.get(&held, &starter).await
+        },
+        async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            api.get(&held, &joiner).await
+        }
+    );
     assert!(!cut.answer().complete);
     assert_eq!(joined.cache, "no-store");
     let answer = joined.answer();
