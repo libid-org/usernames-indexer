@@ -18,6 +18,7 @@ use alloy::{
     primitives::{
         Address,
         B256,
+        U256,
     },
 };
 use sqlx::{
@@ -38,11 +39,16 @@ use usernames_core::{
     },
     db::{
         connect_and_migrate,
+        journal::EventColumns,
+        sql::JOURNAL_PAGE,
         ChainStore,
         MIGRATOR,
         STATS_RULE,
     },
-    events::NamesEvent,
+    events::{
+        EscrowEvent,
+        NamesEvent,
+    },
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
@@ -71,6 +77,9 @@ const V0_17_1_UPSERT_HANDLE: &str =
 /// keep.
 const V0_17_1_RECORD_REFERRAL: &str =
     include_str!("fixtures/v0_17_1_writes/record_referral.sql");
+/// v0.17.1's statement that journals an event.
+const V0_17_1_JOURNAL_EVENT: &str =
+    include_str!("fixtures/v0_17_1_writes/journal_event.sql");
 /// Every statement of v0.17.1 that writes the read model, one file each, and
 /// the parts its stats fold is composed of. Regenerate: for each file
 /// `git grep -l -i -E "(insert into|update names|delete from)" v0.17.1 --
@@ -169,6 +178,21 @@ impl Release {
             .collect::<Vec<_>>();
         Self(Migrator {
             migrations: Cow::Owned(first),
+            ..Migrator::DEFAULT
+        })
+    }
+
+    /// This build's migrations up to `last`: a release before the later
+    /// ones.
+    fn of_this_build_to(last: i64) -> Self {
+        let migrations = MIGRATOR
+            .migrations
+            .iter()
+            .filter(|migration| migration.version <= last)
+            .cloned()
+            .collect::<Vec<_>>();
+        Self(Migrator {
+            migrations: Cow::Owned(migrations),
             ..Migrator::DEFAULT
         })
     }
@@ -299,7 +323,7 @@ async fn two_first_starts_on_an_empty_database_build_it_once() {
     built_b.expect("the second start");
     MIGRATOR.run(&a).await.expect("a restart");
 
-    assert_eq!(a.applied().await, [1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(a.applied().await, [1, 2, 3, 4, 5, 6, 7, 8]);
     assert!(a.built().await);
     db.close().await;
 }
@@ -577,7 +601,7 @@ async fn a_database_v0_17_1_indexed_upgrades_to_a_fresh_index() {
     MIGRATOR.run(&fresh_pool).await.expect("a fresh database");
     fresh_pool.index_the_fixture_chain().await;
 
-    assert_eq!(upgraded_pool.applied().await, [1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(upgraded_pool.applied().await, [1, 2, 3, 4, 5, 6, 7, 8]);
     assert_eq!(
         upgraded_pool.contents(&LEFT_OUT).await,
         fresh_pool.contents(&LEFT_OUT).await
@@ -595,6 +619,115 @@ async fn a_database_v0_17_1_indexed_upgrades_to_a_fresh_index() {
     fresh_pool.close().await;
     upgraded.close().await;
     fresh.close().await;
+}
+
+/// A deposit journaled before 008 reads as one with no source: 008 gives it
+/// a source fee of 0, which the journal needs to decode a deposit.
+#[tokio::test]
+async fn a_deposit_from_before_008_gets_a_source_fee_of_0() {
+    let database = OwnDatabase::open("usernames_migrations_008_deposit").await;
+    let pool = database.pool().await;
+    Release::of_this_build_to(7).migrate(&pool).await;
+    sqlx::query(
+        "INSERT INTO names.events (chain_id, block_number, log_index, tx_hash,
+             block_time, kind, handle_node, token, sender, round, amount, refundable_at)
+         VALUES (1, 1, 0, '\\x00', 0, 'deposited', '\\x01', '\\x02', '\\x03', 0, 5, 0)",
+    )
+    .execute(&pool)
+    .await
+    .expect("a deposit as 007 journaled it");
+    MIGRATOR.run(&pool).await.expect("008");
+
+    let row: (Option<String>, Option<Vec<u8>>, Option<Vec<u8>>) = sqlx::query_as(
+        "SELECT source_fee::text, source_platform, source_id FROM names.events",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("the deposit");
+    assert_eq!(row, (Some("0".to_owned()), None, None));
+    pool.close().await;
+    database.close().await;
+}
+
+/// 008 withdraws a chain's protocol values: the source fee recipient and fees
+/// were never read, so no value answers until the indexer reads them all.
+#[tokio::test]
+async fn migration_008_withdraws_the_protocol_values() {
+    let database = OwnDatabase::open("usernames_migrations_008_protocol").await;
+    let pool = database.pool().await;
+    Release::of_this_build_to(7).migrate(&pool).await;
+    sqlx::query(
+        "INSERT INTO names.chains (chain_id, writer, protocol_block, operation_domain,
+             node_keyed, proof_verifier, bind_fee, share_bps, platforms)
+         VALUES (1, 1, 7, '\\x01', true, '\\x02', 3, 500, '[]')",
+    )
+    .execute(&pool)
+    .await
+    .expect("a chain as 007 read it");
+    MIGRATOR.run(&pool).await.expect("008");
+
+    let kept: i32 = sqlx::query_scalar(
+        "SELECT num_nonnulls(protocol_block, operation_domain, node_keyed, proof_verifier,
+             bind_fee, share_bps, platforms)
+         FROM names.chains",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("the chain");
+    assert_eq!(kept, 0);
+    pool.close().await;
+    database.close().await;
+}
+
+/// An older indexer still running when 008 applied journals its deposits
+/// without a source fee: each reads as one with no source and a fee of 0.
+/// Break: have 008 require a deposit's fee, or the journal need it.
+#[tokio::test]
+async fn a_deposit_v0_17_1_writes_after_008_reads_with_a_source_fee_of_0() {
+    let database = OwnDatabase::open("usernames_migrations_008_older_deposit").await;
+    let pool = database.pool().await;
+    MIGRATOR.run(&pool).await.expect("this build's migrations");
+    let [node, tx] = [0x0D, 0x01].map(B256::repeat_byte);
+    let [token, sender] = [0x02, 0x03].map(Address::repeat_byte);
+    let bytes = |value: &[u8]| format!("'\\x{}'", hex::encode(value));
+    let deposit = format!(
+        "PREPARE deposit AS {V0_17_1_JOURNAL_EVENT};
+         EXECUTE deposit (1, 1, 0, {tx}, 0, 'deposited', {node}, NULL, NULL, NULL, NULL,
+             NULL, NULL, NULL, NULL, NULL, {token}, {sender}, NULL, NULL, 0, 5, NULL,
+             NULL, 0, NULL, NULL, NULL, NULL)",
+        tx = bytes(tx.as_slice()),
+        node = bytes(node.as_slice()),
+        token = bytes(token.as_slice()),
+        sender = bytes(sender.as_slice()),
+    );
+    sqlx::raw_sql(&deposit)
+        .execute(&pool)
+        .await
+        .expect("v0.17.1's deposit");
+
+    let row: EventColumns = sqlx::query_as(JOURNAL_PAGE)
+        .bind(1i64)
+        .bind(0i64)
+        .bind(0i64)
+        .bind(1i64)
+        .fetch_one(&pool)
+        .await
+        .expect("the journaled deposit");
+    assert_eq!(
+        NamesEvent::try_from(&row).expect("a deposit"),
+        NamesEvent::Escrow(EscrowEvent::Deposited {
+            handle_node: node,
+            token,
+            sender,
+            round: U256::ZERO,
+            amount: U256::from(5),
+            refundable_at: 0,
+            source: None,
+            source_fee: U256::ZERO,
+        })
+    );
+    pool.close().await;
+    database.close().await;
 }
 
 /// A database a release with one configured splitter indexed lists that

@@ -128,9 +128,12 @@ const ESCROW_UNREAD: &[Unread] = &[
 ];
 
 /// The splitter's ownership, share and treasury events, and a
-/// `ReferralSplitterV2`'s proxy events: a referral's own event carries the
-/// share and the treasury it paid.
+/// `ReferralSplitterV2`'s proxy and discount events: a referral's own event
+/// carries the share and the treasury it paid, and what a discounted bind paid.
 const SPLITTER_UNREAD: &[Unread] = &[
+    Unread::of::<ReferralSplitterV2::DiscountAllowed>(),
+    Unread::of::<ReferralSplitterV2::DiscountDisallowed>(),
+    Unread::of::<ReferralSplitterV2::DiscountedBind>(),
     Unread::of::<ReferralSplitterV2::Initialized>(),
     Unread::of::<ReferralSplitterV2::Upgraded>(),
     Unread::of::<ReferralSplitter::OwnershipTransferStarted>(),
@@ -224,6 +227,14 @@ impl Contracts {
             .iter()
             .find(|event| event.topic == *topic0)
             .map(|event| event.signature)
+    }
+
+    /// Whether a topic from `emitter` that [`Self::decode`] does not read
+    /// and [`Self::unread`] does not name must stop the index: skipping an
+    /// escrow payment logged in a shape this build does not know would
+    /// corrupt the held totals.
+    pub fn reads_every_topic(&self, emitter: Address) -> bool {
+        matches!(self.watched_as(emitter), Some(Watched::Escrow))
     }
 
     /// Binary search for the block at which the registry was deployed: the

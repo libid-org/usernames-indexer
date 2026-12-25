@@ -3436,9 +3436,9 @@ checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
 name = "libid-contracts"
-version = "0.27.0"
+version = "0.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b32ed5cc59efe9842a1cfc50843d0e7ddd2909296d10c827f864d81443092031"
+checksum = "e44fb3344adca6ae607b9097fb096a539744af5aaea2e7310b3c6765385c4d4f"
 dependencies = [
  "alloy",
  "include_dir",
@@ -3446,23 +3446,36 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "libid-contracts"
+version = "0.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c1e75c2501b45fea2e279694adbe0ee7ebaf33747d60d8a5f8bd4b9fe0134a04"
+dependencies = [
+ "alloy",
+ "include_dir",
+ "serde",
+ "serde_json",
+ "thiserror",
  "tower",
 ]
 
 [[package]]
 name = "libid-identity"
-version = "0.27.0"
+version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e70537346eab1965710050edaebf31cd2f6d6b8b4002eca976ea838d4eed691"
+checksum = "48d260f970964d5acbc49ad8184fc7c5fe379bec4c3975002943d35129c0b81c"
 dependencies = [
  "sha2 0.10.9",
 ]
 
 [[package]]
 name = "libid-profiles"
-version = "0.27.0"
+version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f537d2abdeaf5ba3c1bd178a9d68739d6cc1a05dd50b1a949df9505bf1bfd34d"
+checksum = "e174c9fb96d7a7c57c7d77c81049f61f09a42fc6d91de9f190ad17714e94edd6"
 
 [[package]]
 name = "libid-signer"
@@ -5689,7 +5702,7 @@ dependencies = [
  "hex",
  "http-body-util",
  "humantime",
- "libid-contracts",
+ "libid-contracts 0.29.0",
  "libid-signer",
  "prometheus-client",
  "serde",
@@ -5721,7 +5734,8 @@ dependencies = [
  "hmac 0.12.1",
  "http-body-util",
  "icu_properties",
- "libid-contracts",
+ "libid-contracts 0.23.0",
+ "libid-contracts 0.29.0",
  "libid-identity",
  "libid-profiles",
  "prometheus-client",
@@ -5750,7 +5764,7 @@ dependencies = [
  "alloy",
  "axum",
  "http-body-util",
- "libid-contracts",
+ "libid-contracts 0.29.0",
  "libid-identity",
  "serde",
  "serde_json",

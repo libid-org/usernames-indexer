@@ -30,14 +30,14 @@ FROM generate_series(1, 20000) i;
 -- tokens, 500 refunds, 0xca..ca's refund among them, and the claim.
 INSERT INTO names.events
     (chain_id, block_number, log_index, tx_hash, block_time, kind, handle_node,
-     token, sender, round, amount, refundable_at)
+     token, sender, round, amount, refundable_at, source_fee)
 SELECT pg_temp.chain(1), 130000 + i, 0, sha256(('campaign deposit' || i)::bytea), 130000 + i,
        'deposited', sha256('campaign round'::bytea),
        CASE WHEN i <= 3000 THEN decode(repeat('ee', 20), 'hex')
             ELSE substring(sha256(('dust' || i)::bytea) FROM 1 FOR 20) END,
        CASE i WHEN 0 THEN decode(repeat('ca', 20), 'hex')
               ELSE substring(sha256(('depositor' || i % 3000)::bytea) FROM 1 FOR 20) END,
-       0, 2, 130000 + i
+       0, 2, 130000 + i, 0
 FROM generate_series(0, 5000) i;
 INSERT INTO names.events
     (chain_id, block_number, log_index, tx_hash, block_time, kind, handle_node,

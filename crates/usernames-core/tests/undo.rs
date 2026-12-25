@@ -59,6 +59,8 @@ fn deposited(handle: &str, sender: Address, amount: U256) -> NamesEvent {
         round: U256::ZERO,
         amount,
         refundable_at: TODAY + 30 * DAY,
+        source: None,
+        source_fee: U256::ZERO,
     })
 }
 

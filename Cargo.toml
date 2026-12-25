@@ -28,9 +28,12 @@ humantime = "2"
 # Unicode properties a served token symbol is checked against.
 icu_properties = "2"
 prometheus-client = "0.25"
-libid-contracts = "0.27"
-libid-identity = { version = "0.27", features = ["node"] }
-libid-profiles = "0.27"
+libid-contracts = "0.29"
+# The escrow as it was before `Deposited` and `Forwarded` logged a source:
+# the suites run it behind the proxy to log the shape upgraded proxies hold.
+libid-contracts-pre-source = { package = "libid-contracts", version = "=0.23.0" }
+libid-identity = { version = "0.29", features = ["node"] }
+libid-profiles = "0.29"
 libid-signer = "0.9.1"
 # Tells apart the failures in alloy's HTTP transport errors, which carry
 # the reqwest error underneath, and asks the price source for /v1/stats.

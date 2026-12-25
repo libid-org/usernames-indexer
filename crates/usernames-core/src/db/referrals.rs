@@ -90,6 +90,8 @@ impl Window {
             | NamesEvent::CeremonyBound { .. }
             | NamesEvent::BindFeePaid { .. }
             | NamesEvent::BindFeeSet { .. }
+            | NamesEvent::SourceFeeSet { .. }
+            | NamesEvent::SourceFeeRecipientSet { .. }
             | NamesEvent::HandleRevealed { .. }
             | NamesEvent::Referred { .. } => Ok(None),
         }

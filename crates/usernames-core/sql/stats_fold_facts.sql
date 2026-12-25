@@ -4,17 +4,19 @@
 -- any. `scope` is the chain whose presence rows tell the wallet's days:
 -- chain $1, or chain 0 for the users across every chain.
 --
--- Every row counts under `users` but a referral and a bind fee's setting,
--- which the splitter logs beside the bind's own fee: its wallet when it
+-- Every row counts under `users` but a referral, which the splitter logs
+-- beside the bind's own fee, and a fee's setting: its wallet when it
 -- binds, sends through the escrow or claims from it, unless the wallet is a
 -- referral splitter of the activity's own chain, which sends every paid
 -- share there. Its deposits and forwards still count. Every movement counts
--- under its token and under every token together, a count only. Every fee counts under its
--- receiver and under every receiver together, with its amount: fees are
--- paid in the chain's own coin. A fee to one of the chain's referral
--- splitters counts again under `splitter_fees`, by the splitter, when its
--- block is at or after the splitter's start: the fees collected. A paid referral the escrow took a
--- deposit for (a share above zero) counts its share, with no
+-- under its token and under every token together, a count only. Every bind
+-- fee counts under its receiver and under every receiver together, with its
+-- amount: fees are paid in the chain's own coin. A fee to one of the chain's
+-- referral splitters counts again under `splitter_fees`, by the splitter,
+-- when its block is at or after the splitter's start: the fees collected. A
+-- deposit's source fee counts nowhere: its log names no receiver. A paid
+-- referral the escrow took a deposit for (a share above zero) counts its
+-- share, with no
 -- key, under where the escrow put it at the bind as its referral row tells:
 -- `shared_forwarded`, or `shared_escrowed` when held, claimed since or not.
 -- The window writes that row before it folds. A claim onboards when the
@@ -34,7 +36,8 @@
                      AND sender NOT IN (SELECT wallet FROM splitters) THEN sender
                 WHEN kind = 'claimed' THEN claimer END AS wallet
     FROM fresh
-    WHERE kind NOT IN ('referred', 'bind_fee_set')
+    WHERE kind NOT IN ('referred', 'bind_fee_set', 'source_fee_set',
+                       'source_fee_recipient_set')
 ), moves AS (
     SELECT kind AS flow, token,
            CASE WHEN kind = 'claimed' THEN claimer

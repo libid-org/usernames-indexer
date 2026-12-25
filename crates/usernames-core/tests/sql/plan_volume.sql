@@ -44,11 +44,11 @@ SELECT DISTINCT ON (owner) pg_temp.chain(1), owner, platform_id, handle_node
 FROM names.handles WHERE chain_id = pg_temp.chain(1);
 INSERT INTO names.events
     (chain_id, block_number, log_index, tx_hash, block_time, kind, handle_node,
-     token, sender, round, amount, refundable_at)
+     token, sender, round, amount, refundable_at, source_fee)
 SELECT pg_temp.chain(1), i, 0, sha256(('tx' || i)::bytea), i, 'deposited',
        sha256(('node' || i % 1000)::bytea),
        substring(sha256(('token' || i % 5)::bytea) FROM 1 FOR 20),
-       substring(sha256(('address' || i % 1000)::bytea) FROM 1 FOR 20), 0, i, i
+       substring(sha256(('address' || i % 1000)::bytea) FROM 1 FOR 20), 0, i, i, 0
 FROM generate_series(1, 5000) i;
 INSERT INTO names.events
     (chain_id, block_number, log_index, tx_hash, block_time, kind, handle_node,
@@ -69,11 +69,11 @@ SELECT pg_temp.chain(1), i, 2, sha256(('fee' || i)::bytea), i, 'bind_fee_paid',
 FROM generate_series(1, 5000) i;
 INSERT INTO names.events
     (chain_id, block_number, log_index, tx_hash, block_time, kind, handle_node,
-     token, sender, round, amount, refundable_at)
+     token, sender, round, amount, refundable_at, source_fee)
 SELECT pg_temp.chain(1), 7000, i, decode(repeat('ab', 32), 'hex'), 7000, 'deposited',
        sha256(('node' || i % 1000)::bytea),
        substring(sha256(('token' || i % 5)::bytea) FROM 1 FOR 20),
-       substring(sha256(('address' || i % 1000)::bytea) FROM 1 FOR 20), 0, i, i
+       substring(sha256(('address' || i % 1000)::bytea) FROM 1 FOR 20), 0, i, i, 0
 FROM generate_series(1, 500) i;
 INSERT INTO names.events
     (chain_id, block_number, log_index, tx_hash, block_time, kind, handle_node,
@@ -175,11 +175,11 @@ FROM generate_series(1, 10000) i;
 -- pays a descent per chain, as in production.
 INSERT INTO names.events
     (chain_id, block_number, log_index, tx_hash, block_time, kind, handle_node,
-     token, sender, round, amount, refundable_at)
+     token, sender, round, amount, refundable_at, source_fee)
 SELECT pg_temp.chain(1 + i % 5), 20000 + i, 0, sha256(('busy' || i)::bytea), 20000 + i,
        'deposited', sha256(('node' || i % 1000)::bytea),
        substring(sha256(('token' || i % 5)::bytea) FROM 1 FOR 20),
-       decode(repeat('5a', 20), 'hex'), 0, i, i
+       decode(repeat('5a', 20), 'hex'), 0, i, i, 0
 FROM generate_series(1, 5000) i;
 INSERT INTO names.address_events
     (chain_id, address, block_number, log_index, block_time, roles)
@@ -254,12 +254,12 @@ ANALYZE names.stats_counts, names.stats_totals, names.stats_wallet_days,
 -- looks: the planner sizes it at a few rows on either index.
 INSERT INTO names.events
     (chain_id, block_number, log_index, tx_hash, block_time, kind, handle_node,
-     token, sender, round, amount, refundable_at)
+     token, sender, round, amount, refundable_at, source_fee)
 SELECT pg_temp.chain(CASE WHEN i <= 10 THEN 1 ELSE 2 END), 30000 + i, 0,
        sha256(('lopsided' || i)::bytea), 30000 + i, 'deposited',
        sha256(('node' || i % 1000)::bytea),
        substring(sha256(('token' || i % 5)::bytea) FROM 1 FOR 20),
-       decode(repeat('6c', 20), 'hex'), 0, i, i
+       decode(repeat('6c', 20), 'hex'), 0, i, i, 0
 FROM generate_series(1, 5010) i;
 INSERT INTO names.address_events
     (chain_id, address, block_number, log_index, block_time, roles)
