@@ -3479,9 +3479,9 @@ checksum = "e174c9fb96d7a7c57c7d77c81049f61f09a42fc6d91de9f190ad17714e94edd6"
 
 [[package]]
 name = "libid-signer"
-version = "0.9.1"
+version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e80eabee664fafadb3f290680b2ea0e6c336f4979d5870f30ef26c8357d307d6"
+checksum = "7792d4db65163982baeefe327983bb3b7934d954af726a2b1bc23bb6dc453f3b"
 dependencies = [
  "alloy",
  "aws-config",
