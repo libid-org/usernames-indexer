@@ -130,7 +130,10 @@ impl Harness {
     /// Stop the loop and release the lease.
     async fn close(self) {
         self.cancel.cancel();
-        let _ = self.indexer.await;
+        self.indexer
+            .await
+            .expect("the loop ends")
+            .expect("the loop ends cleanly");
         self.lease.release().await.expect("the lease releases");
     }
 
