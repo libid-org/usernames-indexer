@@ -92,9 +92,9 @@ const V0_17_1_FOLD_HEADS: [&str; 2] = ["stats_fold_window.sql", "stats_fold_page
 const V0_17_1_FOLD_PARTS: [&str; 2] = ["stats_fold_facts.sql", "stats_fold.sql"];
 /// sqlx's checksum (SHA-384) of each migration a released database applied:
 /// 001 from v0.17.1 on, 002 as v0.19.1 carries it, 003-006 as v0.20.0 carries
-/// them, 007 as v0.21.0 does. A build whose copy differs refuses that
-/// database, which `ignore_missing` does not cover.
-const RELEASED_CHECKSUMS: [(i64, &str); 7] = [
+/// them, 007 as v0.21.0 does, 008 as v0.22.0 does. A build whose copy differs
+/// refuses that database, which `ignore_missing` does not cover.
+const RELEASED_CHECKSUMS: [(i64, &str); 8] = [
     (
         1,
         "dde811d1b7e2bfcb38f06e655c8afdee9605b7bff43da36b0ab68ce8933d23f683af969ba2e7e17fbe88ddd1b2c7098c",
@@ -122,6 +122,10 @@ const RELEASED_CHECKSUMS: [(i64, &str); 7] = [
     (
         7,
         "0db07b8f2ec80d8ac1efd1ae01e3a6c1eff67a6922e0aa8b6e8e368bbe9e4e5df9ff26790b062a9cc63e896fe64d437c",
+    ),
+    (
+        8,
+        "59469662f84af26d8d316ac17d78945e667ab7552c80d04e3900625bd63b6ef91dc5b694ec0d7976a58c4a49e9bb7e18",
     ),
 ];
 
