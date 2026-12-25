@@ -653,6 +653,8 @@ async fn the_totals_sum_the_claimable_coin_and_leave_out_unnamed_tokens() {
         AddressTotals {
             address: bob,
             priced_at: None,
+            // Other suites leave chains in this database.
+            behind: totals.behind.clone(),
             chains: vec![ChainTotals {
                 chain_id: CHAIN,
                 tokens: vec![TokenTotals {
