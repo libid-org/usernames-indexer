@@ -31,7 +31,7 @@ prometheus-client = "0.25"
 libid-contracts = "0.27"
 libid-identity = { version = "0.27", features = ["node"] }
 libid-profiles = "0.27"
-libid-signer = "0.9.1"
+libid-signer = "0.11.1"
 # Tells apart the failures in alloy's HTTP transport errors, which carry
 # the reqwest error underneath, and asks the price source for /v1/stats.
 reqwest = { version = "0.13", default-features = false }
