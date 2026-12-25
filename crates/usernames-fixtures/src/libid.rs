@@ -177,7 +177,13 @@ impl Node {
         let instance = anvil
             .try_spawn()
             .expect("anvil not on PATH: the chain suites run against anvil");
+        // Each nonce is read from the node: a rolled back chain takes back
+        // the ones its removed transactions used.
         let provider = ProviderBuilder::new()
+            .disable_recommended_fillers()
+            .with_gas_estimation()
+            .with_simple_nonce_management()
+            .fetch_chain_id()
             .wallet(instance.wallet().expect("anvil's dev accounts"))
             .connect_http(instance.endpoint_url())
             .erased();

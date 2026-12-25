@@ -1,6 +1,7 @@
 //! `GET /v1/escrow/totals/{address}`: an address's unclaimed totals per
-//! chain and token, claimable now and awaiting a bind, in each chain's coin
-//! and the tokens `/v1/stats` prices, valued at that answer's prices.
+//! chain and token, claimable now and awaiting a bind, in each chain's coin,
+//! the listed tokens and the tokens `/v1/stats` prices, valued at that
+//! answer's prices.
 
 use std::collections::BTreeMap;
 
@@ -34,15 +35,13 @@ use super::{
 };
 use crate::{
     chain::NATIVE_COIN,
-    db::{
-        NamedTokens,
-        TotalsRow,
-    },
+    db::TotalsRow,
 };
 
 /// `GET /v1/escrow/totals/{address}` — per chain and token, what `claim`
 /// pays the address now and what binding its handles there makes
-/// claimable; unpaged, since only named tokens are summed.
+/// claimable; unpaged, since only the chain's coin, the listed tokens and
+/// the priced ones are summed.
 pub(crate) async fn totals(
     State(state): State<AppState>,
     ApiPath(address): ApiPath<String>,
@@ -50,7 +49,10 @@ pub(crate) async fn totals(
     let address = address.parse_address()?;
     state.synced(None).await?;
     let quotes = state.quotes().await;
-    let rows = state.store.escrow_totals(address, &quotes.named()).await?;
+    let rows = state
+        .store
+        .escrow_totals(address, &state.kept_tokens(&quotes))
+        .await?;
     AddressTotals::of(address, rows, &quotes).map(Json)
 }
 

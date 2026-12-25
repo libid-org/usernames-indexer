@@ -3,7 +3,8 @@
 //! that held an event and anvil mines a longer chain in their place. The
 //! next cycle rolls the index back to the newest block both chains share and
 //! indexes the replacing blocks, so every read answers what the replacing
-//! chain holds.
+//! chain holds, and every table holds what an index of that chain alone
+//! would.
 //!
 //! Runs against the Postgres at `DATABASE_URL` and `anvil` on PATH, and
 //! fails without either.
@@ -27,7 +28,10 @@ use usernames_core::{
         HandleResolution,
         HistoryEvent,
     },
-    db,
+    db::{
+        self,
+        ChainStore,
+    },
     indexer::Finality,
     nodes::KnownPlatform,
 };
@@ -41,10 +45,13 @@ use usernames_fixtures::{
     },
     relay::Relay,
     ChainId,
+    Derived,
     Entries,
     IndexedChain,
+    OwnDatabase,
     Reads,
     Reply,
+    PATIENCE,
 };
 
 /// The chains of this suite, one per test.
@@ -65,6 +72,18 @@ const UPGRADED_CHAIN: u64 = ChainId::AnvilReorgUpgradedChain.id();
 const UNVOUCHED_CHAIN: u64 = ChainId::AnvilReorgUnvouchedChain.id();
 const BEHIND_CHAIN: u64 = ChainId::AnvilReorgBehindChain.id();
 const COUNTED_CHAIN: u64 = ChainId::AnvilReorgCountedChain.id();
+const COMPARED_CHAIN: u64 = ChainId::AnvilReorgComparedChain.id();
+const UNCOUNTED_CHAIN: u64 = ChainId::AnvilReorgUncountedChain.id();
+const UNCOUNTED_BESIDE_CHAIN: u64 = ChainId::AnvilReorgUncountedBesideChain.id();
+const BESIDE_CHAIN: u64 = ChainId::AnvilReorgBesideChain.id();
+const ADDED_SPLITTER_CHAIN: u64 = ChainId::AnvilReorgAddedSplitterChain.id();
+
+/// A day, which the rollups count by.
+const DAY: u64 = 86_400;
+
+/// The tables no block writes: the chains' names, and the splitters a
+/// deployment lists.
+const UNWRITTEN: [&str; 2] = ["chain_names", "splitters"];
 
 /// Anvil's `finalized` tag trails its head by 64 blocks, so under it every
 /// block of a short test can still be replaced.
@@ -94,6 +113,21 @@ impl Reorged {
         Self { pool, chain }
     }
 
+    /// A chain in a database of the test's own, whose accounts derive from
+    /// `seed`.
+    async fn seeded(pool: &PgPool, id: u64, seed: u64) -> Self {
+        Self {
+            pool: pool.clone(),
+            chain: IndexedChain::start_seeded(pool, id, seed).await,
+        }
+    }
+
+    /// The same chain, indexed into `pool` from here on.
+    fn point_at(&mut self, pool: &PgPool) {
+        self.pool = pool.clone();
+        self.chain.store = ChainStore::new(pool.clone(), self.chain.store.chain_id());
+    }
+
     /// Every block from `block` on replaced by a longer chain of empty
     /// blocks, as a reorg leaves it.
     async fn replace_from(&self, block: u64) {
@@ -107,6 +141,12 @@ impl Reorged {
             .anvil_mine(Some(head - block + 3), None)
             .await
             .expect("a longer chain");
+    }
+
+    /// The chain's latest block.
+    async fn head(&self) -> u64 {
+        let provider = &self.chain.node.provider;
+        provider.get_block_number().await.expect("head")
     }
 
     /// The block the index has committed through.
@@ -1040,4 +1080,298 @@ async fn an_upgraded_chain_under_count_keeps_its_cursors_hash() {
         .await
         .refusal();
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// A chain reorged beside another holds, in every table, what a fresh index
+/// of both final chains holds: the users across the chains too, though the
+/// removed blocks and the other chain name the same wallets on days either
+/// side of each other. The removed blocks write every table a block writes,
+/// so a table added later is compared, and joins the blocks below first.
+/// Break: leave a table out of `undo_delete.sql`, or `correct_across` out of
+/// `undo_to`.
+#[tokio::test]
+async fn a_reorged_chain_equals_a_fresh_index_of_its_final_fork() {
+    let names = ["usernames_reorg_compared", "usernames_reorg_fresh"];
+    Way::Undo.equals_a_fresh_index(names).await;
+}
+
+/// The same where the undo doesn't reach the fork. Break: leave a table out
+/// of `roll_back_chain.sql`, or the correction out of `take_back_rollups`.
+#[tokio::test]
+async fn a_chain_replayed_after_a_reorg_equals_a_fresh_index() {
+    let names = ["usernames_reorg_replayed", "usernames_reorg_replayed_fresh"];
+    Way::Journal.equals_a_fresh_index(names).await;
+}
+
+/// What a rollback goes by.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Way {
+    Undo,
+    Journal,
+}
+
+impl Way {
+    async fn equals_a_fresh_index(self, names: [&'static str; 2]) {
+        let database = OwnDatabase::open(names[0]).await;
+        let pool = database.pool().await;
+        db::MIGRATOR.run(&pool).await.expect("the tables");
+        let mut reorged = Reorged::seeded(&pool, COMPARED_CHAIN, COMPARED_CHAIN).await;
+        let mut beside = Reorged::seeded(&pool, BESIDE_CHAIN, COMPARED_CHAIN).await;
+        let &[_, alice, bob, carol, dave, payer, ..] = reorged.chain.node.accounts()
+        else {
+            panic!("anvil has fewer than six accounts");
+        };
+        let x = |handle| Handle(KnownPlatform::X, handle);
+        let (first, renamed) = (x("compared_first"), x("compared_renamed"));
+        let (referred, waiting) = (x("compared_referred"), x("compared_waiting"));
+        let (refunded, late) = (x("compared_refunded"), x("compared_late"));
+        let fee = U256::from(BIND_FEE);
+
+        // Below the fork: a name, a delivered share, and a share and two deposits
+        // that wait in escrow.
+        let libid = &mut reorged.chain.libid;
+        libid
+            .bind(alice, proof(first, "901"), Disclose::Name, U256::ZERO)
+            .await;
+        libid
+            .bind_referred(bob, proof(referred, "902"), first, fee)
+            .await;
+        libid
+            .bind_referred(
+                bob,
+                proof(
+                    Handle(KnownPlatform::Google, "compared.bob@gmail.com"),
+                    "100000000000000000902",
+                ),
+                waiting,
+                fee,
+            )
+            .await;
+        libid.deposit(payer, waiting, 40).await;
+        libid.deposit(payer, refunded, 50).await;
+        reorged.index().await;
+        let below = Derived::of(&pool).await;
+
+        // Removed later: the waiting handle bound and claimed, a rename, a
+        // withdrawn name, a referral, a refund and another fee.
+        let fork = reorged.head().await + 1;
+        reorged.chain.wait(2 * DAY).await;
+        let libid = &mut reorged.chain.libid;
+        libid
+            .bind(carol, proof(waiting, "903"), Disclose::Name, U256::ZERO)
+            .await;
+        libid.claim(carol, waiting).await;
+        libid
+            .bind(
+                alice,
+                Proof {
+                    handle: renamed,
+                    id: "901",
+                    observed_at: 2000,
+                },
+                Disclose::Text,
+                U256::ZERO,
+            )
+            .await;
+        libid
+            .bind_referred(dave, proof(late, "904"), referred, fee)
+            .await;
+        libid.pass_refund_grace().await;
+        libid.refund(payer, refunded).await;
+        // A row inserted in escrow_held, one in escrow_refundable, and that one
+        // updated.
+        let removed_only = x("compared_removed");
+        libid.deposit(payer, removed_only, 30).await;
+        libid.deposit(payer, removed_only, 5).await;
+        libid.set_bind_fee(fee + U256::from(1u64)).await;
+        reorged.index().await;
+        let removed = Derived::of(&pool).await;
+        let unwritten: Vec<&str> = removed
+            .tables
+            .iter()
+            .filter(|(table, rows)| below.tables[*table] == **rows)
+            .map(|(table, _)| table.as_str())
+            .collect();
+        assert_eq!(
+            unwritten, UNWRITTEN,
+            "tables the removed blocks leave as they are"
+        );
+
+        // The other chain folds after them: carol a day before the removed
+        // blocks, dave a day after.
+        beside.chain.wait(DAY).await;
+        beside
+            .chain
+            .libid
+            .bind(carol, proof(waiting, "903"), Disclose::Name, U256::ZERO)
+            .await;
+        beside.chain.wait(2 * DAY).await;
+        beside.chain.libid.deposit(dave, refunded, 7).await;
+        beside.index().await;
+
+        if self == Self::Journal {
+            sqlx::query(db::sql::UNDO_DROP)
+                .bind(reorged.chain.store.chain_id())
+                .execute(&pool)
+                .await
+                .expect("the undo goes");
+        }
+        reorged.replace_from(fork).await;
+        reorged.index().await;
+        let oldest: Option<i64> =
+            sqlx::query_scalar(include_str!("sql/undo_oldest_window.sql"))
+                .bind(reorged.chain.store.chain_id())
+                .fetch_one(&pool)
+                .await
+                .expect("the oldest recorded window");
+        let by = if oldest == Some(0) {
+            Self::Undo
+        } else {
+            Self::Journal
+        };
+        assert_eq!(
+            by, self,
+            "the windows below the fork keep their undo only by it"
+        );
+        let libid = &mut reorged.chain.libid;
+        libid
+            .bind(dave, proof(waiting, "904"), Disclose::Text, U256::ZERO)
+            .await;
+        libid.claim(dave, waiting).await;
+        libid.unpublish(alice).await;
+        libid.deposit(carol, late, 60).await;
+        reorged.index().await;
+
+        let fresh = OwnDatabase::open(names[1]).await;
+        let fresh_pool = fresh.pool().await;
+        db::MIGRATOR.run(&fresh_pool).await.expect("the tables");
+        for chain in [&mut reorged, &mut beside] {
+            chain.point_at(&fresh_pool);
+            chain.index().await;
+        }
+        Derived::of(&pool)
+            .await
+            .assert_equals(&Derived::of(&fresh_pool).await);
+
+        pool.close().await;
+        fresh_pool.close().await;
+        database.close().await;
+        fresh.close().await;
+    }
+}
+
+/// A chain that took in the old logs of a splitter added below its cursor,
+/// and then lost blocks to a reorg, holds what a fresh index of the final
+/// fork with both splitters listed holds. Break: leave the splitter's rows
+/// out of `Window::backfill`'s journal.
+#[tokio::test]
+async fn a_chain_reorged_after_an_added_splitter_equals_a_fresh_index() {
+    let database = OwnDatabase::open("usernames_reorg_added").await;
+    let pool = database.pool().await;
+    db::MIGRATOR.run(&pool).await.expect("the tables");
+    let mut reorged =
+        Reorged::seeded(&pool, ADDED_SPLITTER_CHAIN, ADDED_SPLITTER_CHAIN).await;
+    let &[_, alice, bob, carol, dave, ..] = reorged.chain.node.accounts() else {
+        panic!("anvil has fewer than five accounts");
+    };
+    let x = |handle| Handle(KnownPlatform::X, handle);
+    let referrer = x("added_referrer");
+    let fee = U256::from(BIND_FEE);
+    let listed = reorged.chain.libid.contracts();
+    let libid = &mut reorged.chain.libid;
+    libid
+        .bind(alice, proof(referrer, "911"), Disclose::Name, U256::ZERO)
+        .await;
+    libid
+        .bind_referred(bob, proof(x("added_first"), "912"), referrer, fee)
+        .await;
+    libid.replace_splitter().await;
+    libid
+        .bind_referred(carol, proof(x("added_second"), "913"), referrer, fee)
+        .await;
+    reorged.chain.index_listing(&pool, REVERSIBLE, listed).await;
+    let unlisted = Derived::of(&pool).await;
+    let mut following = reorged.chain.follow(&pool, REVERSIBLE).await;
+    tokio::time::timeout(PATIENCE, async {
+        while Derived::of(&pool).await.tables["referrals"] == unlisted.tables["referrals"]
+        {
+            following.watch.next().await;
+        }
+    })
+    .await
+    .expect("the added splitter's old referral is listed in time");
+    following.stop().await;
+
+    let removed = reorged
+        .chain
+        .libid
+        .bind_referred(dave, proof(x("added_third"), "914"), referrer, fee)
+        .await;
+    reorged.index().await;
+    reorged.replace_from(removed).await;
+    reorged.index().await;
+    reorged
+        .chain
+        .libid
+        .bind_referred(dave, proof(x("added_fourth"), "915"), referrer, fee)
+        .await;
+    reorged.index().await;
+
+    let fresh = OwnDatabase::open("usernames_reorg_added_fresh").await;
+    let fresh_pool = fresh.pool().await;
+    db::MIGRATOR.run(&fresh_pool).await.expect("the tables");
+    reorged.point_at(&fresh_pool);
+    reorged.index().await;
+    Derived::of(&pool)
+        .await
+        .assert_equals(&Derived::of(&fresh_pool).await);
+
+    pool.close().await;
+    fresh_pool.close().await;
+    database.close().await;
+    fresh.close().await;
+}
+
+/// A wallet two chains count on one day, whose blocks both chains lose one
+/// after the other, leaves every table as it was before the binds, with no
+/// user across them. Break: leave `stats_across_empty.sql` out of
+/// `correct_across`.
+#[tokio::test]
+async fn a_wallet_two_chains_lose_is_counted_nowhere() {
+    let database = OwnDatabase::open("usernames_reorg_uncounted").await;
+    let pool = database.pool().await;
+    db::MIGRATOR.run(&pool).await.expect("the tables");
+    let mut chains = [
+        Reorged::seeded(&pool, UNCOUNTED_CHAIN, UNCOUNTED_CHAIN).await,
+        Reorged::seeded(&pool, UNCOUNTED_BESIDE_CHAIN, UNCOUNTED_CHAIN).await,
+    ];
+    for reorged in &chains {
+        reorged.index().await;
+    }
+    let before = Derived::of(&pool).await;
+    let mut bound = Vec::new();
+    for reorged in &mut chains {
+        let alice = reorged.chain.node.accounts()[1];
+        let handle = Handle(KnownPlatform::X, "uncounted");
+        let block = reorged
+            .chain
+            .libid
+            .bind(alice, proof(handle, "921"), Disclose::Name, U256::ZERO)
+            .await;
+        bound.push(block);
+        reorged.index().await;
+    }
+    let counted = Derived::of(&pool).await;
+    assert_eq!(counted.across.last(), Some(&(None, 1, 0)), "{counted:?}");
+
+    for (reorged, block) in chains.iter().zip(bound) {
+        reorged.replace_from(block).await;
+        reorged.index().await;
+    }
+    let left = Derived::of(&pool).await;
+    assert!(left.across.is_empty(), "{left:?}");
+    left.assert_equals(&before);
+
+    pool.close().await;
+    database.close().await;
 }

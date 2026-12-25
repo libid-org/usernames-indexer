@@ -2,7 +2,8 @@
 //! the rollups as the window commits; a journal written before them, folded
 //! page by page; and the users across every chain, folded again from the
 //! other chains' journals when a chain's rollups are cleared. All of them
-//! run one statement, after the head that picks their rows.
+//! run one statement, after the head that picks their rows. A rollback and a
+//! replay correct those users instead, from the chains' own rows.
 
 use sqlx::PgConnection;
 
@@ -111,8 +112,28 @@ pub(crate) trait Rollups {
     /// Delete chain `chain_id`'s rollups and the users across every chain,
     /// then fold every other chain's journal into those users again, as far
     /// as its rollups hold it. Takes the clear lock, so no fold runs
-    /// meanwhile.
+    /// meanwhile. The one path that builds the rows under chain 0 from
+    /// nothing, for rollups another fold rule wrote.
     async fn clear_rollups(&mut self, chain_id: i64) -> Result<(), sqlx::Error>;
+
+    /// Delete chain `chain_id`'s rollups but its share of the users across
+    /// every chain: the wallets it held under [`Measure::Users`], for
+    /// [`Self::correct_across`] once the rows that remain are folded again.
+    /// Takes the clear lock, so no fold of another chain runs meanwhile.
+    async fn take_back_rollups(
+        &mut self,
+        chain_id: i64,
+    ) -> Result<Vec<Vec<u8>>, sqlx::Error>;
+
+    /// Correct the users across every chain for `wallets`, whose rows under
+    /// [`Measure::Users`] chain `chain_id` took back in this transaction:
+    /// their days and first days are those a chain still holds. Under the
+    /// clear lock, taken before.
+    async fn correct_across(
+        &mut self,
+        chain_id: i64,
+        wallets: &[Vec<u8>],
+    ) -> Result<(), sqlx::Error>;
 }
 
 impl Rollups for PgConnection {
@@ -185,6 +206,39 @@ impl Rollups for PgConnection {
                 after = end;
             }
         }
+        Ok(())
+    }
+
+    async fn take_back_rollups(
+        &mut self,
+        chain_id: i64,
+    ) -> Result<Vec<Vec<u8>>, sqlx::Error> {
+        sqlx::query(sql::STATS_CLEAR_LOCK)
+            .execute(&mut *self)
+            .await?;
+        sqlx::query_scalar(sql::STATS_TAKE_BACK)
+            .bind(chain_id)
+            .fetch_all(&mut *self)
+            .await
+    }
+
+    async fn correct_across(
+        &mut self,
+        chain_id: i64,
+        wallets: &[Vec<u8>],
+    ) -> Result<(), sqlx::Error> {
+        // Not a cached statement: after five runs Postgres may plan it once for
+        // ten wallets, and a nested loop over the days of a whole chain's.
+        let left: Vec<i64> = sqlx::query_scalar(sql::STATS_ACROSS_CORRECT)
+            .bind(chain_id)
+            .bind(wallets)
+            .persistent(false)
+            .fetch_all(&mut *self)
+            .await?;
+        sqlx::query(sql::STATS_ACROSS_EMPTY)
+            .bind(left)
+            .execute(&mut *self)
+            .await?;
         Ok(())
     }
 }

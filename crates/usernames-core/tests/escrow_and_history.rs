@@ -1644,8 +1644,8 @@ async fn a_transaction_on_a_chain_with_no_window_is_not_synced() {
 
 /// A rollback rebuilds its chain's projections before it takes the stats
 /// rollups' exclusive lock: another chain's window commits, its fold
-/// included, while the rollback is still in its replay. Break: clear the
-/// rollups before the replay, and the other chain waits for all of it.
+/// included, while the rollback is still in its replay. Break: take the
+/// rollups back before the replay, and the other chain waits for all of it.
 #[tokio::test]
 async fn another_chain_commits_while_a_rollback_replays() {
     const ROLLING: &str = "rollback replaying its journal";

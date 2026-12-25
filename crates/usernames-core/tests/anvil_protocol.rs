@@ -124,6 +124,7 @@ impl Followed {
             confirmations: 1,
             finality,
             finality_max_age: Duration::from_secs(30 * 60),
+            reorg_depth: 0,
             poll_interval: Duration::from_millis(20),
             max_block_range: 3,
             max_log_addresses: NonZeroUsize::MIN,

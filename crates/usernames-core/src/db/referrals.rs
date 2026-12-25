@@ -82,7 +82,18 @@ impl Window {
                     block: at.block,
                     log_index: at.log_index,
                 }),
-            _ => Ok(None),
+            NamesEvent::IdentityBound { .. }
+            | NamesEvent::HandlePublished { .. }
+            | NamesEvent::HandleUnpublished { .. }
+            | NamesEvent::HandleRetired { .. }
+            | NamesEvent::ProofVerifierConfigured { .. }
+            | NamesEvent::CeremonyBound { .. }
+            | NamesEvent::BindFeePaid { .. }
+            | NamesEvent::BindFeeSet { .. }
+            | NamesEvent::SourceFeeSet { .. }
+            | NamesEvent::SourceFeeRecipientSet { .. }
+            | NamesEvent::HandleRevealed { .. }
+            | NamesEvent::Referred { .. } => Ok(None),
         }
     }
 

@@ -34,6 +34,16 @@ pub const CLEAR_CHAIN: &str = include_str!("../../sql/clear_chain.sql");
 pub const ROLL_BACK_CHAIN: &str = include_str!("../../sql/roll_back_chain.sql");
 pub const JOURNAL_PAGE: &str = include_str!("../../sql/journal_page.sql");
 pub const RECORD_BLOCK: &str = include_str!("../../sql/record_block.sql");
+/// What a transaction records of the rows its writes replace.
+pub const UNDO_OFF: &str = include_str!("../../sql/undo_off.sql");
+pub const UNDO_RECORD: &str = include_str!("../../sql/undo_record.sql");
+pub const UNDO_DROP: &str = include_str!("../../sql/undo_drop.sql");
+/// A rollback by that undo, one statement after the other.
+pub const UNDO_COVERED: &str = include_str!("../../sql/undo_covered.sql");
+pub const UNDO_DELETE: &str = include_str!("../../sql/undo_delete.sql");
+pub const UNDO_PUT_BACK: &str = include_str!("../../sql/undo_put_back.sql");
+pub const UNDO_WALLETS: &str = include_str!("../../sql/undo_wallets.sql");
+pub const UNDO_FORGET: &str = include_str!("../../sql/undo_forget.sql");
 pub const KEPT_BLOCKS: &str = include_str!("../../sql/kept_blocks.sql");
 pub const WRITER_TRY_LOCK: &str = include_str!("../../sql/writer_try_lock.sql");
 pub const WRITER_LOCK: &str = include_str!("../../sql/writer_lock.sql");
@@ -186,6 +196,11 @@ pub const STATS_REFOLD: &str = include_str!("../../sql/stats_refold.sql");
 /// whose journals count those users again.
 pub const STATS_CLEAR: &str = include_str!("../../sql/stats_clear.sql");
 pub const STATS_REFOLDS: &str = include_str!("../../sql/stats_refolds.sql");
+/// One chain's own rollups, and the users across every chain corrected for
+/// the wallets it took back.
+pub const STATS_TAKE_BACK: &str = include_str!("../../sql/stats_take_back.sql");
+pub const STATS_ACROSS_CORRECT: &str = include_str!("../../sql/stats_across_correct.sql");
+pub const STATS_ACROSS_EMPTY: &str = include_str!("../../sql/stats_across_empty.sql");
 /// The bound handle nodes; the caller bounds them by a referral code's prefix
 /// and takes two.
 pub const REFERRAL_CODE_OWNER: &str = include_str!("../../sql/referral_code_owner.sql");

@@ -865,6 +865,12 @@ impl Prices {
         coins
     }
 
+    /// The quotes held from the computations before, those that value their
+    /// coins now, without asking the source.
+    pub(crate) fn held(&self) -> Quotes {
+        self.book().quotes()
+    }
+
     /// The chains the source lists now; when the list fails, the last list
     /// it gave, and before any, none.
     async fn chains(&self) -> ChainNames {

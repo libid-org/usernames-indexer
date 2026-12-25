@@ -104,6 +104,7 @@ impl Harness {
                     confirmations: 0,
                     finality: indexer::Finality::Count,
                     finality_max_age: Duration::from_secs(30 * 60),
+                    reorg_depth: 0,
                     poll_interval: Duration::from_millis(10),
                     max_block_range: 100,
                     max_log_addresses: NonZeroUsize::MIN,
@@ -129,7 +130,10 @@ impl Harness {
     /// Stop the loop and release the lease.
     async fn close(self) {
         self.cancel.cancel();
-        let _ = self.indexer.await;
+        self.indexer
+            .await
+            .expect("the loop ends")
+            .expect("the loop ends cleanly");
         self.lease.release().await.expect("the lease releases");
     }
 
