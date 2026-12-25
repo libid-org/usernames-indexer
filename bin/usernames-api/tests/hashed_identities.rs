@@ -129,6 +129,7 @@ impl Harness {
 
     /// Stop the loop and release the lease.
     async fn close(self) {
+        self.indexer.abort();
         self.cancel.cancel();
         self.indexer
             .await
