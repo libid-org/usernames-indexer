@@ -99,6 +99,8 @@ pub enum ChainId {
     IndexerLoopAWindowAsksOncePerMaxLogAddressesContracts = 43133,
     /// Indexer loop a deaf endpoint is left and the next session catches up.
     IndexerLoopADeafEndpointIsLeftAndTheNextSessionCatchesUp = 43141,
+    /// Indexer loop an unknown escrow topic stops the index before it.
+    IndexerLoopAnUnknownEscrowTopicStopsTheIndexBeforeIt = 43142,
     /// Anvil referrals chain a.
     AnvilReferralsChainA = 43145,
     /// Anvil referrals chain b.
@@ -172,6 +174,8 @@ pub enum ChainId {
     AnvilReorgBehindChain = 43194,
     /// Anvil reorg counted chain.
     AnvilReorgCountedChain = 43195,
+    /// Anvil source chain.
+    AnvilSourceChain = 43196,
     /// Campaign worked.
     CampaignWorked = 43201,
     /// Campaign self pay.

@@ -25,6 +25,7 @@ use crate::events::{
     EscrowEvent,
     EventKind,
     NamesEvent,
+    Source,
     UnknownKind,
     UnknownOutcome,
 };
@@ -91,6 +92,10 @@ pub struct EventColumns {
     pub referrer_platform: Option<B256>,
     pub share: Option<String>,
     pub outcome: Option<String>,
+    /// A deposit's or a forward's source: both set, or neither for none.
+    pub source_platform: Option<B256>,
+    pub source_id: Option<B256>,
+    pub source_fee: Option<String>,
     /// What a `BindFee` bind paid; `None` on every other row.
     pub paid: Option<String>,
 }
@@ -199,6 +204,8 @@ impl EventColumns {
                 round,
                 amount,
                 refundable_at,
+                source,
+                source_fee,
                 ..
             }) => Self {
                 token: Some(*token),
@@ -206,10 +213,20 @@ impl EventColumns {
                 round: text(round),
                 amount: text(amount),
                 refundable_at: Some(as_i64(*refundable_at, "refundableAt")?),
-                ..base
+                source_fee: text(source_fee),
+                ..Self::sourced(*source, base)
             },
             NamesEvent::BindFeeSet { fee } => Self {
                 amount: text(fee),
+                ..base
+            },
+            NamesEvent::SourceFeeSet { platform_id, fee } => Self {
+                platform_id: Some(*platform_id),
+                amount: text(fee),
+                ..base
+            },
+            NamesEvent::SourceFeeRecipientSet { recipient } => Self {
+                recipient: Some(*recipient),
                 ..base
             },
             // In the columns a bind's fee uses, beside the referrer's own.
@@ -242,6 +259,7 @@ impl EventColumns {
                 holder,
                 amount,
                 received,
+                source,
                 ..
             }) => Self {
                 token: Some(*token),
@@ -249,7 +267,7 @@ impl EventColumns {
                 holder: Some(*holder),
                 amount: text(amount),
                 received: text(received),
-                ..base
+                ..Self::sourced(*source, base)
             },
             NamesEvent::Escrow(EscrowEvent::Claimed {
                 token,
@@ -326,10 +344,33 @@ impl EventColumns {
             .bind(self.referrer_platform)
             .bind(&self.share)
             .bind(&self.outcome)
+            .bind(self.source_platform)
+            .bind(self.source_id)
+            .bind(&self.source_fee)
             .bind(&self.paid)
             .execute(&mut **tx)
             .await?;
         Ok(written.rows_affected() == 1)
+    }
+
+    /// `base` with `source`'s columns.
+    fn sourced(source: Option<Source>, base: Self) -> Self {
+        Self {
+            source_platform: source.map(|s| s.platform_id),
+            source_id: source.map(|s| s.id),
+            ..base
+        }
+    }
+
+    /// The source a deposit's or a forward's columns hold.
+    fn source(&self) -> Result<Option<Source>, JournalError> {
+        match (self.source_platform, self.source_id) {
+            (None, None) => Ok(None),
+            (platform_id, id) => Ok(Some(Source {
+                platform_id: self.need(platform_id, "source_platform")?,
+                id: self.need(id, "source_id")?,
+            })),
+        }
     }
 
     /// A column the kind carries.
@@ -427,6 +468,12 @@ impl TryFrom<&EventColumns> for NamesEvent {
                 round: row.number(&row.round, "round")?,
                 amount: row.number(&row.amount, "amount")?,
                 refundable_at: unsigned(row.refundable_at, "refundable_at")?,
+                source: row.source()?,
+                // An older indexer's deposit has none.
+                source_fee: match row.source_fee {
+                    Some(_) => row.number(&row.source_fee, "source_fee")?,
+                    None => U256::ZERO,
+                },
             }),
             EventKind::Forwarded => Self::Escrow(EscrowEvent::Forwarded {
                 handle_node: handle_node()?,
@@ -435,6 +482,7 @@ impl TryFrom<&EventColumns> for NamesEvent {
                 holder: holder()?,
                 amount: row.number(&row.amount, "amount")?,
                 received: row.number(&row.received, "received")?,
+                source: row.source()?,
             }),
             EventKind::Claimed => Self::Escrow(EscrowEvent::Claimed {
                 handle_node: handle_node()?,
@@ -473,6 +521,13 @@ impl TryFrom<&EventColumns> for NamesEvent {
             },
             EventKind::BindFeeSet => Self::BindFeeSet {
                 fee: row.number(&row.amount, "amount")?,
+            },
+            EventKind::SourceFeeSet => Self::SourceFeeSet {
+                platform_id: platform_id()?,
+                fee: row.number(&row.amount, "amount")?,
+            },
+            EventKind::SourceFeeRecipientSet => Self::SourceFeeRecipientSet {
+                recipient: recipient()?,
             },
         })
     }

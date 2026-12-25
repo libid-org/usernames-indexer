@@ -1,6 +1,6 @@
 [package]
 name = "usernames-core"
-version = "0.21.0"
+version = "0.21.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -44,6 +44,7 @@ url.workspace = true
 alloy = { workspace = true, features = ["rpc-types-anvil"] }
 usernames-core = { workspace = true, features = ["test-helpers"] }
 usernames-fixtures.workspace = true
+libid-contracts-pre-source.workspace = true
 libid-profiles.workspace = true
 http-body-util.workspace = true
 tower = { workspace = true, features = ["util"] }

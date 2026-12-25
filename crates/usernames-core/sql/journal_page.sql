@@ -6,6 +6,7 @@ SELECT block_number, log_index, tx_hash, block_time, kind, handle_node,
        recipient, round::text AS round, amount::text AS amount, released::text AS released,
        received::text AS received,
        refundable_at, referrer_node, referrer_platform, share::text AS share, outcome,
+       source_platform, source_id, source_fee::text AS source_fee,
        paid::text AS paid
 FROM names.events
 WHERE chain_id = $1 AND (block_number, log_index) > ($2, $3)

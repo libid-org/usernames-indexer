@@ -372,6 +372,8 @@ impl Payment for NamesEvent {
             round: U256::ZERO,
             amount,
             refundable_at: 1_800_000_000,
+            source: None,
+            source_fee: U256::ZERO,
         })
     }
 
@@ -383,6 +385,7 @@ impl Payment for NamesEvent {
             holder: HOLDER,
             amount,
             received: amount,
+            source: None,
         })
     }
 }
@@ -940,6 +943,8 @@ async fn totals_are_valued_at_the_served_prices() {
         AddressTotals {
             address: HOLDER,
             priced_at: Some(oldest),
+            // Other suites leave chains in this database.
+            behind: totals.behind.clone(),
             chains: vec![ChainTotals {
                 chain_id: CHAIN,
                 tokens: vec![
@@ -1001,6 +1006,8 @@ async fn a_listed_token_without_a_price_stays_in_the_totals() {
         AddressTotals {
             address: HOLDER,
             priced_at: None,
+            // Other suites leave chains in this database.
+            behind: totals.behind.clone(),
             chains: vec![ChainTotals {
                 chain_id: CHAIN,
                 tokens: vec![TokenTotals {

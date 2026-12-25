@@ -59,8 +59,12 @@ use serde::{
 };
 use tokio::{
     net::TcpListener,
-    sync::Mutex,
+    sync::{
+        watch,
+        Mutex,
+    },
     task::JoinHandle,
+    time::timeout,
 };
 use tower::ServiceExt;
 use url::Url;
@@ -102,6 +106,7 @@ use usernames_fixtures::{
     ChainId,
     Seed,
     Suite,
+    PATIENCE,
 };
 
 /// Covered: Alchemy reads it as [`NETWORK`].
@@ -293,7 +298,7 @@ struct ListedChain {
 
 /// What the server answers: Alchemy's pages by key (the first under
 /// `None`), whether Alchemy fails, how long a page waits, and the calls
-/// made.
+/// made, each announced on `called`.
 #[derive(Default)]
 struct Book {
     pages: HashMap<Option<String>, Page>,
@@ -301,6 +306,7 @@ struct Book {
     prices_down: bool,
     waits: HashMap<Option<String>, Duration>,
     calls: Vec<Call>,
+    called: watch::Sender<()>,
 }
 
 /// The book a server shares between its requests.
@@ -317,6 +323,7 @@ impl Shared for StdMutex<Book> {
         let mut book = self.lock().expect("the book");
         let page_key = call.asked.page_key.clone();
         book.calls.push(call);
+        book.called.send_replace(());
         let wait = book.waits.get(&page_key).copied();
         let page = (!book.failing)
             .then(|| book.pages.get(&page_key).cloned())
@@ -453,6 +460,14 @@ impl Upstream {
         let calls = std::mem::take(&mut book.calls);
         drop(book);
         calls
+    }
+
+    /// What hears of each call made from now on.
+    fn called(&self) -> watch::Receiver<()> {
+        let book = self.book.lock().expect("the book");
+        let called = book.called.subscribe();
+        drop(book);
+        called
     }
 
     /// A client of this server's Alchemy.
@@ -1426,8 +1441,14 @@ async fn a_joiner_whose_share_is_spent_keeps_the_cut_read() {
     upstream.wait(None, Duration::from_millis(300));
 
     let held = format!("{:#x}", wallet(0xD4));
+    let mut called = upstream.called();
     let (cut, joined) = tokio::join!(api.get(&held, &starter), async {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        // The read is under way once its page is asked for. Nothing announces
+        // the join itself: the page's wait leaves the time for it.
+        timeout(PATIENCE, called.changed())
+            .await
+            .expect("the page is asked for in time")
+            .expect("the server runs");
         api.get(&held, &joiner).await
     });
     assert!(!cut.answer().complete);

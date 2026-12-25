@@ -149,7 +149,7 @@ moves.
 | `GET /v1/escrow/refundable/{address}?before=&limit=` | What the address sent that nobody has claimed yet, each contribution with its `refundableAt`: when `refund` opens for it |
 | `GET /v1/escrow/handle/{platform}/{handle}?before=&limit=` | What a handle holds, token by token, and its holder; `/v1/escrow/node/{node}` by node |
 | `GET /v1/escrow/unclaimed?token=0x…&before=&limit=` | Every slot still holding something, bound or not: token by token, descending, the largest amount first within each |
-| `GET /v1/escrow/totals/{address}` | Unclaimed totals per chain and token, unpaged: `claimable`, what `claim` pays the address now, and `awaiting`, what binding its handles on that chain makes claimable, each the sum of the matching list, and on the coin `referrals`, the referral shares the escrow holds inside each. Only each chain's own coin, the `STATS_LISTED_TOKENS` and the other tokens `/v1/stats` prices are summed, so a spam token anyone can deposit cannot grow the answer or the read; the paged lists show every token. Each `amount` (a decimal string, which may pass a `uint256`) carries `value` and `usd` when priced, the token its `decimals` and, for the chain's own coin or a `STATS_LISTED_TOKENS` token, its `symbol`, each chain its USD sums and the answer theirs across chains, at the `pricedAt` the escrow lists name. A chain or token where nothing is held is absent; the coin comes first. An unpriced token carries its raw `amount` alone, without `symbol`, `decimals`, `value` and `usd`, so a client takes a listed token's decimals from its own token list; the USD sums leave it out |
+| `GET /v1/escrow/totals/{address}` | Unclaimed totals per chain and token, unpaged: `claimable`, what `claim` pays the address now, and `awaiting`, what binding its handles on that chain makes claimable, each the sum of the matching list, and on the coin `referrals`, the referral shares the escrow holds inside each. Only each chain's own coin, the `STATS_LISTED_TOKENS` and the other tokens `/v1/stats` prices are summed, so a spam token anyone can deposit cannot grow the answer or the read; the paged lists show every token. Each `amount` (a decimal string, which may pass a `uint256`) carries `value` and `usd` when priced, the token its `decimals` and, for the chain's own coin or a `STATS_LISTED_TOKENS` token, its `symbol`, each chain its USD sums and the answer theirs across chains, at the `pricedAt` the escrow lists name. A chain or token where nothing is held is absent; the coin comes first. An unpriced token carries its raw `amount` alone, without `symbol`, `decimals`, `value` and `usd`, so a client takes a listed token's decimals from its own token list; the USD sums leave it out. `behind` lists the chains whose index is not current, by the rule of `stale` below: what they hold may be missing here or already claimed |
 | `GET /v1/balances/{address}` | What the address holds now on every chain the store holds, read from Alchemy's Token Balances By Wallet in one call across the `BALANCES_NETWORKS`: per chain, its coin (EIP-7528 `0xEeee…EEeE`) first, then by token, the `STATS_LISTED_TOKENS` and the other tokens `/v1/stats` prices; any other token and a zero balance are left out, and a listed token keeps its place without `value` and `usd` while it has no price. Each `balance` is token units as a decimal string; a priced token also carries its `decimals`, and `value` and `usd` at `pricedAt`, and for the chain's own coin or a `STATS_LISTED_TOKENS` token its `symbol`, and an unpriced one, a listed token while the price source is down included, carries none of them, so a client takes a listed token's decimals from its own token list. Each chain's `status` is `ok`, `failed` (the call or its network failed; a page error naming no covered network fails every covered one, a row or page error labelled with a network no configured one has fails each covered network no row named, and a token two rows give different balances fails its network), `notCovered` (no network for it) or `unavailable` (no key, or the budget is spent, so nothing was called); the answer is 200 for any address. `complete` is false when pages were left unread; when true, an absent coin or listed token on an `ok` chain is zero, and on a chain that is not `ok` an absent token is unknown. The address is `0x` and 40 hex digits, any case, else 400 `invalid_address`. An answer whose every chain is `ok` or `notCovered`, read to its last page or to `BALANCES_MAX_PAGES`, is served from the process's cache for `BALANCES_CACHE_TTL` with `Cache-Control: public, max-age=<seconds>`; any other is `no-store`. One address is read once however many ask while it is read. Alchemy receives the address, the network names and the cluster's address, never a visitor's header |
 | `GET /v1/stats` | Users (wallets that linked, sent through the escrow or claimed, but no chain's referral splitter in its sends on that chain, whose share deposits and forwards still count as such) and new users across every chain, a wallet counted once, in total. `total.accounts` gives each platform's accounts: distinct id nodes ever bound on any chain, so one account bound on two chains, or renamed, is one; it reads `names.ids` whole, a row per chain and account ever bound, once per computation. Per chain, in total: users, links and live handles per platform, registration fees, escrow deposits, forwards, claims and refunds, and onboarding claims (deposits to a handle nobody held, claimed after its holder linked). Token movements are listed per token for the chain's own coin and every token DefiLlama prices with confidence, and together under `other` for every other token, with a count only. Fees are listed per receiver for the `STATS_FEE_RECEIVERS`, and together under `other` for every other receiver, with a count and an amount: every fee is paid in the chain's own coin, and a bind may name any receiver. `feeIncome` gives the fees the deployment collected and the referrers' shares of them, each a count and a sum in the chain's coin: `collected`, every fee paid to a `STATS_FEE_RECEIVERS` receiver or to one of the chain's referral splitters at or after its start, listed or not, gross and counted once; `forwarded` and `escrowed`, the paid referral shares the escrow forwarded to the referrer's holder or held for its node at the bind, claimed since or not. What the deployment kept is `collected` less both. `awaitingClaim` is the escrowed shares still held now. On a chain without a splitter the shares are zero. Amounts are token units as decimal strings; a priced token also carries its decimals, the amount after decimals and its USD value, the chain's own coin and each `STATS_LISTED_TOKENS` token its symbol too, and each list its USD sum, all valued at the prices of `pricedAt`. `total.payments` sums deposits and forwards across chains in USD and counts those in unpriced tokens; `total.feeIncome` sums `collected`, and `forwarded` with `escrowed` as `shared`, in USD at each chain coin's price, and counts the fees and shares on chains whose coin is unpriced. Each USD figure truncates to the cent on its own, so a sum can differ from its parts by a cent or two. It reads the rollups' totals, never the journal or the days, and the held referral shares through their partial index, and asks the price source for each chain's coin, the `STATS_LISTED_TOKENS`, the tokens priced before and the 40 most moved others: its work grows with chains, platforms, the tokens the escrow saw and named receivers, and with the live handles and the accounts ever bound, not with events or days. One computation is served for `STATS_TTL`, stopped by the database after `STATS_DEADLINE`; `computedAt` says when it was taken. After a failed computation, requests answer 503 `stats_backing_off` at once for `STATS_DEADLINE`, and the first one after that computes again. It answers one row per chain and platform, platform in `total.accounts`, named receiver, named token and flow, and one `other` per chain for fees and per chain and flow |
 | `GET /v1/stats/days?chain=&before=&limit=` | The same counts per UTC day, newest first, for a chart: users and new users across every chain, or with `chain` that chain's day by day activity, its `feeIncome` included (a fee and its share on the bind's day; `awaitingClaim` is in the totals alone), tokens named and valued as in the `/v1/stats` answer being served, at its `pricedAt`. It needs that answer, so for `STATS_DEADLINE` after a failed computation it answers 503 `stats_backing_off` too. A day with nothing recorded is absent. `limit` defaults to 30, at most 366; `next` is the `before` of the next page. Read per request from the rollups, one index search per day and measure however many keys it names, with its own `computedAt`: a page answers at most `limit` days, each with one row per platform, named receiver, named token and flow, and one `other` for fees and per flow; across chains, two numbers per day. The day's events are `/v1/history/chain/{chain}?day=` |
@@ -167,18 +167,23 @@ Every read spans every chain the store holds, and every result carries its
 or contracts is configured on the API: the indexers wrote it.
 
 **Protocol values.** Each chain in `/v1/status` carries what its contracts
-answer about binding there, all read at one block, `protocolBlock`: the
-registry's `operationDomain`, `nodeKeyed` and `proofVerifier`, the
-splitter's `bindFee` and `shareBps`, and per platform (`platform`,
-`platformId`) `acceptsBindings`, the `verifier` in the Proof Verifier's
-slot 1, `quote` (the registry's `quoteBind`: the Notary Fees a bind
-forwards), `proofLifetime` in seconds, and the `notaryService` and its
-`notaryFee`, or the `jwtRoots` list of a signed-token platform. A value
-whose view reverted, or whose contract is unset, is absent. The indexer
-reads them through Multicall3 once a catch-up reaches its target, after it
-starts and after a window that logged a change to one (a fee, a share, a
-verifier slot, trust or JWT roots, a Notary Service's fee or keys, the
-Proof Verifier, an upgrade). A failed read is tried again on the next
+answer about binding and paying there, all read at one block,
+`protocolBlock`: the registry's `operationDomain`, `nodeKeyed` and
+`proofVerifier`, the splitter's `bindFee` and `shareBps`, the escrow's
+`sourceFeeRecipient`, and per platform (`platform`, `platformId`)
+`acceptsBindings`, the `verifier` in the Proof Verifier's slot 1, `quote`
+(the registry's `quoteBind`: the Notary Fees a bind forwards),
+`proofLifetime` in seconds, the `notaryService` and its `notaryFee`, or the
+`jwtRoots` list of a signed-token platform, and `sourceFee`, what a deposit
+whose source is on the platform pays the escrow on top of its amount (`"0"`
+while unset), for the platforms the indexer knows. A value whose view
+reverted, or whose contract is unset, is absent. The indexer reads them
+through Multicall3 once a catch-up reaches its target, after it starts and
+after a window that logged a change to one (a fee, a share, a verifier slot,
+trust or JWT roots, a Notary Service's fee or keys, the Proof Verifier, a
+source fee or its recipient, an upgrade). The escrow's `source_fee_set` and
+`source_fee_recipient_set` events are in the chain's history too, the only
+place a fee for another source platform shows. A failed read is tried again on the next
 catch-up; after a change it withdraws the values, so `protocolBlock` and
 every value answer null until a read succeeds.
 
@@ -194,6 +199,26 @@ at all. Each entry carries the event in `event`, tagged by `kind`
 handle it concerns. Amounts and rounds are `uint256` decimal strings; the
 chain's own coin is the EIP-7528 token `0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE`.
 Anybody can deposit a token they wrote, so show the tokens you recognize.
+
+A `deposited` or `forwarded` event carries `source`, the post the sender
+says it pays for, as the log gave it: `{ "platform", "platformId", "id" }`.
+`platform` is the short key (`"x"`) when this build knows the id, else
+`null`; `platformId` and `id` are 32-byte 0x-hex, the platform id and the
+raw post id (a numeric id is the big-endian integer, text is left-aligned
+and zero-padded). It is `null` when
+the log carried `(0, 0)`, and for a deposit the escrow logged before it
+logged a source; the indexer decodes both shapes of the two events. The
+libID spec's per-platform template makes the link, and the API builds none:
+show no link for a platform the spec does not define, or an id that does not
+match its platform's format. Anybody can log any pair: for a 1-wei deposit
+on a source platform with no fee, or to a held handle, which gets the fee
+back; otherwise for 1 wei plus that platform's `sourceFee`.
+
+A `deposited` event also carries `sourceFee`, the log's `fee`: what the
+sender paid the escrow for the source, in the chain's own coin and apart from
+`amount`, as a decimal string. It is `"0"` without a source, while the
+escrow's fee is 0, and for a deposit logged before the fee. A `forwarded`
+event has none: the escrow returns the fee of a deposit it pays through.
 
 Every escrow amount (claimable, awaiting, refundable, a handle's and the
 unclaimed list) of a token `/v1/stats` prices also carries its `decimals`,
@@ -254,7 +279,8 @@ and `stale` the 503 of a request for one chain (`?chain=`, or the chain in
 its path) whose index the ENS gateway would refuse: its indexer's report
 expired, it trails the target by more than `ENS_MAX_LAG_BLOCKS`, or it cannot
 say. A request across chains answers from every chain however current,
-each entry naming its chain; `/v1/status` gives each chain's lag. `/health`
+each entry naming its chain; the escrow totals name the chains that are not
+in `behind`, and `/v1/status` gives each chain's lag. `/health`
 and `/v1/status` never answer `stale`. `stats_backing_off` is the 503 for `STATS_DEADLINE` after a failed
 `/v1/stats` computation, and `busy` the 503 of a request still unanswered at `REQUEST_TIMEOUT` or of a read the database stopped at its statement timeout or a `/v1/stats` computation's `STATS_DEADLINE`;
 bad input is `invalid_platform`, `invalid_address`, `invalid_node`,
@@ -394,6 +420,7 @@ nobody used:
       "operationDomain": null,
       "nodeKeyed": null,
       "shareBps": null,
+      "sourceFeeRecipient": null,
       "platforms": []
     }
   ]
@@ -602,7 +629,9 @@ chain; a second deployment can share the database):
   what the histories list: one typed column per event parameter, set for the
   kinds that carry it, and the handle node the event concerns, which a handle
   history reads. It holds no handle text: a disclosure's text is in
-  `handle_nodes` alone. `CeremonyBound` and `BindFeePaid` have no projection of
+  `handle_nodes` alone. A deposit's or a forward's `source_platform` and
+  `source_id` are both NULL for no source; a deposit's `source_fee` is 0
+  then. `CeremonyBound` and `BindFeePaid` have no projection of
   their own: nothing resolves by which client authenticated a binding or what
   fee it paid
 - `ids` — mirrors `idBindings` + `handleNodeById`: id node → holder, current
@@ -752,6 +781,28 @@ opening comment predates this rule; its bytes stay as released databases
 applied them. To reuse a refused database instead, stop every process on it
 and run `DROP SCHEMA names CASCADE; DROP TABLE _sqlx_migrations;` first; that
 keeps `pg_trgm`, which a least-privilege role cannot create.
+
+A release that reads a new HandleEscrow event shape goes out before the
+escrow's proxy is upgraded to the code that logs it: deploy it, let every
+chain catch up, then upgrade the escrow. An older indexer would skip the new
+events, and this one stops at an escrow topic it does not read: the window
+fails, `/v1/status` shows it as `lastWindowError`, and the cursor stays
+before the log until an indexer that reads it runs. The release whose
+deposits carry a `source` and its fee adds migration `008`, taken in place
+with no replay: a deposit indexed before it, or after it by an older
+indexer, reads as one with no source and a source fee of 0, as its log was,
+and a chain's `protocolBlock` and protocol values answer null until its
+first read on this release. Once the escrow runs that code, every
+`Deposited` and `Forwarded` it logs has the new shape, with a source or
+without, and its source fee settings are new events too. If the escrow's
+`Upgraded` to it is at or below a chain's cursor when the older indexer
+stops, that indexer skipped any logs of the new shape. Nothing checks this:
+before the new indexer first runs on a chain whose escrow is already
+upgraded, compare the block of the escrow's `Upgraded` log with the chain's
+`lastIndexedBlock` on `/v1/status`. At or below it, index the chain into a
+new database with a full replay, which takes as long as the first index
+did. The indexer reads
+escrow logs from libid-contracts 0.21 on: a log in an older shape stops it.
 
 Probes belong to the API: `GET /health` for liveness; for readiness gate on
 the status code of `GET /v1/status`, which is 200 whenever the database

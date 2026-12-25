@@ -47,21 +47,25 @@ pub(crate) async fn totals(
     ApiPath(address): ApiPath<String>,
 ) -> Result<Json<AddressTotals>, ApiError> {
     let address = address.parse_address()?;
-    state.synced(None).await?;
+    // Before the sums: a chain that catches up in between is named, never
+    // the other way round.
+    let behind = state.behind().await?;
     let quotes = state.quotes().await;
     let rows = state
         .store
         .escrow_totals(address, &state.kept_tokens(&quotes))
         .await?;
-    AddressTotals::of(address, rows, &quotes).map(Json)
+    AddressTotals::of(address, rows, &quotes, behind).map(Json)
 }
 
 impl AddressTotals {
-    /// `rows`, by chain and token, valued at `quotes`.
+    /// `rows`, by chain and token, valued at `quotes`, with the chains
+    /// `behind`.
     fn of(
         address: Address,
         rows: Vec<TotalsRow>,
         quotes: &Quotes,
+        behind: Vec<i64>,
     ) -> Result<Self, ApiError> {
         let mut chains: BTreeMap<i64, Vec<TokenTotals>> = BTreeMap::new();
         for row in rows {
@@ -83,6 +87,7 @@ impl AddressTotals {
             address,
             priced_at: quotes.taken_at(),
             chains,
+            behind,
             usd,
         })
     }
