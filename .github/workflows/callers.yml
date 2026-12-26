@@ -1,0 +1,18 @@
+name: Callers
+
+# Makes the index of who calls whom at the newest state of the main branch and at the head of each pull request that is
+# ready, which `co callers` answers from. No merge waits for it.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+# The called workflow stops an older run by itself. A `concurrency` here with its group would make the run wait for itself.
+jobs:
+  callers:
+    # It gets no secret: it builds and runs a program from the main branch of that repository.
+    uses: xgreenx/co/.github/workflows/callers.yml@main
