@@ -68,6 +68,7 @@ use usernames_core::{
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
+    Account,
     ChainId,
     Entries,
     Events,
@@ -450,7 +451,10 @@ async fn a_handle_collects_before_its_bind_and_its_holder_claims_after() {
     // Bob binds @bob_1 unlisted: what is held is his to claim, under the
     // text the deposit disclosed.
     suite
-        .apply_tx(5, NamesEvent::bind(bob, X, "222", "bob_1", 5_000, false))
+        .apply_tx(
+            5,
+            NamesEvent::bind(bob, Account(X, "222", "bob_1"), 5_000, false),
+        )
         .await;
     let bobs: AddressAmounts = suite
         .get(&format!("/v1/escrow/claimable/{bob}"))
@@ -641,9 +645,9 @@ async fn the_totals_sum_the_claimable_coin_and_leave_out_unnamed_tokens() {
         .apply_tx(
             2,
             [
-                NamesEvent::bind(bob, X, "701", "bob_t1", 5_000, false),
-                NamesEvent::bind(bob, X, "702", "bob_t2", 5_000, false),
-                NamesEvent::bind(carol, X, "703", "carol_t", 5_000, false),
+                NamesEvent::bind(bob, Account(X, "701", "bob_t1"), 5_000, false),
+                NamesEvent::bind(bob, Account(X, "702", "bob_t2"), 5_000, false),
+                NamesEvent::bind(carol, Account(X, "703", "carol_t"), 5_000, false),
             ]
             .concat(),
         )
@@ -794,10 +798,16 @@ async fn every_escrow_list_pages_by_cursor_without_gaps_or_repeats() {
         }
     }
     suite
-        .apply_tx(20, NamesEvent::bind(bob, X, "1", "p1", 1_000, false))
+        .apply_tx(
+            20,
+            NamesEvent::bind(bob, Account(X, "1", "p1"), 1_000, false),
+        )
         .await;
     suite
-        .apply_tx(21, NamesEvent::bind(bob, X, "2", "p2", 1_000, false))
+        .apply_tx(
+            21,
+            NamesEvent::bind(bob, Account(X, "2", "p2"), 1_000, false),
+        )
         .await;
 
     let path = format!("/v1/escrow/claimable/{bob}");
@@ -886,17 +896,29 @@ async fn a_bind_names_what_it_took_and_from_whom() {
 
     // The platform recycled @kim to another account, which Bob proves.
     suite
-        .apply_tx(1, NamesEvent::bind(alice, X, "111", "kim", 1_000, false))
+        .apply_tx(
+            1,
+            NamesEvent::bind(alice, Account(X, "111", "kim"), 1_000, false),
+        )
         .await;
     suite
-        .apply_tx(2, NamesEvent::bind(bob, X, "222", "kim", 2_000, false))
+        .apply_tx(
+            2,
+            NamesEvent::bind(bob, Account(X, "222", "kim"), 2_000, false),
+        )
         .await;
     // Carol's account moves to Dave's address, handle and all.
     suite
-        .apply_tx(3, NamesEvent::bind(carol, X, "333", "carol", 3_000, false))
+        .apply_tx(
+            3,
+            NamesEvent::bind(carol, Account(X, "333", "carol"), 3_000, false),
+        )
         .await;
     suite
-        .apply_tx(4, NamesEvent::bind(dave, X, "333", "carol", 4_000, false))
+        .apply_tx(
+            4,
+            NamesEvent::bind(dave, Account(X, "333", "carol"), 4_000, false),
+        )
         .await;
 
     let history: AddressHistory = suite
@@ -939,13 +961,21 @@ async fn a_retired_handle_is_in_the_history_of_the_address_that_held_it() {
     // Alice binds @kim1, disclosing it, then renames to @kim2: her bind
     // retires @kim1 and withdraws her name for it.
     suite
-        .apply_tx(1, NamesEvent::bind(alice, X, "777", "kim1", 1_000, true))
+        .apply_tx(
+            1,
+            NamesEvent::bind(alice, Account(X, "777", "kim1"), 1_000, true),
+        )
         .await;
     let mut rename = vec![
         NamesEvent::retire(X, "kim1", alice),
         NamesEvent::unpublish(alice),
     ];
-    rename.extend(NamesEvent::bind(alice, X, "777", "kim2", 2_000, true));
+    rename.extend(NamesEvent::bind(
+        alice,
+        Account(X, "777", "kim2"),
+        2_000,
+        true,
+    ));
     suite.apply_tx(2, rename).await;
     // The account moves to Bob's address and renames to @kim3, unlisted:
     // @kim2 retires from Alice, and her name for it goes.
@@ -953,7 +983,12 @@ async fn a_retired_handle_is_in_the_history_of_the_address_that_held_it() {
         NamesEvent::retire(X, "kim2", alice),
         NamesEvent::unpublish(alice),
     ];
-    to_bob.extend(NamesEvent::bind(bob, X, "777", "kim3", 3_000, false));
+    to_bob.extend(NamesEvent::bind(
+        bob,
+        Account(X, "777", "kim3"),
+        3_000,
+        false,
+    ));
     suite.apply_tx(3, to_bob).await;
 
     let (holder, held, moved) = (
@@ -1020,7 +1055,7 @@ async fn a_bind_fee_is_in_the_payers_history_under_the_handle_it_bought() {
     let (alice, app) = (Address::repeat_byte(0xA1), Address::repeat_byte(0xFE));
     let digest = B256::repeat_byte(0xD1);
     // One bind's transaction: the binding, its ceremony, its fee.
-    let mut tx = NamesEvent::bind(alice, X, "111", "ann_1", 1_000, false);
+    let mut tx = NamesEvent::bind(alice, Account(X, "111", "ann_1"), 1_000, false);
     tx.extend([
         NamesEvent::CeremonyBound {
             authorization_digest: digest,
@@ -1071,7 +1106,10 @@ async fn an_unpublish_concerns_the_handle_it_withdrew() {
     let suite = Suite::open(&SUITE, CHAIN).await;
     let alice = Address::repeat_byte(0xA1);
     suite
-        .apply_tx(1, NamesEvent::bind(alice, X, "111", "ann_1", 1_000, true))
+        .apply_tx(
+            1,
+            NamesEvent::bind(alice, Account(X, "111", "ann_1"), 1_000, true),
+        )
         .await;
     suite.apply(2, NamesEvent::unpublish(alice)).await;
 
@@ -1100,7 +1138,10 @@ async fn an_unpublish_with_nothing_published_concerns_no_handle() {
     let suite = Suite::open(&SUITE, CHAIN).await;
     let alice = Address::repeat_byte(0xA1);
     suite
-        .apply_tx(1, NamesEvent::bind(alice, X, "111", "ann_1", 1_000, false))
+        .apply_tx(
+            1,
+            NamesEvent::bind(alice, Account(X, "111", "ann_1"), 1_000, false),
+        )
         .await;
     suite.apply(2, NamesEvent::unpublish(alice)).await;
 
@@ -1139,7 +1180,12 @@ async fn a_handle_nothing_was_sent_to_holds_nothing() {
     suite
         .apply_tx(
             1,
-            NamesEvent::bind(Address::repeat_byte(1), X, "1", "somebody", 1_000, false),
+            NamesEvent::bind(
+                Address::repeat_byte(1),
+                Account(X, "1", "somebody"),
+                1_000,
+                false,
+            ),
         )
         .await;
     let held: HandleAmounts = suite.get("/v1/escrow/handle/x/nobody").await.answer();
@@ -1159,7 +1205,12 @@ async fn an_empty_page_still_names_the_handle_it_is_about() {
     suite
         .apply_tx(
             1,
-            NamesEvent::bind(Address::repeat_byte(1), X, "1", "alice", 1_000, true),
+            NamesEvent::bind(
+                Address::repeat_byte(1),
+                Account(X, "1", "alice"),
+                1_000,
+                true,
+            ),
         )
         .await;
     let held: HandleAmounts = suite
@@ -1328,9 +1379,12 @@ async fn a_ceremony_and_a_fee_take_only_their_own_transactions_bind() {
         block_time: 1_700_000_001,
     };
     let mut window = suite.writer.begin_window().await.expect("a window");
-    for (log_index, event) in
-        (0u64..).zip(NamesEvent::bind(alice, X, "111", "ann_1", 1_000, true))
-    {
+    for (log_index, event) in (0u64..).zip(NamesEvent::bind(
+        alice,
+        Account(X, "111", "ann_1"),
+        1_000,
+        true,
+    )) {
         window
             .apply(&event, &at(log_index, 0x0A))
             .await
@@ -1401,7 +1455,10 @@ async fn a_claim_opens_the_next_round() {
         .apply(1, NamesEvent::deposited("r1", NATIVE, carol, 10))
         .await;
     suite
-        .apply_tx(2, NamesEvent::bind(bob, X, "222", "r1", 1_000, false))
+        .apply_tx(
+            2,
+            NamesEvent::bind(bob, Account(X, "222", "r1"), 1_000, false),
+        )
         .await;
     let claim = NamesEvent::Escrow(EscrowEvent::Claimed {
         handle_node: node("r1"),
@@ -1416,7 +1473,7 @@ async fn a_claim_opens_the_next_round() {
     // Bob's account moves to another handle, which retires @r1: a deposit to
     // it is escrowed again, under the round the claim opened.
     let mut rename = vec![NamesEvent::retire(X, "r1", bob)];
-    rename.extend(NamesEvent::bind(bob, X, "222", "r2", 2_000, false));
+    rename.extend(NamesEvent::bind(bob, Account(X, "222", "r2"), 2_000, false));
     suite.apply_tx(4, rename).await;
     let next = NamesEvent::Escrow(EscrowEvent::Deposited {
         handle_node: node("r1"),
@@ -1542,7 +1599,10 @@ async fn a_transaction_answers_the_escrow_payments_it_logged() {
     let suite = Suite::open(&SUITE, CHAIN).await;
     let (bob, carol) = (Address::repeat_byte(0xB0), Address::repeat_byte(0xC0));
     suite
-        .apply_tx(1, NamesEvent::bind(bob, X, "1", "bob_1", 1_000, false))
+        .apply_tx(
+            1,
+            NamesEvent::bind(bob, Account(X, "1", "bob_1"), 1_000, false),
+        )
         .await;
     // One transaction pays a handle nobody holds and one Bob holds, between
     // a reveal that is no payment.
@@ -1663,7 +1723,7 @@ async fn another_chain_commits_while_a_rollback_replays() {
     rolling
         .apply_tx(
             1,
-            NamesEvent::bind(sender, X, "1", "rolled_kept", 1_000, true),
+            NamesEvent::bind(sender, Account(X, "1", "rolled_kept"), 1_000, true),
         )
         .await;
     rolling

@@ -271,6 +271,11 @@ impl Reads for PgPool {
     }
 }
 
+/// An account on a platform: the platform, the account's id there, and the
+/// handle it goes by.
+#[derive(Debug, Clone, Copy)]
+pub struct Account<'a>(pub KnownPlatform, pub &'a str, pub &'a str);
+
 /// The events the contracts emit, as the suites write them.
 pub trait Events: Sized {
     /// A bind's events, as the contract emits them: `IdentityBound`, and
@@ -278,9 +283,7 @@ pub trait Events: Sized {
     /// `HandleRevealed` and `HandlePublished`.
     fn bind(
         holder: Address,
-        platform: KnownPlatform,
-        id: &str,
-        handle: &str,
+        account: Account<'_>,
         observed_at: u64,
         disclosed: bool,
     ) -> Vec<Self>;
@@ -302,9 +305,7 @@ pub trait Events: Sized {
 impl Events for NamesEvent {
     fn bind(
         holder: Address,
-        platform: KnownPlatform,
-        id: &str,
-        handle: &str,
+        Account(platform, id, handle): Account<'_>,
         observed_at: u64,
         disclosed: bool,
     ) -> Vec<Self> {

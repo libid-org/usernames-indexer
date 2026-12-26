@@ -74,6 +74,7 @@ use usernames_core::{
 };
 use usernames_fixtures::{
     database_url,
+    Account,
     ChainId,
     Events,
     IdNode,
@@ -266,9 +267,7 @@ impl Seeded for ChainWriter {
             1,
             NamesEvent::bind(
                 Address::repeat_byte(1),
-                KnownPlatform::X,
-                "1",
-                "alice",
+                Account(KnownPlatform::X, "1", "alice"),
                 1,
                 true,
             ),
@@ -285,7 +284,10 @@ async fn bind_resolves_all_three_directions() {
     let x = KnownPlatform::X;
     let alice = Address::repeat_byte(0xA1);
     writer
-        .apply_tx(1, NamesEvent::bind(alice, x, "111", "alice_1", 1000, true))
+        .apply_tx(
+            1,
+            NamesEvent::bind(alice, Account(x, "111", "alice_1"), 1000, true),
+        )
         .await;
 
     let resolved: HandleResolution = chains
@@ -335,14 +337,22 @@ async fn rename_retires_the_previous_handle() {
     let x = KnownPlatform::X;
     let alice = Address::repeat_byte(0xA1);
     writer
-        .apply_tx(1, NamesEvent::bind(alice, x, "111", "alice_1", 1000, true))
+        .apply_tx(
+            1,
+            NamesEvent::bind(alice, Account(x, "111", "alice_1"), 1000, true),
+        )
         .await;
     // The rename's bind retires alice_1 and withdraws its name first.
     let mut rename = vec![
         NamesEvent::retire(x, "alice_1", alice),
         NamesEvent::unpublish(alice),
     ];
-    rename.extend(NamesEvent::bind(alice, x, "111", "alice_2", 2000, true));
+    rename.extend(NamesEvent::bind(
+        alice,
+        Account(x, "111", "alice_2"),
+        2000,
+        true,
+    ));
     writer.apply_tx(2, rename).await;
 
     // The code is the machine-readable half: a UI renders "retired"
@@ -387,10 +397,16 @@ async fn takeover_repoints_the_handle_and_orphans_the_old_id() {
     // the same handle... then the platform recycles the name to Bob's
     // account, and Bob proves it with a fresher observation.
     writer
-        .apply_tx(1, NamesEvent::bind(alice, x, "111", "popular", 1000, false))
+        .apply_tx(
+            1,
+            NamesEvent::bind(alice, Account(x, "111", "popular"), 1000, false),
+        )
         .await;
     writer
-        .apply_tx(2, NamesEvent::bind(bob, x, "222", "popular", 2000, false))
+        .apply_tx(
+            2,
+            NamesEvent::bind(bob, Account(x, "222", "popular"), 2000, false),
+        )
         .await;
 
     // The handle resolves to Bob now, paired with Bob's id.
@@ -440,10 +456,18 @@ async fn a_takeover_keeps_the_disclosed_text() {
 
     // (a) Tom discloses @lee1; Uma's account takes it, unlisted.
     writer
-        .apply_tx(1, NamesEvent::bind(tom, x, "555", "lee1", 1_000, true))
+        .apply_tx(
+            1,
+            NamesEvent::bind(tom, Account(x, "555", "lee1"), 1_000, true),
+        )
         .await;
     let mut takeover = vec![NamesEvent::unpublish(tom)];
-    takeover.extend(NamesEvent::bind(uma, x, "556", "lee1", 2_000, false));
+    takeover.extend(NamesEvent::bind(
+        uma,
+        Account(x, "556", "lee1"),
+        2_000,
+        false,
+    ));
     writer.apply_tx(2, takeover).await;
     let resolved: HandleResolution = chains
         .pool
@@ -468,10 +492,18 @@ async fn a_takeover_keeps_the_disclosed_text() {
     // (b) Tom discloses @lee2; Val's account takes it, disclosing it again:
     // still one disclosure.
     writer
-        .apply_tx(3, NamesEvent::bind(tom, x, "555", "lee2", 3_000, true))
+        .apply_tx(
+            3,
+            NamesEvent::bind(tom, Account(x, "555", "lee2"), 3_000, true),
+        )
         .await;
     let mut takeover = vec![NamesEvent::unpublish(tom)];
-    takeover.extend(NamesEvent::bind(val, x, "557", "lee2", 4_000, true));
+    takeover.extend(NamesEvent::bind(
+        val,
+        Account(x, "557", "lee2"),
+        4_000,
+        true,
+    ));
     writer.apply_tx(4, takeover).await;
     let resolved: HandleResolution = chains
         .pool
@@ -516,10 +548,16 @@ async fn publishing_another_name_keeps_the_one_it_replaces_disclosed() {
     let x = KnownPlatform::X;
     let (alice, bob) = (Address::repeat_byte(0xD1), Address::repeat_byte(0xD2));
     writer
-        .apply_tx(1, NamesEvent::bind(alice, x, "71", "kim", 1_000, true))
+        .apply_tx(
+            1,
+            NamesEvent::bind(alice, Account(x, "71", "kim"), 1_000, true),
+        )
         .await;
     writer
-        .apply_tx(2, NamesEvent::bind(alice, x, "72", "lee", 2_000, false))
+        .apply_tx(
+            2,
+            NamesEvent::bind(alice, Account(x, "72", "lee"), 2_000, false),
+        )
         .await;
     writer
         .apply_tx(3, NamesEvent::publish(alice, x, "lee"))
@@ -533,7 +571,10 @@ async fn publishing_another_name_keeps_the_one_it_replaces_disclosed() {
     // Bob's account takes kim, unlisted: Alice's name is lee, so the bind
     // withdraws nothing on chain.
     writer
-        .apply_tx(4, NamesEvent::bind(bob, x, "71", "kim", 3_000, false))
+        .apply_tx(
+            4,
+            NamesEvent::bind(bob, Account(x, "71", "kim"), 3_000, false),
+        )
         .await;
     let resolved: HandleResolution = chains
         .pool
@@ -570,7 +611,10 @@ async fn a_withdrawn_name_is_no_longer_published_but_still_shows() {
     let x = KnownPlatform::X;
     let alice = Address::repeat_byte(0xA1);
     writer
-        .apply_tx(1, NamesEvent::bind(alice, x, "111", "alice_1", 1000, true))
+        .apply_tx(
+            1,
+            NamesEvent::bind(alice, Account(x, "111", "alice_1"), 1000, true),
+        )
         .await;
     // A rename retires the old handle and withdraws the name it published,
     // before the new, unlisted bind.
@@ -578,7 +622,12 @@ async fn a_withdrawn_name_is_no_longer_published_but_still_shows() {
         NamesEvent::retire(x, "alice_1", alice),
         NamesEvent::unpublish(alice),
     ];
-    rename.extend(NamesEvent::bind(alice, x, "111", "alice_2", 2000, false));
+    rename.extend(NamesEvent::bind(
+        alice,
+        Account(x, "111", "alice_2"),
+        2000,
+        false,
+    ));
     writer.apply_tx(2, rename).await;
 
     let address = format!("/v1/resolve/address/{alice}");
@@ -640,12 +689,15 @@ async fn a_name_on_another_platform_replaces_the_one_before() {
     let (x, github) = (KnownPlatform::X, KnownPlatform::GitHub);
     let eve = Address::repeat_byte(0xE1);
     writer
-        .apply_tx(1, NamesEvent::bind(eve, x, "81", "eve_x", 1_000, true))
+        .apply_tx(
+            1,
+            NamesEvent::bind(eve, Account(x, "81", "eve_x"), 1_000, true),
+        )
         .await;
     writer
         .apply_tx(
             2,
-            NamesEvent::bind(eve, github, "82", "eve_gh", 1_000, true),
+            NamesEvent::bind(eve, Account(github, "82", "eve_gh"), 1_000, true),
         )
         .await;
 
@@ -703,12 +755,15 @@ async fn a_withdrawal_clears_the_name_whatever_its_platform() {
     let (x, github) = (KnownPlatform::X, KnownPlatform::GitHub);
     let eve = Address::repeat_byte(0xE2);
     writer
-        .apply_tx(1, NamesEvent::bind(eve, x, "83", "eve_x", 1_000, true))
+        .apply_tx(
+            1,
+            NamesEvent::bind(eve, Account(x, "83", "eve_x"), 1_000, true),
+        )
         .await;
     writer
         .apply_tx(
             2,
-            NamesEvent::bind(eve, github, "84", "eve_gh", 1_000, true),
+            NamesEvent::bind(eve, Account(github, "84", "eve_gh"), 1_000, true),
         )
         .await;
     writer.apply(3, NamesEvent::unpublish(eve)).await;
@@ -741,12 +796,15 @@ async fn every_reveal_fills_one_map_and_sets_no_name() {
     let writer = chains.store.writer().await;
     let x = KnownPlatform::X;
     let (eve, fay) = (Address::repeat_byte(0xE3), Address::repeat_byte(0xE5));
-    let mut reveal_only = NamesEvent::bind(eve, x, "91", "eve_r", 1_000, false);
+    let mut reveal_only = NamesEvent::bind(eve, Account(x, "91", "eve_r"), 1_000, false);
     reveal_only.push(NamesEvent::revealed(x, "Eve_R"));
     writer.apply_tx(1, reveal_only).await;
     writer.apply(2, NamesEvent::revealed(x, "Fay_E")).await;
     writer
-        .apply_tx(3, NamesEvent::bind(fay, x, "92", "fay_e", 2_000, false))
+        .apply_tx(
+            3,
+            NamesEvent::bind(fay, Account(x, "92", "fay_e"), 2_000, false),
+        )
         .await;
 
     for (holder, handle) in [(eve, "eve_r"), (fay, "fay_e")] {
@@ -789,16 +847,25 @@ async fn a_bound_handle_copies_its_disclosed_text_in_either_order() {
     // Revealed, then bound.
     writer.apply(1, NamesEvent::revealed(x, "gil_a")).await;
     writer
-        .apply_tx(2, NamesEvent::bind(gil, x, "71", "gil_a", 1_000, false))
+        .apply_tx(
+            2,
+            NamesEvent::bind(gil, Account(x, "71", "gil_a"), 1_000, false),
+        )
         .await;
     // Bound, then revealed.
     writer
-        .apply_tx(3, NamesEvent::bind(hal, x, "72", "hal_a", 1_000, false))
+        .apply_tx(
+            3,
+            NamesEvent::bind(hal, Account(x, "72", "hal_a"), 1_000, false),
+        )
         .await;
     writer.apply(4, NamesEvent::revealed(x, "hal_a")).await;
     // Bound and revealed in one transaction.
     writer
-        .apply_tx(5, NamesEvent::bind(ivy, x, "73", "ivy_a", 1_000, true))
+        .apply_tx(
+            5,
+            NamesEvent::bind(ivy, Account(x, "73", "ivy_a"), 1_000, true),
+        )
         .await;
     // Retired, then bound again by another holder.
     writer
@@ -811,7 +878,10 @@ async fn a_bound_handle_copies_its_disclosed_text_in_either_order() {
         )
         .await;
     writer
-        .apply_tx(7, NamesEvent::bind(jon, x, "74", "ivy_a", 2_000, false))
+        .apply_tx(
+            7,
+            NamesEvent::bind(jon, Account(x, "74", "ivy_a"), 2_000, false),
+        )
         .await;
 
     assert_eq!(chains.pool.copies_differing().await, 0);
@@ -836,38 +906,58 @@ async fn search_ranks_exact_prefix_substring() {
     writer
         .apply_tx(
             1,
-            NamesEvent::bind(Address::repeat_byte(1), x, "1", "ali", 1000, true),
+            NamesEvent::bind(Address::repeat_byte(1), Account(x, "1", "ali"), 1000, true),
         )
         .await;
     writer
         .apply_tx(
             2,
-            NamesEvent::bind(Address::repeat_byte(2), x, "2", "alice_1", 1000, true),
+            NamesEvent::bind(
+                Address::repeat_byte(2),
+                Account(x, "2", "alice_1"),
+                1000,
+                true,
+            ),
         )
         .await;
     writer
         .apply_tx(
             3,
-            NamesEvent::bind(Address::repeat_byte(3), x, "3", "malice", 1000, true),
+            NamesEvent::bind(
+                Address::repeat_byte(3),
+                Account(x, "3", "malice"),
+                1000,
+                true,
+            ),
         )
         .await;
     writer
         .apply_tx(
             4,
-            NamesEvent::bind(Address::repeat_byte(4), x, "4", "bob", 1000, true),
+            NamesEvent::bind(Address::repeat_byte(4), Account(x, "4", "bob"), 1000, true),
         )
         .await;
     writer
         .apply_tx(
             5,
-            NamesEvent::bind(Address::repeat_byte(5), github, "5", "alicorn", 1000, true),
+            NamesEvent::bind(
+                Address::repeat_byte(5),
+                Account(github, "5", "alicorn"),
+                1000,
+                true,
+            ),
         )
         .await;
     // An unlisted bind nobody named is no hit, whatever it would match.
     writer
         .apply_tx(
             6,
-            NamesEvent::bind(Address::repeat_byte(6), x, "6", "alina", 1000, false),
+            NamesEvent::bind(
+                Address::repeat_byte(6),
+                Account(x, "6", "alina"),
+                1000,
+                false,
+            ),
         )
         .await;
     // A name its holder withdrew still is, no longer published.
@@ -1117,7 +1207,7 @@ async fn replay_converges_instead_of_duplicating() {
     let writer = chains.store.writer().await;
     let x = KnownPlatform::X;
     let alice = Address::repeat_byte(0xA1);
-    let events = NamesEvent::bind(alice, x, "111", "alice_1", 1000, true);
+    let events = NamesEvent::bind(alice, Account(x, "111", "alice_1"), 1000, true);
     writer.apply_tx(1, events.clone()).await;
     writer.apply_tx(1, events).await;
 
@@ -1156,9 +1246,7 @@ async fn unclaimed_names_on_a_configured_platform_are_coded_404s() {
             1,
             NamesEvent::bind(
                 Address::repeat_byte(0xA1),
-                x,
-                "111",
-                "alice_1",
+                Account(x, "111", "alice_1"),
                 1000,
                 false,
             ),
@@ -1220,9 +1308,7 @@ async fn a_nul_byte_in_a_query_is_refused_not_a_500() {
             1,
             NamesEvent::bind(
                 Address::repeat_byte(9),
-                KnownPlatform::X,
-                "1",
-                "evil",
+                Account(KnownPlatform::X, "1", "evil"),
                 1000,
                 true,
             ),
@@ -1353,7 +1439,12 @@ async fn unbound_handle_and_impossible_text_name_their_codes() {
     writer
         .apply_tx(
             1,
-            NamesEvent::bind(Address::repeat_byte(0xA1), x, "111", "alice_1", 1000, true),
+            NamesEvent::bind(
+                Address::repeat_byte(0xA1),
+                Account(x, "111", "alice_1"),
+                1000,
+                true,
+            ),
         )
         .await;
 
@@ -1457,10 +1548,16 @@ async fn reads_span_every_chain_in_the_store_unless_one_is_named() {
     let (alice, bob) = (Address::repeat_byte(0xA1), Address::repeat_byte(0xB2));
     // The same handle, held by different wallets on the two chains.
     writer
-        .apply_tx(1, NamesEvent::bind(alice, x, "111", "alice_1", 1000, true))
+        .apply_tx(
+            1,
+            NamesEvent::bind(alice, Account(x, "111", "alice_1"), 1000, true),
+        )
         .await;
     other
-        .apply_tx(1, NamesEvent::bind(bob, x, "999", "alice_1", 1000, true))
+        .apply_tx(
+            1,
+            NamesEvent::bind(bob, Account(x, "999", "alice_1"), 1000, true),
+        )
         .await;
 
     // Other suites share the store, so only this suite's chains are read.
@@ -2217,9 +2314,7 @@ async fn a_replay_waits_for_the_window_in_flight_and_clears_it() {
     let mut window = stale.begin_window().await.expect("a window");
     let events = NamesEvent::bind(
         Address::repeat_byte(1),
-        KnownPlatform::X,
-        "1",
-        "alice",
+        Account(KnownPlatform::X, "1", "alice"),
         1,
         true,
     );
@@ -2291,9 +2386,7 @@ async fn a_prepare_whose_lease_ended_while_it_waited_clears_nothing() {
     let mut window = stale.begin_window().await.expect("a window");
     let events = NamesEvent::bind(
         Address::repeat_byte(1),
-        KnownPlatform::X,
-        "1",
-        "alice",
+        Account(KnownPlatform::X, "1", "alice"),
         1,
         true,
     );

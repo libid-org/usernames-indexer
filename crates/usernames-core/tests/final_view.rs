@@ -21,6 +21,7 @@ use usernames_core::{
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
+    Account,
     ChainId,
     Events,
     Reads,
@@ -81,7 +82,12 @@ async fn bound() -> Suite {
     suite
         .apply_tx(
             BOUND_AT,
-            NamesEvent::bind(HOLDER, KnownPlatform::X, "1", "ann_1", 1_000, true),
+            NamesEvent::bind(
+                HOLDER,
+                Account(KnownPlatform::X, "1", "ann_1"),
+                1_000,
+                true,
+            ),
         )
         .await;
     suite
@@ -162,7 +168,12 @@ async fn a_final_view_withholds_a_chain_whose_newest_binding_is_not_final() {
     suite
         .apply_tx(
             MOVED_AT,
-            NamesEvent::bind(NEXT_HOLDER, KnownPlatform::X, "2", "ann_1", 2_000, true),
+            NamesEvent::bind(
+                NEXT_HOLDER,
+                Account(KnownPlatform::X, "2", "ann_1"),
+                2_000,
+                true,
+            ),
         )
         .await;
     suite.writer.set_chain_final(MOVED_AT - 1).await;
@@ -215,13 +226,23 @@ async fn a_final_view_names_the_chains_it_withheld() {
     suite
         .apply_tx(
             BOUND_AT,
-            NamesEvent::bind(HOLDER, KnownPlatform::X, "7", "fin_w", 1_000, true),
+            NamesEvent::bind(
+                HOLDER,
+                Account(KnownPlatform::X, "7", "fin_w"),
+                1_000,
+                true,
+            ),
         )
         .await;
     other
         .apply_tx(
             MOVED_AT,
-            NamesEvent::bind(NEXT_HOLDER, KnownPlatform::X, "8", "fin_w", 2_000, true),
+            NamesEvent::bind(
+                NEXT_HOLDER,
+                Account(KnownPlatform::X, "8", "fin_w"),
+                2_000,
+                true,
+            ),
         )
         .await;
     suite.writer.set_chain_final(BOUND_AT).await;
@@ -332,7 +353,12 @@ async fn a_final_view_withholds_a_chain_whose_index_is_behind_its_final_block() 
     suite
         .apply_tx(
             1,
-            NamesEvent::bind(HOLDER, KnownPlatform::X, "991", "fin_gap", 1_000, true),
+            NamesEvent::bind(
+                HOLDER,
+                Account(KnownPlatform::X, "991", "fin_gap"),
+                1_000,
+                true,
+            ),
         )
         .await;
     other.apply_tx(1, Vec::new()).await;
@@ -382,7 +408,12 @@ async fn a_final_read_takes_its_rows_and_its_lagging_chains_from_one_snapshot() 
     suite
         .apply_tx(
             1,
-            NamesEvent::bind(HOLDER, KnownPlatform::X, "992", "fin_snap", 1_000, true),
+            NamesEvent::bind(
+                HOLDER,
+                Account(KnownPlatform::X, "992", "fin_snap"),
+                1_000,
+                true,
+            ),
         )
         .await;
     suite.writer.set_chain_final(2).await;

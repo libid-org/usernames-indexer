@@ -40,6 +40,7 @@ use usernames_core::{
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
+    Account,
     ChainId,
     Events,
     Reads,
@@ -131,7 +132,8 @@ impl<'a> Referred<'a> {
             outcome,
             delivery,
         } = *self;
-        let mut events = NamesEvent::bind(binder, X, &id(handle), handle, 1, true);
+        let mut events =
+            NamesEvent::bind(binder, Account(X, &id(handle), handle), 1, true);
         events.extend(
             delivery.map(|delivery| NamesEvent::splitter_deposit(referrer, delivery)),
         );
@@ -170,7 +172,7 @@ impl Referrals {
         self.on(chain)
             .apply_tx(
                 block,
-                NamesEvent::bind(holder, X, &id(handle), handle, 1, true),
+                NamesEvent::bind(holder, Account(X, &id(handle), handle), 1, true),
             )
             .await;
     }

@@ -24,6 +24,7 @@ use usernames_core::{
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
+    Account,
     ChainId,
     Events,
     Reads,
@@ -113,52 +114,66 @@ async fn indexed() -> Suite {
     suite
         .apply_tx(
             CURSOR,
-            NamesEvent::bind(HOLDER, KnownPlatform::X, "1", "ann_1", 1_000, true),
+            NamesEvent::bind(
+                HOLDER,
+                Account(KnownPlatform::X, "1", "ann_1"),
+                1_000,
+                true,
+            ),
         )
         .await;
     suite
 }
 
-/// Panics unless each route asked for the suite's chain answers 503 `stale`,
-/// and the same route across chains answers.
-async fn refused_on_chain_only(suite: &Suite) {
-    let stale = (StatusCode::SERVICE_UNAVAILABLE, Some(ErrorCode::Stale));
-    for path in routes() {
-        assert_eq!(suite.pool.outcome(&on_chain(&path)).await, stale, "{path}");
-        let across = suite.pool.outcome(&path).await;
-        assert_ne!(
-            across.0,
-            StatusCode::SERVICE_UNAVAILABLE,
-            "{path}: {across:?}"
-        );
-    }
-    for path in chain_routes() {
-        assert_eq!(suite.pool.outcome(&path).await, stale, "{path}");
-    }
+/// What each route answers of the suite's chain.
+trait OnChain {
+    /// Panics unless each route asked for the suite's chain answers 503
+    /// `stale`, and the same route across chains answers.
+    async fn refused_on_chain_only(&self);
+    /// Whether the escrow totals name the suite's chain as behind.
+    async fn named_behind(&self) -> bool;
+    /// Panics unless each route asked for the suite's chain answers.
+    async fn answered_on_chain(&self);
 }
 
-/// Whether the escrow totals name the suite's chain as behind.
-async fn named_behind(suite: &Suite) -> bool {
-    let totals: AddressTotals = suite
-        .get(&format!("/v1/escrow/totals/{HOLDER}"))
-        .await
-        .answer();
-    totals.behind.contains(&CHAIN)
-}
+impl OnChain for Suite {
+    async fn refused_on_chain_only(&self) {
+        let stale = (StatusCode::SERVICE_UNAVAILABLE, Some(ErrorCode::Stale));
+        for path in routes() {
+            assert_eq!(self.pool.outcome(&on_chain(&path)).await, stale, "{path}");
+            let across = self.pool.outcome(&path).await;
+            assert_ne!(
+                across.0,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "{path}: {across:?}"
+            );
+        }
+        for path in chain_routes() {
+            assert_eq!(self.pool.outcome(&path).await, stale, "{path}");
+        }
+    }
 
-/// Panics unless each route asked for the suite's chain answers.
-async fn answered_on_chain(suite: &Suite) {
-    for path in on_chain_routes() {
-        let (status, code) = suite.pool.outcome(&path).await;
-        assert_ne!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}: {code:?}");
+    async fn named_behind(&self) -> bool {
+        let totals: AddressTotals = self
+            .get(&format!("/v1/escrow/totals/{HOLDER}"))
+            .await
+            .answer();
+        totals.behind.contains(&CHAIN)
+    }
+
+    async fn answered_on_chain(&self) {
+        for path in on_chain_routes() {
+            let (status, code) = self.pool.outcome(&path).await;
+            assert_ne!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}: {code:?}");
+        }
     }
 }
 
 #[tokio::test]
 async fn a_current_chain_answers_every_route() {
     let suite = indexed().await;
-    answered_on_chain(&suite).await;
-    assert!(!named_behind(&suite).await);
+    suite.answered_on_chain().await;
+    assert!(!suite.named_behind().await);
     suite.done();
 }
 
@@ -166,8 +181,8 @@ async fn a_current_chain_answers_every_route() {
 async fn a_chain_whose_report_expired_is_stale_on_every_route() {
     let suite = indexed().await;
     suite.store().set_chain_target_valid_until(1).await;
-    refused_on_chain_only(&suite).await;
-    assert!(named_behind(&suite).await);
+    suite.refused_on_chain_only().await;
+    assert!(suite.named_behind().await);
     suite.done();
 }
 
@@ -181,8 +196,8 @@ async fn a_chain_past_max_lag_blocks_is_stale_on_every_route() {
             .set_chain_target(target, REPORT_VALID_FOR)
             .await
     );
-    refused_on_chain_only(&suite).await;
-    assert!(named_behind(&suite).await);
+    suite.refused_on_chain_only().await;
+    assert!(suite.named_behind().await);
     suite.done();
 }
 
@@ -196,7 +211,7 @@ async fn a_chain_at_max_lag_blocks_still_answers() {
             .set_chain_target(target, REPORT_VALID_FOR)
             .await
     );
-    answered_on_chain(&suite).await;
-    assert!(!named_behind(&suite).await);
+    suite.answered_on_chain().await;
+    assert!(!suite.named_behind().await);
     suite.done();
 }

@@ -509,7 +509,10 @@ impl From<Source> for PostSource {
     rename_all = "snake_case",
     rename_all_fields = "camelCase"
 )]
-#[allow(missing_docs)]
+#[expect(
+    missing_docs,
+    reason = "the fields are the log parameters of the same names"
+)]
 pub enum HistoryEvent {
     IdentityBound {
         holder: Address,

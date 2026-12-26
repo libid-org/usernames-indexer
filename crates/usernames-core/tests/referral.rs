@@ -25,6 +25,7 @@ use usernames_core::{
     referral::Code,
 };
 use usernames_fixtures::{
+    Account,
     ChainId,
     Events,
     Reads,
@@ -124,7 +125,7 @@ async fn a_published_handle_goes_by_an_8_byte_code_that_shows_its_text() {
         .suite
         .apply_tx(
             1,
-            NamesEvent::bind(HOLDER, X, "71", "referrer_alice", 1, true),
+            NamesEvent::bind(HOLDER, Account(X, "71", "referrer_alice"), 1, true),
         )
         .await;
 
@@ -155,11 +156,15 @@ async fn a_handle_nobody_published_as_a_name_shows_its_text_once_a_chain_disclos
         .suite
         .apply_tx(
             1,
-            NamesEvent::bind(HOLDER, X, "72", "referrer_private", 1, false),
+            NamesEvent::bind(HOLDER, Account(X, "72", "referrer_private"), 1, false),
         )
         .await;
-    let mut disclosed =
-        NamesEvent::bind(OTHER_HOLDER, X, "73", "referrer_revealed", 2, false);
+    let mut disclosed = NamesEvent::bind(
+        OTHER_HOLDER,
+        Account(X, "73", "referrer_revealed"),
+        2,
+        false,
+    );
     disclosed.push(NamesEvent::revealed(X, "referrer_revealed"));
     referrals.suite.apply_tx(2, disclosed).await;
 
@@ -180,7 +185,7 @@ async fn a_hidden_handle_paid_by_text_on_another_chain_shows_that_text() {
         .on(CHAIN)
         .apply_tx(
             1,
-            NamesEvent::bind(HOLDER, X, "74", "referrer_paid", 1, false),
+            NamesEvent::bind(HOLDER, Account(X, "74", "referrer_paid"), 1, false),
         )
         .await;
     // The escrow's `depositToHandle` discloses the text it was paid by.

@@ -350,12 +350,11 @@ impl Libid {
         })
     }
 
-    /// `holder`'s bind of a proved `payload`, unsent: disclosing as
+    /// A holder's bind of a proved `payload`, unsent and from nobody yet: disclosing as
     /// `disclose` says, and paying `fee` to [`FEE_RECEIVER`] when it is not
     /// zero.
     pub fn binding(
         &self,
-        holder: Address,
         Handle(platform, handle): Handle,
         payload: Bytes,
         disclose: Disclose,
@@ -385,7 +384,7 @@ impl Libid {
                 )
                 .into_transaction_request(),
         };
-        request.from(holder).value(fee)
+        request.value(fee)
     }
 
     /// `holder` binds what `proof` reports; the block the bind landed in.
@@ -397,7 +396,9 @@ impl Libid {
         fee: U256,
     ) -> u64 {
         let payload = self.prove(holder, proof).await;
-        let request = self.binding(holder, proof.handle, payload, disclose, fee);
+        let request = self
+            .binding(proof.handle, payload, disclose, fee)
+            .from(holder);
         self.send(request).await
     }
 
@@ -475,13 +476,8 @@ impl Libid {
                 }
                 None => {
                     let payload = self.prove(MULTICALL3_ADDRESS, proof).await;
-                    self.binding(
-                        MULTICALL3_ADDRESS,
-                        proof.handle,
-                        payload,
-                        Disclose::Name,
-                        U256::ZERO,
-                    )
+                    self.binding(proof.handle, payload, Disclose::Name, U256::ZERO)
+                        .from(MULTICALL3_ADDRESS)
                 }
             };
             let Handle(platform, handle) = proof.handle;
