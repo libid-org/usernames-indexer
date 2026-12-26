@@ -424,7 +424,9 @@ impl Scope {
         statement
     }
 
-    /// The identities `owner` proved, behind `prefix`.
+    /// The identities `owner` proved, behind `prefix`: all of them, with no limit. Free fee weeks
+    /// go by the handles in this list, and their reader asks for no next page: a list that ended
+    /// early would take the week from whoever stands past its end.
     pub fn identities_lookup(self, prefix: &str, owner: Address) -> Statement {
         let mut statement = QueryBuilder::new(format!(
             "{prefix}{} WHERE i.owner = ",
