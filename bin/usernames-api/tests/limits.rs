@@ -23,7 +23,10 @@ use axum::{
 use http_body_util::BodyExt;
 use tokio::{
     sync::Mutex,
-    time::Instant,
+    time::{
+        sleep_until,
+        Instant,
+    },
 };
 use tower::ServiceExt;
 use url::Url;
@@ -165,7 +168,7 @@ async fn a_request_past_its_timeout_is_answered_and_frees_its_connection() {
     // The handles are still held. Postgres announces no cancelled statement,
     // so the next request waits past the statement timeout, and gets the
     // pool's one connection only because the database stopped the search.
-    tokio::time::sleep_until(asked + statement + request).await;
+    sleep_until(asked + statement + request).await;
     let (status, _, body) = router.browse("/v1/status").await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
     let served: Status = serde_json::from_slice(&body).expect("the status");

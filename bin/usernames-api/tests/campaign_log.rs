@@ -8,7 +8,10 @@
 //! installs its subscriber can keep the interest it computed without it.
 //! Runs against the Postgres at `DATABASE_URL`.
 
-use alloy::primitives::Address;
+use alloy::{
+    hex,
+    primitives::Address,
+};
 use axum::{
     body::Body,
     http::{
@@ -184,7 +187,7 @@ async fn the_campaign_log_holds_no_identifier_node_wallet_or_secret() {
         .find(|line| line.contains("campaign batch answered"))
         .expect("the answered batch's line");
     assert!(batch_line.contains(PARTNER), "{batch_line}");
-    let hex = |bytes: &[u8]| alloy::hex::encode(bytes);
+    let hex = |bytes: &[u8]| hex::encode(bytes);
     let x = KnownPlatform::X;
     let google = KnownPlatform::Google;
     let needles = [

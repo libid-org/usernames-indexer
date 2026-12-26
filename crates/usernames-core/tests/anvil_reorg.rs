@@ -19,6 +19,7 @@ use alloy::{
 use axum::http::StatusCode;
 use serde::de::DeserializeOwned;
 use sqlx::PgPool;
+use tokio::time::timeout;
 use usernames_core::{
     api::model::{
         AddressHistory,
@@ -1292,7 +1293,7 @@ async fn a_chain_reorged_after_an_added_splitter_equals_a_fresh_index() {
     reorged.chain.index_listing(&pool, REVERSIBLE, listed).await;
     let unlisted = Derived::of(&pool).await;
     let mut following = reorged.chain.follow(&pool, REVERSIBLE).await;
-    tokio::time::timeout(PATIENCE, async {
+    timeout(PATIENCE, async {
         while Derived::of(&pool).await.tables["referrals"] == unlisted.tables["referrals"]
         {
             following.watch.next().await;

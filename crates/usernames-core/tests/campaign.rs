@@ -19,6 +19,7 @@ use sqlx::{
     FromRow,
     PgPool,
 };
+use tokio::time::timeout;
 use usernames_core::{
     db::{
         self,
@@ -1540,7 +1541,7 @@ async fn a_batch_past_its_budget_is_the_deadline() {
         .expect("the histories locked");
     let period = Period::new(0, 1).expect("a period");
     let started = Instant::now();
-    let read = tokio::time::timeout(
+    let read = timeout(
         2 * budget,
         Store::new(pool.clone()).activity(
             &[vec![Address::repeat_byte(0x7b)]],
@@ -1578,7 +1579,7 @@ async fn a_reach_past_its_batch_budget_is_the_deadline() {
     let period = Period::new(0, 1).expect("a period");
     let deadline = Deadline::after(budget);
     let started = Instant::now();
-    let batch = tokio::time::timeout(2 * budget, async {
+    let batch = timeout(2 * budget, async {
         let reached = store
             .reach(&[Identifier::Wallet(wallet)], period, &deadline)
             .await;

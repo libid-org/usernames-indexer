@@ -20,6 +20,7 @@ use tokio::{
         Command,
     },
     sync::watch,
+    time::timeout,
 };
 use usernames_core::{
     db::{
@@ -120,7 +121,7 @@ impl Chain {
 impl Running {
     /// Return once the indexer has logged a line holding `text`.
     async fn logged(&mut self, text: &str) {
-        tokio::time::timeout(
+        timeout(
             PATIENCE,
             self.log
                 .wait_for(|log| log.iter().any(|line| line.contains(text))),
@@ -140,7 +141,7 @@ impl Running {
             .await
             .expect("kill runs");
         assert!(sent.success());
-        tokio::time::timeout(EXIT_WITHIN, self.child.wait())
+        timeout(EXIT_WITHIN, self.child.wait())
             .await
             .expect("the indexer stops in time")
             .expect("its exit status")
@@ -175,7 +176,7 @@ async fn an_indexing_indexer_stops_on_sigterm_and_frees_the_chain() {
     watch.cursor_at(1).await;
 
     assert!(indexer.terminate().await.success());
-    let next = tokio::time::timeout(Duration::from_secs(1), chain.store.acquire_writer())
+    let next = timeout(Duration::from_secs(1), chain.store.acquire_writer())
         .await
         .expect("the chain's lease is free")
         .expect("the lease");

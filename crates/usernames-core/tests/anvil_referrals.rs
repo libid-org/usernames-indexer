@@ -23,6 +23,7 @@ use alloy::{
     rpc::types::Filter,
 };
 use sqlx::PgPool;
+use tokio::time::timeout;
 use usernames_core::{
     api::{
         model::{
@@ -768,7 +769,7 @@ async fn an_added_splitter_keeps_the_rows_and_backfills_its_own_logs() {
         (carol, Outcome::Paid, Some(Delivery::Forwarded)),
         (bob, Outcome::Paid, Some(Delivery::Forwarded)),
     ];
-    tokio::time::timeout(PATIENCE, async {
+    timeout(PATIENCE, async {
         while referrals(pool.clone()).await != listed_both {
             following.watch.next().await;
         }
@@ -916,13 +917,13 @@ async fn a_backfill_stopped_part_way_runs_again_and_lists_each_row_once() {
     let mut following = chain
         .follow_over(&pool, indexer::Finality::Count, relay.url())
         .await;
-    tokio::time::timeout(PATIENCE, relay.slowed(new))
+    timeout(PATIENCE, relay.slowed(new))
         .await
         .expect("the backfill waits on its first window");
     following.watch.cursor_at(last + 1).await;
     relay.hold_logs_of(last);
     relay.slow_logs_of(None);
-    tokio::time::timeout(PATIENCE, relay.holding())
+    timeout(PATIENCE, relay.holding())
         .await
         .expect("the backfill reaches the held window");
     let backfill_reads = relay
@@ -956,7 +957,7 @@ async fn a_backfill_stopped_part_way_runs_again_and_lists_each_row_once() {
         (bob, Outcome::Paid, Some(Delivery::Forwarded)),
     ];
     let mut following = chain.follow(&pool, indexer::Finality::Count).await;
-    tokio::time::timeout(PATIENCE, async {
+    timeout(PATIENCE, async {
         while referrals(pool.clone()).await != resumed {
             following.watch.next().await;
         }
@@ -1073,7 +1074,7 @@ async fn a_backfill_leaves_what_a_full_replay_of_the_same_list_leaves() {
 
     // The splitter is listed in the poll after its reads end.
     let mut following = chain.follow(&pool, indexer::Finality::Count).await;
-    tokio::time::timeout(PATIENCE, async {
+    timeout(PATIENCE, async {
         while read(pool.clone()).await.2.referrals.len() < 2 {
             following.watch.next().await;
         }
@@ -1233,7 +1234,7 @@ async fn the_chain_follows_new_blocks_while_a_backfill_reads() {
         (carol, Outcome::Paid, Some(Delivery::Forwarded)),
         (bob, Outcome::Paid, Some(Delivery::Forwarded)),
     ];
-    tokio::time::timeout(PATIENCE, async {
+    timeout(PATIENCE, async {
         while referrals(pool.clone()).await != listed_both {
             following.watch.next().await;
         }
@@ -1316,7 +1317,7 @@ async fn a_stop_during_a_backfill_read_ends_it_and_the_next_start_lists_once() {
         .follow_over(&pool, indexer::Finality::Count, relay.url())
         .await;
     relay.slowed(new).await;
-    tokio::time::timeout(PATIENCE, following.stop())
+    timeout(PATIENCE, following.stop())
         .await
         .expect("the stop ends a waiting backfill read");
     assert_eq!(
@@ -1330,7 +1331,7 @@ async fn a_stop_during_a_backfill_read_ends_it_and_the_next_start_lists_once() {
         (bob, Outcome::Paid, Some(Delivery::Forwarded)),
     ];
     let mut following = chain.follow(&pool, indexer::Finality::Count).await;
-    tokio::time::timeout(PATIENCE, async {
+    timeout(PATIENCE, async {
         while referrals(pool.clone()).await != resumed {
             following.watch.next().await;
         }
@@ -1967,7 +1968,7 @@ async fn an_added_splitter_waits_for_an_endpoint_behind_the_cursor() {
         (carol, Outcome::Paid, Some(Delivery::Forwarded)),
         (bob, Outcome::Paid, Some(Delivery::Forwarded)),
     ];
-    tokio::time::timeout(PATIENCE, async {
+    timeout(PATIENCE, async {
         while referrals(pool.clone()).await != listed_both {
             following.watch.next().await;
         }
@@ -2099,7 +2100,7 @@ impl AddedSplitter {
         listed: &[(Address, Outcome, Option<Delivery>)],
         cleanly: bool,
     ) {
-        tokio::time::timeout(PATIENCE, async {
+        timeout(PATIENCE, async {
             while self.referrals().await != listed {
                 let state = following.watch.next().await;
                 if cleanly {
@@ -2311,7 +2312,7 @@ async fn a_resumed_backfill_listed_shows_no_later_lag() {
     following.watch.cursor_at(gap).await;
     relay.hold_logs_of(gap);
     relay.slow_logs_of(None);
-    tokio::time::timeout(PATIENCE, relay.holding())
+    timeout(PATIENCE, relay.holding())
         .await
         .expect("the listing reads the blocks past the backfill's cursor");
 
@@ -2334,7 +2335,7 @@ async fn a_resumed_backfill_listed_shows_no_later_lag() {
     added.until_listed(&mut following, &listed, false).await;
     // Three polls end before a fourth reads the head; a lag shown by any
     // stays shown.
-    tokio::time::timeout(PATIENCE, relay.latest_pinned(4))
+    timeout(PATIENCE, relay.latest_pinned(4))
         .await
         .expect("the polls after the listing read the head");
     let row = added.chain.store.state().await.expect("the chain's row");

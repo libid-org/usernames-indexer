@@ -71,7 +71,12 @@ use alloy::{
     },
     sol_types::SolCall,
 };
+use libid_identity::platforms;
 use sqlx::PgPool;
+use tokio::time::{
+    sleep,
+    timeout,
+};
 use usernames_core::{
     chain::{
         Contracts,
@@ -218,8 +223,7 @@ pub trait IdNode {
 
 impl IdNode for KnownPlatform {
     fn id_node(self, id: &str) -> B256 {
-        let spec =
-            libid_identity::platforms::platform(self.key()).expect("a libid platform");
+        let spec = platforms::platform(self.key()).expect("a libid platform");
         B256::from(spec.id_node(id).expect("an id"))
     }
 }
@@ -259,10 +263,10 @@ impl Sessions for PgPool {
                 .await
                 .expect("the sessions")
             {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                sleep(Duration::from_millis(10)).await;
             }
         };
-        tokio::time::timeout(Duration::from_secs(5), wait)
+        timeout(Duration::from_secs(5), wait)
             .await
             .unwrap_or_else(|_| panic!("{waiting} never waited on {blocker}"));
     }

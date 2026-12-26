@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 use usernames_indexer::Indexing;
@@ -14,13 +15,13 @@ async fn a_loop_that_does_not_stop_is_aborted() {
         cancel: CancellationToken::new(),
         task: tokio::spawn(std::future::pending()),
     };
-    tokio::time::timeout(
+    timeout(
         Duration::from_secs(5),
         indexing.stop(Duration::from_millis(50)),
     )
     .await
     .expect("stop returns");
-    let ended = tokio::time::timeout(Duration::from_secs(1), indexing.task)
+    let ended = timeout(Duration::from_secs(1), indexing.task)
         .await
         .expect("the loop ended");
     assert!(ended.unwrap_err().is_cancelled());

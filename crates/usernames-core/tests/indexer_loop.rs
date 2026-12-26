@@ -45,6 +45,10 @@ use tokio::{
         RwLock,
     },
     task::JoinHandle,
+    time::{
+        sleep,
+        timeout,
+    },
 };
 use tokio_util::sync::CancellationToken;
 use usernames_core::{
@@ -1369,7 +1373,7 @@ async fn an_idle_chain_is_polled_once_an_interval_without_logs() {
         chain.relay.count("eth_getLogs"),
     );
     let polls = 5;
-    tokio::time::timeout(
+    timeout(
         PATIENCE,
         chain.relay.called("eth_getBlockByNumber", heads + polls),
     )
@@ -1404,7 +1408,7 @@ async fn a_refusing_endpoint_is_retried_once_an_interval() {
     chain.relay.refuse(true);
     let heads = chain.relay.count("eth_getBlockByNumber");
     let tries = 5;
-    tokio::time::timeout(
+    timeout(
         PATIENCE,
         chain.relay.called("eth_getBlockByNumber", heads + tries),
     )
@@ -1604,7 +1608,7 @@ async fn a_head_older_than_the_report_lets_the_report_expire() {
         .valid_for
         .and_then(|left| left.to_std().ok())
         .unwrap_or_default();
-    tokio::time::sleep(left + Duration::from_secs(2)).await;
+    sleep(left + Duration::from_secs(2)).await;
     let expired = chain.writer.store().state().await.expect("the chain's row");
     assert!(
         expired
@@ -1653,7 +1657,7 @@ async fn an_indexer_whose_chain_was_taken_stops() {
     lease.release().await.expect("the lease goes back");
     chain.mine(2).await;
 
-    let stopped = tokio::time::timeout(PATIENCE, running.task)
+    let stopped = timeout(PATIENCE, running.task)
         .await
         .expect("the indexer stops")
         .expect("the indexer task");
@@ -1943,7 +1947,7 @@ async fn a_tagged_block_older_than_its_limit_lets_the_report_expire() {
         })
         .await;
     let head = chain.head().await;
-    tokio::time::sleep(stale_after + Duration::from_secs(2)).await;
+    sleep(stale_after + Duration::from_secs(2)).await;
 
     assert!(chain.head().await > head, "the head kept moving");
     let expired = chain.writer.store().state().await.expect("the chain's row");

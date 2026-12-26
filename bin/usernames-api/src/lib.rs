@@ -34,6 +34,7 @@ use tokio::{
         JoinError,
         JoinHandle,
     },
+    time::timeout,
 };
 
 use alloy::primitives::Address;
@@ -412,7 +413,7 @@ impl Serving {
     /// answered; the ones still open then are dropped.
     pub async fn stop(&mut self, within: Duration) {
         self.cancel.cancel();
-        if tokio::time::timeout(within, &mut self.task).await.is_err() {
+        if timeout(within, &mut self.task).await.is_err() {
             tracing::warn!(?within, "requests still in flight; dropping them");
             self.task.abort();
         }

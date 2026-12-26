@@ -3,6 +3,7 @@
 use clap::Parser;
 use tracing_subscriber::{
     filter::filter_fn,
+    fmt,
     prelude::*,
     EnvFilter,
 };
@@ -13,7 +14,7 @@ async fn main() -> anyhow::Result<()> {
     let _ = dotenvy::dotenv();
     tracing_subscriber::registry()
         .with(
-            tracing_subscriber::fmt::layer()
+            fmt::layer()
                 .with_filter(
                     EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
                 )

@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use clap::{
+    error::ErrorKind,
     CommandFactory,
     Parser,
 };
@@ -142,7 +143,7 @@ fn a_zero_log_address_limit_is_refused() {
         Config::try_parse_from(args)
     };
     let refused = config(Some("0")).expect_err("a zero limit");
-    assert_eq!(refused.kind(), clap::error::ErrorKind::ValueValidation);
+    assert_eq!(refused.kind(), ErrorKind::ValueValidation);
     assert!(
         refused.to_string().contains("MAX_LOG_ADDRESSES"),
         "{refused}"

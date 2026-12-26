@@ -40,6 +40,10 @@ use sqlx::{
     QueryBuilder,
     Transaction,
 };
+use tokio::time::{
+    sleep,
+    timeout,
+};
 
 use crate::{
     chain::{
@@ -642,9 +646,9 @@ impl WriterLease {
     /// asking also keeps the session from idling out.
     pub async fn lost(&mut self, every: Duration) -> LeaseLost {
         loop {
-            tokio::time::sleep(every).await;
+            sleep(every).await;
             let alive = sqlx::query(sql::WRITER_ALIVE).execute(&mut self.conn);
-            match tokio::time::timeout(every, alive).await {
+            match timeout(every, alive).await {
                 Ok(Ok(_)) => {}
                 Ok(Err(e)) => return LeaseLost::Ended(e),
                 Err(_) => return LeaseLost::Silent(every),

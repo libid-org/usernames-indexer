@@ -27,7 +27,10 @@ use std::sync::atomic::{
 
 use futures_util::future::join_all;
 use sqlx::PgPool;
-use tokio::sync::oneshot;
+use tokio::{
+    sync::oneshot,
+    task::yield_now,
+};
 use usernames_fixtures::database_url;
 
 use usernames_core::{
@@ -93,7 +96,7 @@ async fn requests_arriving_together_share_one_computation() {
         cache.get(|| async move {
             let computation = computations.fetch_add(1, Ordering::SeqCst);
             // The other requests are polled while this one computes.
-            tokio::task::yield_now().await;
+            yield_now().await;
             Ok(answer(computation))
         })
     }))
