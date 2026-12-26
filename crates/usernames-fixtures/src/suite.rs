@@ -24,9 +24,12 @@ use std::{
     future::Future,
     time::Duration,
 };
-use tokio::sync::{
-    Mutex,
-    MutexGuard,
+use tokio::{
+    sync::{
+        Mutex,
+        MutexGuard,
+    },
+    time::timeout,
 };
 use tower::ServiceExt;
 use usernames_core::{
@@ -394,7 +397,7 @@ impl ChainWatch {
     /// The chain's row once `reached` holds of it: read now, then after
     /// each change, for at most [`PATIENCE`].
     pub async fn until(&mut self, reached: impl Fn(&ChainState) -> bool) -> ChainState {
-        tokio::time::timeout(PATIENCE, async {
+        timeout(PATIENCE, async {
             let mut state = self.store.state().await.expect("the chain's row");
             while !reached(&state) {
                 state = self.next().await;

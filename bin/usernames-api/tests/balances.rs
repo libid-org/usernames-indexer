@@ -64,7 +64,10 @@ use tokio::{
         Mutex,
     },
     task::JoinHandle,
-    time::timeout,
+    time::{
+        sleep,
+        timeout,
+    },
 };
 use tower::ServiceExt;
 use url::Url;
@@ -354,7 +357,7 @@ async fn balances(
         asked,
     });
     if let Some(wait) = wait {
-        tokio::time::sleep(wait).await;
+        sleep(wait).await;
     }
     page.map(Json).ok_or(StatusCode::INTERNAL_SERVER_ERROR)
 }

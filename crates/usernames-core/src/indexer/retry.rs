@@ -27,6 +27,7 @@ use alloy::{
         TransportFut,
     },
 };
+use tokio::time::sleep;
 use tower::{
     Layer,
     Service,
@@ -99,7 +100,7 @@ where
                     Some(wait) if Retry::sends_again(&error) => {
                         let error = rpc.redact(&anyhow::Error::new(error));
                         tracing::warn!(%error, ?wait, "RPC call failed; trying again");
-                        tokio::time::sleep(*wait).await;
+                        sleep(*wait).await;
                     }
                     _ => return Err(error),
                 }

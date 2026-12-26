@@ -15,10 +15,13 @@ use std::{
     },
 };
 
-use alloy::primitives::{
-    Address,
-    B256,
-    U512,
+use alloy::{
+    hex,
+    primitives::{
+        Address,
+        B256,
+        U512,
+    },
 };
 use axum::{
     body::Bytes,
@@ -713,7 +716,7 @@ impl Parts for CountRow {
                 "{} on chain {}: key 0x{}",
                 self.measure.as_str(),
                 self.chain_id,
-                alloy::hex::encode(&self.key)
+                hex::encode(&self.key)
             ))
         })
     }

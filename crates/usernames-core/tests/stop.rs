@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use tokio::time::timeout;
 use usernames_core::stop::StopSignals;
 
 /// A signal sent before the wait starts is still received: the
@@ -18,7 +19,7 @@ async fn a_ctrl_c_before_the_wait_asks_the_service_to_stop() {
         .status()
         .unwrap();
     assert!(sent.success());
-    tokio::time::timeout(Duration::from_secs(5), signals.received())
+    timeout(Duration::from_secs(5), signals.received())
         .await
         .expect("the ctrl-c is received");
 }
@@ -31,7 +32,7 @@ async fn a_sigterm_asks_the_service_to_stop() {
         .status()
         .unwrap();
     assert!(sent.success());
-    tokio::time::timeout(Duration::from_secs(5), signals.received())
+    timeout(Duration::from_secs(5), signals.received())
         .await
         .expect("the SIGTERM is received");
 }

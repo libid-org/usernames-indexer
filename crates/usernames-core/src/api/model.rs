@@ -40,7 +40,10 @@ use crate::{
         NamesEvent,
         Source,
     },
-    nodes::KnownPlatform,
+    nodes::{
+        KnownPlatform,
+        Platform,
+    },
     protocol::PlatformState,
     referral::Code,
 };
@@ -489,7 +492,7 @@ pub struct PostSource {
 impl From<Source> for PostSource {
     fn from(source: Source) -> Self {
         Self {
-            platform: crate::nodes::Platform::known_of(source.platform_id),
+            platform: Platform::known_of(source.platform_id),
             platform_id: source.platform_id,
             id: source.id,
         }

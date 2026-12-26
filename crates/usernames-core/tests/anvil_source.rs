@@ -19,6 +19,7 @@ use libid_contracts::{
     deploy::upgrade_uups,
     Artifacts,
 };
+use libid_contracts_pre_source::deploy as pre_source;
 use usernames_core::{
     api::model::{
         ChainHistory,
@@ -147,7 +148,7 @@ async fn indexes_deposits_logged_before_and_after_the_source() {
 
     // The proxy runs the escrow from before the source: one deposit held for
     // a handle nobody holds, one forwarded to Bob.
-    libid_contracts_pre_source::deploy::upgrade_uups(
+    pre_source::upgrade_uups(
         provider,
         &libid_contracts_pre_source::Artifacts::embedded(),
         escrow,

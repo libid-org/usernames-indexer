@@ -24,7 +24,10 @@ use alloy::primitives::{
 };
 use axum::http::StatusCode;
 use serde::de::DeserializeOwned;
-use tokio::sync::Mutex;
+use tokio::{
+    sync::Mutex,
+    time::timeout,
+};
 use usernames_core::{
     api::model::{
         AddressAmounts,
@@ -1685,7 +1688,7 @@ async fn another_chain_commits_while_a_rollback_replays() {
     let rollback = tokio::spawn(window.roll_back(1));
     suite.pool.waits_on(ROLLING, HOLDING).await;
 
-    tokio::time::timeout(
+    timeout(
         Duration::from_secs(10),
         beside.apply_tx(1, vec![NamesEvent::deposited("beside", NATIVE, sender, 5)]),
     )

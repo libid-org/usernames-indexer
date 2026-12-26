@@ -32,6 +32,7 @@ use tokio::{
         BufReader,
     },
     net::TcpListener,
+    time::timeout,
 };
 
 use usernames_core::indexer::{
@@ -120,7 +121,7 @@ impl Endpoint {
         let provider = rpc.provider(patience);
         let requests = endpoint.requests.clone();
         let server = tokio::spawn(endpoint.serve());
-        let block = tokio::time::timeout(PATIENCE, provider.get_block_number())
+        let block = timeout(PATIENCE, provider.get_block_number())
             .await
             .expect("the call ended within its tries");
         server.abort();
@@ -315,10 +316,9 @@ async fn a_call_left_unanswered_fails_at_the_deadline() {
         }
     });
     let provider = rpc.provider(Duration::from_millis(400));
-    let answered =
-        tokio::time::timeout(Duration::from_secs(10), provider.get_block_number())
-            .await
-            .expect("the call gave up at its deadline");
+    let answered = timeout(Duration::from_secs(10), provider.get_block_number())
+        .await
+        .expect("the call gave up at its deadline");
     let Err(error) = answered else {
         panic!("an endpoint that never answered answered");
     };

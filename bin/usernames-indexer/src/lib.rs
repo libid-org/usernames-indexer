@@ -20,7 +20,10 @@ use alloy::{
 };
 use anyhow::Context;
 use clap::Parser;
-use tokio::task::JoinHandle;
+use tokio::{
+    task::JoinHandle,
+    time::timeout,
+};
 use tokio_util::sync::CancellationToken;
 use usernames_core::{
     chain::{
@@ -364,7 +367,7 @@ impl Config {
         // The loop no longer writes: the chain is the next instance's. Bounded
         // like the stop, since the database may be the reason it stopped;
         // dropping the lease closes its session either way.
-        match tokio::time::timeout(LEASE_CHECK, lease.release()).await {
+        match timeout(LEASE_CHECK, lease.release()).await {
             Ok(released) => released?,
             Err(_) => {
                 tracing::warn!(within = ?LEASE_CHECK, "the writer lease was not released in time")
@@ -400,7 +403,7 @@ impl Indexing {
     /// the writer generation keeps anything after from landing.
     pub async fn stop(&mut self, within: Duration) {
         self.cancel.cancel();
-        if tokio::time::timeout(within, &mut self.task).await.is_err() {
+        if timeout(within, &mut self.task).await.is_err() {
             tracing::warn!(?within, "the indexer did not stop in time; aborting it");
             self.task.abort();
         }

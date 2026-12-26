@@ -23,7 +23,10 @@ use libid_contracts::bindings::{
         ReferralSplitterV2,
     },
 };
-use usernames_core::nodes::DisclosedHandle;
+use usernames_core::{
+    nodes::DisclosedHandle,
+    protocol::Protocol,
+};
 
 use alloy::{
     primitives,
@@ -436,10 +439,7 @@ fn a_source_fee_setting_changes_the_protocol() {
         HandleEscrow::SourceFeeRecipientSet::SIGNATURE_HASH,
     ] {
         let log = mined(LogData::new_unchecked(vec![topic], Default::default()));
-        assert!(
-            usernames_core::protocol::Protocol::changed_by(&log),
-            "{topic}"
-        );
+        assert!(Protocol::changed_by(&log), "{topic}");
     }
 }
 

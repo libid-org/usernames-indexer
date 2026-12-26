@@ -16,6 +16,7 @@ use tokio::{
         TcpStream,
     },
     sync::Notify,
+    time::timeout,
 };
 
 use usernames_api::Serving;
@@ -43,17 +44,17 @@ async fn a_request_that_is_never_answered_is_dropped_in_time() {
         .write_all(b"GET /never HTTP/1.1\r\nHost: test\r\n\r\n")
         .await
         .expect("the request");
-    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+    timeout(Duration::from_secs(5), entered.notified())
         .await
         .expect("the request reached its handler");
 
-    tokio::time::timeout(
+    timeout(
         Duration::from_secs(5),
         serving.stop(Duration::from_millis(50)),
     )
     .await
     .expect("stop returns");
-    let ended = tokio::time::timeout(Duration::from_secs(1), serving.task)
+    let ended = timeout(Duration::from_secs(1), serving.task)
         .await
         .expect("the server ended");
     assert!(ended.unwrap_err().is_cancelled());

@@ -24,9 +24,15 @@ use sqlx::{
     postgres::PgPoolOptions,
     PgPool,
 };
-use tokio::sync::{
-    Mutex,
-    MutexGuard,
+use tokio::{
+    sync::{
+        Mutex,
+        MutexGuard,
+    },
+    time::{
+        sleep,
+        timeout,
+    },
 };
 use usernames_core::{
     api::{
@@ -2052,7 +2058,7 @@ async fn a_lease_whose_session_ends_reports_itself_lost() {
     let chains = Chains::open(2).await;
     let mut lease = chains.store.acquire_writer().await.expect("lease");
     assert!(
-        tokio::time::timeout(
+        timeout(
             Duration::from_secs(1),
             lease.lost(Duration::from_millis(200))
         )
@@ -2065,7 +2071,7 @@ async fn a_lease_whose_session_ends_reports_itself_lost() {
         .execute(&chains.pool)
         .await
         .expect("the lease's session ends");
-    let lost = tokio::time::timeout(
+    let lost = timeout(
         Duration::from_secs(5),
         lease.lost(Duration::from_millis(20)),
     )
@@ -2091,7 +2097,7 @@ async fn a_lease_whose_session_goes_silent_reports_itself_lost() {
         .await
         .expect("lease");
     proxy.silence();
-    let lost = tokio::time::timeout(
+    let lost = timeout(
         Duration::from_secs(5),
         lease.lost(Duration::from_millis(50)),
     )
@@ -2112,11 +2118,10 @@ async fn a_released_lease_frees_the_chain_for_the_next_holder() {
 
     // Bounded, because a lock still held blocks rather than fails: an
     // unbounded await would read as a hung test rather than a held lock.
-    let second =
-        tokio::time::timeout(Duration::from_secs(5), chains.store.acquire_writer())
-            .await
-            .expect("the second lease was still blocked on the first")
-            .expect("second lease");
+    let second = timeout(Duration::from_secs(5), chains.store.acquire_writer())
+        .await
+        .expect("the second lease was still blocked on the first")
+        .expect("second lease");
     second.release().await.expect("release");
     chains.done();
 }
@@ -2367,7 +2372,7 @@ async fn a_report_expires_and_a_renewal_revives_it_without_moving_the_target() {
         .valid_for
         .and_then(|d| d.to_std().ok())
         .unwrap_or_default();
-    tokio::time::sleep(left + Duration::from_secs(1)).await;
+    sleep(left + Duration::from_secs(1)).await;
     let position = chains
         .store
         .state()

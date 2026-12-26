@@ -48,6 +48,7 @@ use futures_util::future::{
     FutureExt,
     Ready,
 };
+use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
 use self::head::Head;
@@ -307,7 +308,7 @@ impl Indexer {
         }
         while let Some(error) = self.behind(&provider, through).await {
             self.show_unread(through, error).await;
-            tokio::time::sleep(self.config.poll_interval).await;
+            sleep(self.config.poll_interval).await;
         }
         // The endpoint holds the cursor now: its lag is no longer shown.
         self.set_backfill_error(None);
@@ -327,7 +328,7 @@ impl Indexer {
                     }
                     Err(error) => {
                         self.unread(&splitter, &blocks, error).await;
-                        tokio::time::sleep(self.config.poll_interval).await;
+                        sleep(self.config.poll_interval).await;
                     }
                 }
             }
@@ -564,7 +565,7 @@ impl Indexer {
                 // the log, and a monitor has to see the stall.
                 self.writer.set_window_error(Some(&error)).await;
                 cancel
-                    .run_until_cancelled(tokio::time::sleep(self.config.poll_interval))
+                    .run_until_cancelled(sleep(self.config.poll_interval))
                     .await;
             }
         }
@@ -749,7 +750,7 @@ impl<'a> Session<'a> {
             // values the backfill withdrew.
             self.list_added().await?;
             reads.beside(self.catch_up(cancel)).await?;
-            let wait = cancel.run_until_cancelled(tokio::time::sleep(interval));
+            let wait = cancel.run_until_cancelled(sleep(interval));
             if reads.beside(wait).await.is_none() {
                 return Ok(());
             }
