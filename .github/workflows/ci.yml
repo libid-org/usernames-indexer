@@ -13,7 +13,7 @@ env:
   # Must match rust-version in Cargo.toml — the msrv job is what keeps that
   # manifest claim from rotting.
   RUST_MSRV: 1.95
-  NIGHTLY: nightly-2025-07-01
+  NIGHTLY: nightly-2026-08-10
   FOUNDRY_VERSION: v1.7.1
 
 jobs:
