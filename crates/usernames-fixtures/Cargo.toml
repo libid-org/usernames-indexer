@@ -8,6 +8,9 @@ repository.workspace = true
 description = "Fixtures the usernames integration suites share: ENS gateway requests, a suite's chain written and read the way the services do, the libid contracts on anvil, and waits on the database."
 publish = false
 
+[lints]
+workspace = true
+
 [dependencies]
 alloy = { workspace = true, features = ["node-bindings", "signer-local"] }
 axum.workspace = true

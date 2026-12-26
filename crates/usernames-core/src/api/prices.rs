@@ -923,7 +923,7 @@ impl Prices {
         let mut requests = JoinSet::new();
         for batch in asked.chunks(BATCH) {
             let url = self.source.price_url(&self.endpoints.prices, batch);
-            let batch: BTreeSet<String> = batch.iter().map(|id| id.to_string()).collect();
+            let batch: BTreeSet<String> = batch.iter().map(|id| (*id).clone()).collect();
             let (source, client) = (self.source, self.client.clone());
             requests.spawn(async move { source.prices(client, url?, &batch, now).await });
         }

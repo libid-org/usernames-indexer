@@ -76,6 +76,7 @@ use usernames_core::{
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
+    Account,
     ChainEntry,
     ChainId,
     Events,
@@ -217,7 +218,7 @@ impl Journey for NamesEvent {
     }
 
     fn paid_to(holder: Address, id: &str, handle: &str, receiver: Address) -> Vec<Self> {
-        let mut tx = Self::bind(holder, X, id, handle, 1, false);
+        let mut tx = Self::bind(holder, Account(X, id, handle), 1, false);
         tx.push(Self::BindFeePaid {
             authorization_digest: node(handle),
             receiver,
@@ -473,7 +474,10 @@ async fn the_journal_adds_up_per_chain_and_day() {
         .apply_tx(IN_A, NamesEvent::paid_bind(ALICE, "1", "alice"))
         .await;
     suite
-        .apply_tx(IN_A + 1, NamesEvent::bind(BOB, X, "2", "bob", 1, false))
+        .apply_tx(
+            IN_A + 1,
+            NamesEvent::bind(BOB, Account(X, "2", "bob"), 1, false),
+        )
         .await;
     for (block, token, sender, amount) in [
         (IN_A + 2, NATIVE, SENDER, ETHER),
@@ -515,11 +519,14 @@ async fn the_journal_adds_up_per_chain_and_day() {
         received: U256::from(1_000u64),
     });
     suite.apply(IN_B + 3, refund).await;
-    let mut tx = NamesEvent::bind(ALICE, GITHUB, "3", "carol", 1, false);
+    let mut tx = NamesEvent::bind(ALICE, Account(GITHUB, "3", "carol"), 1, false);
     tx.push(NamesEvent::retire(X, "bob", BOB));
     suite.apply_tx(IN_B + 4, tx).await;
     suite
-        .apply_tx(IN_B + 5, NamesEvent::bind(EVE, X, "5", "eve", 1, false))
+        .apply_tx(
+            IN_B + 5,
+            NamesEvent::bind(EVE, Account(X, "5", "eve"), 1, false),
+        )
         .await;
     suite
         .apply(IN_B + 6, NamesEvent::claimed("eve", NATIVE, EVE, 7))
@@ -654,9 +661,12 @@ async fn a_freed_handle_onboards_its_next_holder() {
     // Day A: frank links "frank", then moves his account to another handle,
     // which frees it; two deposits follow.
     suite
-        .apply_tx(IN_A, NamesEvent::bind(FRANK, X, "7", "frank", 1, false))
+        .apply_tx(
+            IN_A,
+            NamesEvent::bind(FRANK, Account(X, "7", "frank"), 1, false),
+        )
         .await;
-    let mut moved = NamesEvent::bind(FRANK, X, "7", "frankie", 1, false);
+    let mut moved = NamesEvent::bind(FRANK, Account(X, "7", "frankie"), 1, false);
     moved.push(NamesEvent::retire(X, "frank", FRANK));
     suite.apply_tx(IN_A + 1, moved).await;
     suite
@@ -673,7 +683,10 @@ async fn a_freed_handle_onboards_its_next_holder() {
         .await;
     // Day B: grace's account takes the handle and claims both.
     suite
-        .apply_tx(IN_B, NamesEvent::bind(GRACE, X, "8", "frank", 1, false))
+        .apply_tx(
+            IN_B,
+            NamesEvent::bind(GRACE, Account(X, "8", "frank"), 1, false),
+        )
         .await;
     suite
         .apply(
@@ -838,16 +851,28 @@ async fn a_wallet_on_two_chains_counts_once_across_them() {
 
     // Roamer is folded in day order, nomad's later day first.
     other
-        .apply_tx(IN_A, NamesEvent::bind(ROAMER, X, "6", "roamer", 1, false))
+        .apply_tx(
+            IN_A,
+            NamesEvent::bind(ROAMER, Account(X, "6", "roamer"), 1, false),
+        )
         .await;
     suite
-        .apply_tx(IN_B, NamesEvent::bind(ROAMER, X, "6", "roamer", 1, false))
+        .apply_tx(
+            IN_B,
+            NamesEvent::bind(ROAMER, Account(X, "6", "roamer"), 1, false),
+        )
         .await;
     suite
-        .apply_tx(IN_B + 1, NamesEvent::bind(NOMAD, X, "9", "nomad", 1, false))
+        .apply_tx(
+            IN_B + 1,
+            NamesEvent::bind(NOMAD, Account(X, "9", "nomad"), 1, false),
+        )
         .await;
     other
-        .apply_tx(IN_A + 1, NamesEvent::bind(NOMAD, X, "9", "nomad", 1, false))
+        .apply_tx(
+            IN_A + 1,
+            NamesEvent::bind(NOMAD, Account(X, "9", "nomad"), 1, false),
+        )
         .await;
     let now = suite.api();
     let after = now.stats().await;
@@ -932,14 +957,17 @@ async fn two_chains_fold_the_same_new_wallets_at_once() {
     other.forget().await;
     let second = other.writer().await;
     first
-        .apply_tx(IN_A, NamesEvent::bind(ALICE, X, "1", "alice", 1, false))
+        .apply_tx(
+            IN_A,
+            NamesEvent::bind(ALICE, Account(X, "1", "alice"), 1, false),
+        )
         .await;
     let then = suite.api();
     let before = then.stats().await;
     let days_before: Vec<AllChainsDay> = then.days(None).await;
     let both = || {
-        let mut binds = NamesEvent::bind(ROAMER, X, "6", "roamer", 1, false);
-        binds.extend(NamesEvent::bind(NOMAD, X, "9", "nomad", 1, false));
+        let mut binds = NamesEvent::bind(ROAMER, Account(X, "6", "roamer"), 1, false);
+        binds.extend(NamesEvent::bind(NOMAD, Account(X, "9", "nomad"), 1, false));
         binds
     };
 
@@ -996,7 +1024,7 @@ async fn days_come_thirty_to_a_page() {
     let starts: Vec<i64> = (0..31).map(|day| DAY_A + day * 86_400).collect();
     for day in 0..31u64 {
         let (id, handle) = ((100 + day).to_string(), format!("alice{day}"));
-        let bind = NamesEvent::bind(ALICE, X, &id, &handle, 1, false);
+        let bind = NamesEvent::bind(ALICE, Account(X, &id, &handle), 1, false);
         suite.apply_tx(IN_A + day * 86_400, bind).await;
     }
 
@@ -1029,7 +1057,7 @@ async fn the_referral_splitter_is_no_user() {
     suite
         .apply_tx(
             IN_A,
-            NamesEvent::bind(REFERRER, X, "9", "referrer", 1, false),
+            NamesEvent::bind(REFERRER, Account(X, "9", "referrer"), 1, false),
         )
         .await;
     let forward = NamesEvent::Escrow(EscrowEvent::Forwarded {
@@ -1454,14 +1482,20 @@ async fn fees_collected_and_shares_paid_add_up() {
 async fn an_answer_is_served_again_until_it_expires() {
     let suite = Suite::open(&SUITE, CHAIN).await;
     suite
-        .apply_tx(IN_A, NamesEvent::bind(ALICE, X, "1", "alice", 1, false))
+        .apply_tx(
+            IN_A,
+            NamesEvent::bind(ALICE, Account(X, "1", "alice"), 1, false),
+        )
         .await;
     let api = suite.api();
     let first = api.stats().await;
     assert_eq!(first.clone().chain(CHAIN).total.links, [links(X, 1, 1)]);
 
     suite
-        .apply_tx(IN_A + 1, NamesEvent::bind(BOB, X, "2", "bob", 1, false))
+        .apply_tx(
+            IN_A + 1,
+            NamesEvent::bind(BOB, Account(X, "2", "bob"), 1, false),
+        )
         .await;
     let mut requests = JoinSet::new();
     for _ in 0..10 {

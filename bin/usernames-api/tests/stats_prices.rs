@@ -98,6 +98,7 @@ use usernames_core::{
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
+    Account,
     ChainEntry,
     ChainId,
     Events,
@@ -868,7 +869,12 @@ async fn escrow_amounts_are_valued_at_the_served_prices() {
     suite
         .apply_tx(
             11,
-            NamesEvent::bind(HOLDER, KnownPlatform::X, "901", "dave", 5_000, false),
+            NamesEvent::bind(
+                HOLDER,
+                Account(KnownPlatform::X, "901", "dave"),
+                5_000,
+                false,
+            ),
         )
         .await;
     let claimable: AddressAmounts = api
@@ -907,7 +913,12 @@ async fn totals_are_valued_at_the_served_prices() {
     suite
         .apply_tx(
             11,
-            NamesEvent::bind(HOLDER, KnownPlatform::X, "901", "dave", 5_000, false),
+            NamesEvent::bind(
+                HOLDER,
+                Account(KnownPlatform::X, "901", "dave"),
+                5_000,
+                false,
+            ),
         )
         .await;
 
@@ -986,7 +997,12 @@ async fn a_listed_token_without_a_price_stays_in_the_totals() {
     suite
         .apply_tx(
             11,
-            NamesEvent::bind(HOLDER, KnownPlatform::X, "901", "dave", 5_000, false),
+            NamesEvent::bind(
+                HOLDER,
+                Account(KnownPlatform::X, "901", "dave"),
+                5_000,
+                false,
+            ),
         )
         .await;
 
@@ -1076,7 +1092,12 @@ async fn a_failed_computation_keeps_the_last_prices() {
     suite
         .apply_tx(
             11,
-            NamesEvent::bind(HOLDER, KnownPlatform::X, "901", "dave", 5_000, false),
+            NamesEvent::bind(
+                HOLDER,
+                Account(KnownPlatform::X, "901", "dave"),
+                5_000,
+                false,
+            ),
         )
         .await;
     // No answer is kept, so every request computes. A token both listed and
@@ -1676,7 +1697,12 @@ async fn a_symbol_names_only_a_listed_token_or_a_chains_own_coin() {
     suite
         .apply_tx(
             11,
-            NamesEvent::bind(HOLDER, KnownPlatform::X, "901", "dave", 5_000, false),
+            NamesEvent::bind(
+                HOLDER,
+                Account(KnownPlatform::X, "901", "dave"),
+                5_000,
+                false,
+            ),
         )
         .await;
     let api = AppState::new(Store::new(suite.pool.clone()))

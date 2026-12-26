@@ -32,6 +32,7 @@ use usernames_core::{
 };
 use usernames_fixtures::{
     database_url,
+    Account,
     ChainId,
     Events,
     OwnDatabase,
@@ -127,7 +128,7 @@ impl Undone {
     async fn record(&self, block: u64, handle: &str) {
         let mut window = self.writer.begin_recorded(block).await.expect("a window");
         let id = block.to_string();
-        let events = NamesEvent::bind(BOB, X, &id, handle, 1_000, true);
+        let events = NamesEvent::bind(BOB, Account(X, &id, handle), 1_000, true);
         Self::apply(&mut window, block, TODAY, events).await;
         window.commit(block).await.expect("the window commits");
     }
@@ -200,13 +201,23 @@ async fn a_rollback_restores_every_derived_table() {
     let undone = Undone::open(ChainId::UndoEveryTableChain).await;
     let share = U256::from(300);
     let mut first = undone.writer.begin_recorded(1).await.expect("a window");
-    let mut events = NamesEvent::bind(ALICE, X, "1", "undo_named", 1_000, true);
-    events.extend(NamesEvent::bind(CAROL, X, "3", "undo_quiet", 1_000, false));
+    let mut events = NamesEvent::bind(ALICE, Account(X, "1", "undo_named"), 1_000, true);
+    events.extend(NamesEvent::bind(
+        CAROL,
+        Account(X, "3", "undo_quiet"),
+        1_000,
+        false,
+    ));
     events.extend([
         deposited("undo_wide", BOB, U256::MAX),
         deposited("undo_open", BOB, U256::from(7)),
     ]);
-    events.extend(NamesEvent::bind(BOB, X, "2", "undo_bound", 1_000, false));
+    events.extend(NamesEvent::bind(
+        BOB,
+        Account(X, "2", "undo_bound"),
+        1_000,
+        false,
+    ));
     events.extend([
         deposited("undo_referrer", SPLITTER, share),
         NamesEvent::Referred {
@@ -242,7 +253,7 @@ async fn a_rollback_restores_every_derived_table() {
     }
     // A day earlier, so the wallets' first days move.
     let mut second = undone.writer.begin_recorded(2).await.expect("a window");
-    let mut events = NamesEvent::bind(ALICE, X, "1", "undo_named", 2_000, false);
+    let mut events = NamesEvent::bind(ALICE, Account(X, "1", "undo_named"), 2_000, false);
     events.extend([
         NamesEvent::revealed(X, "undo_quiet"),
         NamesEvent::unpublish(ALICE),
@@ -280,9 +291,7 @@ async fn a_rollback_undoes_several_windows() {
     let bind = |block: u8| {
         NamesEvent::bind(
             holder(block),
-            X,
-            &block.to_string(),
-            "undo_several",
+            Account(X, &block.to_string(), "undo_several"),
             1,
             true,
         )
@@ -329,7 +338,7 @@ async fn a_rollback_the_undo_does_not_cover_replays_the_journal() {
     let undone = Undone::open(ChainId::UndoUncoveredChain).await;
     let bind = |block: u64| {
         let handle = format!("undo_uncovered_{block}");
-        NamesEvent::bind(BOB, X, &block.to_string(), &handle, 1, true)
+        NamesEvent::bind(BOB, Account(X, &block.to_string(), &handle), 1, true)
     };
     let chain = undone.chain();
     let texts = || async {
@@ -506,7 +515,8 @@ async fn the_undo_is_kept_as_deep_as_the_hashes() {
         };
         if block != 5 {
             let handle = format!("undo_depth_{block}");
-            let events = NamesEvent::bind(BOB, X, &block.to_string(), &handle, 1, true);
+            let events =
+                NamesEvent::bind(BOB, Account(X, &block.to_string(), &handle), 1, true);
             Undone::apply(&mut window, block, TODAY, events).await;
         }
         window.set_final(block).await.expect("the final block");

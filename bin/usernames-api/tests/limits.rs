@@ -50,6 +50,7 @@ use usernames_core::{
 };
 use usernames_fixtures::{
     database_url,
+    Account,
     ChainId,
     Events,
     Sessions,
@@ -125,9 +126,7 @@ async fn a_request_past_its_timeout_is_answered_and_frees_its_connection() {
             10,
             NamesEvent::bind(
                 Address::repeat_byte(1),
-                KnownPlatform::X,
-                "1",
-                "alice",
+                Account(KnownPlatform::X, "1", "alice"),
                 1,
                 true,
             ),
@@ -188,9 +187,7 @@ async fn a_read_past_the_statement_timeout_is_answered_busy() {
             10,
             NamesEvent::bind(
                 Address::repeat_byte(1),
-                KnownPlatform::X,
-                "1",
-                "alice",
+                Account(KnownPlatform::X, "1", "alice"),
                 1,
                 true,
             ),

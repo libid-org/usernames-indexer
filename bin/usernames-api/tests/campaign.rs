@@ -89,6 +89,7 @@ use usernames_core::{
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
+    Account,
     ChainId,
     Events,
     Sessions,
@@ -332,20 +333,20 @@ impl Campaign {
 ///   claim theirs, and bob then pays the third.
 async fn journey() -> Suite {
     let suite = Suite::open(&SUITE, CHAIN).await;
-    let mut tx = NamesEvent::bind(ALICE, X, ALICE_X_ID, ALICE_HANDLE, 1, true);
+    let mut tx = NamesEvent::bind(ALICE, Account(X, ALICE_X_ID, ALICE_HANDLE), 1, true);
     tx.extend(NamesEvent::bind(
         ALICE,
-        GOOGLE,
-        ALICE_SUB,
-        ALICE_EMAIL,
+        Account(GOOGLE, ALICE_SUB, ALICE_EMAIL),
         1,
         false,
     ));
     tx.extend(NamesEvent::bind(
         ALICE,
-        KnownPlatform::Telegram,
-        ALICE_TELEGRAM_ID,
-        ALICE_TELEGRAM_HANDLE,
+        Account(
+            KnownPlatform::Telegram,
+            ALICE_TELEGRAM_ID,
+            ALICE_TELEGRAM_HANDLE,
+        ),
         1,
         false,
     ));
@@ -358,13 +359,16 @@ async fn journey() -> Suite {
     }
     let [bobs, carols, unheld] = NEW_HANDLES;
     suite
-        .apply_tx(IN + 7, NamesEvent::bind(BOB, X, BOB_X_ID, bobs, 1, false))
+        .apply_tx(
+            IN + 7,
+            NamesEvent::bind(BOB, Account(X, BOB_X_ID, bobs), 1, false),
+        )
         .await;
     suite.apply(IN + 8, claim(BOB, bobs)).await;
     suite
         .apply_tx(
             IN + 9,
-            NamesEvent::bind(CAROL, X, CAROL_X_ID, carols, 1, false),
+            NamesEvent::bind(CAROL, Account(X, CAROL_X_ID, carols), 1, false),
         )
         .await;
     suite.apply(IN + 10, claim(CAROL, carols)).await;
@@ -573,20 +577,20 @@ async fn an_identifier_reaches_the_wallet_it_was_linked_to_at_to() {
     suite
         .apply_tx(
             IN + 12,
-            NamesEvent::bind(DANA, X, DANA_X_ID, DANA_HANDLE, 1, false),
+            NamesEvent::bind(DANA, Account(X, DANA_X_ID, DANA_HANDLE), 1, false),
         )
         .await;
     suite.apply(IN + 13, deposit(DANA, NEW_HANDLES[2])).await;
     suite
         .apply_tx(
             AFTER + 1,
-            NamesEvent::bind(DANA_LATER, X, DANA_X_ID, DANA_HANDLE, 1, false),
+            NamesEvent::bind(DANA_LATER, Account(X, DANA_X_ID, DANA_HANDLE), 1, false),
         )
         .await;
     suite
         .apply_tx(
             AFTER + 2,
-            NamesEvent::bind(ERIN, X, ERIN_X_ID, "campaign_erin", 1, false),
+            NamesEvent::bind(ERIN, Account(X, ERIN_X_ID, "campaign_erin"), 1, false),
         )
         .await;
     let campaign = Campaign::over(suite.pool.clone());
@@ -643,20 +647,25 @@ async fn an_account_id_with_a_leading_zero_reaches_no_wallet() {
     let suite = Suite::open(&SUITE, CHAIN).await;
     let padded_x = format!("0{ALICE_X_ID}");
     let padded_telegram = format!("0{ALICE_TELEGRAM_ID}");
-    let mut tx = NamesEvent::bind(CAROL, X, &padded_x, "campaign_padded_x", 1, false);
+    let mut tx =
+        NamesEvent::bind(CAROL, Account(X, &padded_x, "campaign_padded_x"), 1, false);
     tx.extend(NamesEvent::bind(
         CAROL,
-        KnownPlatform::Telegram,
-        &padded_telegram,
-        "campaign_padded_tg",
+        Account(
+            KnownPlatform::Telegram,
+            &padded_telegram,
+            "campaign_padded_tg",
+        ),
         1,
         false,
     ));
     tx.extend(NamesEvent::bind(
         ALICE,
-        KnownPlatform::Telegram,
-        ALICE_TELEGRAM_ID,
-        ALICE_TELEGRAM_HANDLE,
+        Account(
+            KnownPlatform::Telegram,
+            ALICE_TELEGRAM_ID,
+            ALICE_TELEGRAM_HANDLE,
+        ),
         1,
         false,
     ));

@@ -70,7 +70,10 @@ pub struct LogPosition {
 /// own — the contracts' natspec is the reference. Every `uint256` stays a
 /// `U256`: escrowed amounts are token units, and nothing bounds them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[expect(
+    missing_docs,
+    reason = "the fields are the Solidity event's parameters, documented there"
+)]
 pub enum NamesEvent {
     /// A holder proved an identity: its two nodes, never the id or handle.
     /// The ceremony version is logged and never stored on chain, so this
@@ -322,7 +325,10 @@ impl Source {
 
 /// One decoded `HandleEscrow` event: what moves the escrow's books.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(missing_docs)]
+#[expect(
+    missing_docs,
+    reason = "the fields are the Solidity event's parameters, documented there"
+)]
 pub enum EscrowEvent {
     /// Value escrowed for a handle node nobody holds, booked under `sender`
     /// in `round`, which the node's next `Claimed` closes. The sender's whole

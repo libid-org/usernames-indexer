@@ -20,6 +20,7 @@ use usernames_core::{
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
+    Account,
     ChainId,
     Derived,
     Events,
@@ -84,7 +85,12 @@ impl Chain {
             .flat_map(|wallet| {
                 let (id, handle) = (wallet.to_string(), format!("across_{wallet}"));
                 let holder = Address::repeat_byte(*wallet);
-                NamesEvent::bind(holder, KnownPlatform::X, &id, &handle, block, false)
+                NamesEvent::bind(
+                    holder,
+                    Account(KnownPlatform::X, &id, &handle),
+                    block,
+                    false,
+                )
             })
             .collect();
         match self.way {

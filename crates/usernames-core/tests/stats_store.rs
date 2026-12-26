@@ -29,15 +29,22 @@ use usernames_core::{
     nodes::KnownPlatform,
 };
 
-/// The accounts per platform as the stats read counts them, by platform id.
-async fn accounts(conn: &mut PgConnection) -> HashMap<B256, i64> {
-    sqlx::query_as::<_, AccountsRow>(sql::STATS_ACCOUNTS)
-        .fetch_all(conn)
-        .await
-        .expect("the accounts")
-        .into_iter()
-        .map(|row| (row.platform_id, row.accounts))
-        .collect()
+/// What the stats read counts on a connection.
+trait Counts {
+    /// The accounts per platform, by platform id.
+    async fn accounts(&mut self) -> HashMap<B256, i64>;
+}
+
+impl Counts for PgConnection {
+    async fn accounts(&mut self) -> HashMap<B256, i64> {
+        sqlx::query_as::<_, AccountsRow>(sql::STATS_ACCOUNTS)
+            .fetch_all(self)
+            .await
+            .expect("the accounts")
+            .into_iter()
+            .map(|row| (row.platform_id, row.accounts))
+            .collect()
+    }
 }
 
 /// An account bound on two chains is one account of its platform, and
@@ -57,7 +64,7 @@ async fn an_account_bound_on_two_chains_is_one() {
         .execute(&mut *tx)
         .await
         .expect("no undo is recorded");
-    let before = accounts(&mut tx).await;
+    let before = tx.accounts().await;
     let x = keccak256("stats_store: one X account");
     let github = keccak256("stats_store: one GitHub account");
     for (chain_id, id_node, platform) in [
@@ -90,7 +97,7 @@ async fn an_account_bound_on_two_chains_is_one() {
         .await
         .expect("an id bound");
     }
-    let after = accounts(&mut tx).await;
+    let after = tx.accounts().await;
     let added = |platform: KnownPlatform| {
         let id = platform.id();
         after.get(&id).copied().unwrap_or(0) - before.get(&id).copied().unwrap_or(0)
@@ -203,7 +210,7 @@ async fn a_day_page_reads_the_listed_keys_that_have_rows() {
         (chain_id, "fees", every.clone(), Some(day(100)), 5),
         (chain_id, "fees", of(0xFE), Some(day(100)), 6),
         (chain_id, "deposited", every.clone(), Some(day(100)), 8),
-        (chain_id, "deposited", every.clone(), Some(day(101)), 9),
+        (chain_id, "deposited", every, Some(day(101)), 9),
         (
             chain_id,
             "deposited",

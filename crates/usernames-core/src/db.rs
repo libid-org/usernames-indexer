@@ -76,7 +76,10 @@ pub mod referral;
 pub mod referrals;
 pub mod search;
 // Each statement is named by its file under `sql/`, which says what it does.
-#[allow(missing_docs)]
+#[expect(
+    missing_docs,
+    reason = "each statement is named by its file, which says what it does"
+)]
 pub mod sql;
 pub mod stats;
 pub mod totals;

@@ -194,6 +194,7 @@ pub use stats::{
 };
 pub use suite::{
     database_url,
+    Account,
     ChainWatch,
     Entries,
     Events,

@@ -22,7 +22,7 @@ use tokio::{
 use url::Url;
 
 /// The proxy's listening end and its switch.
-pub struct Proxy {
+pub(crate) struct Proxy {
     url: Url,
     silent: watch::Sender<bool>,
 }
@@ -30,7 +30,7 @@ pub struct Proxy {
 impl Proxy {
     /// Listen on a free local port, relaying every connection to the server
     /// `database` names.
-    pub async fn start(database: &str) -> Self {
+    pub(crate) async fn start(database: &str) -> Self {
         let mut url: Url = database.parse().expect("a database URL");
         let upstream = format!(
             "{}:{}",
@@ -60,12 +60,12 @@ impl Proxy {
     }
 
     /// The database URL through the proxy.
-    pub fn url(&self) -> &str {
+    pub(crate) fn url(&self) -> &str {
         self.url.as_str()
     }
 
     /// Stop relaying, for good, and keep every socket open.
-    pub fn silence(&self) {
+    pub(crate) fn silence(&self) {
         self.silent.send_replace(true);
     }
 }

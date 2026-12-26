@@ -49,6 +49,7 @@ use usernames_core::{
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
+    Account,
     ChainId,
     Events,
     IdNode,
@@ -109,20 +110,17 @@ impl Partner {
 #[tokio::test]
 async fn the_campaign_log_holds_no_identifier_node_wallet_or_secret() {
     let suite = Suite::open(&SUITE, CHAIN).await;
-    let mut tx = NamesEvent::bind(HOLDER, KnownPlatform::X, X_ID, HANDLE, 1, true);
+    let mut tx =
+        NamesEvent::bind(HOLDER, Account(KnownPlatform::X, X_ID, HANDLE), 1, true);
     tx.extend(NamesEvent::bind(
         HOLDER,
-        KnownPlatform::Google,
-        SUB,
-        EMAIL,
+        Account(KnownPlatform::Google, SUB, EMAIL),
         1,
         false,
     ));
     tx.extend(NamesEvent::bind(
         HOLDER,
-        KnownPlatform::Telegram,
-        TELEGRAM_ID,
-        TELEGRAM_HANDLE,
+        Account(KnownPlatform::Telegram, TELEGRAM_ID, TELEGRAM_HANDLE),
         1,
         false,
     ));

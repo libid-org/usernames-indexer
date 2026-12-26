@@ -149,7 +149,7 @@ impl Gateway {
             domain: ens::DEFAULT_DOMAIN.parse().expect("domain"),
             resolver: RESOLVER,
             ens_chain: 1,
-            store: db::Store::new(pool.clone()),
+            store: Store::new(pool.clone()),
             ttl: Duration::from_secs(300),
             max_lag_blocks,
             signer: Arc::new(ManagedSigner::Local(
@@ -738,7 +738,7 @@ async fn a_replay_while_the_gateway_reads_is_refused() {
     // its wait and no other session's.
     const GATEWAY: &str = "gateway under test";
     let gateway_pool = gateway.pool.named(GATEWAY).await;
-    gateway.config.store = db::Store::new(gateway_pool);
+    gateway.config.store = Store::new(gateway_pool);
     let router = gateway.router();
     // The replay holds the handles, and commits once the gateway waits on
     // them.

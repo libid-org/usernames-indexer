@@ -63,7 +63,10 @@ pub enum JournalError {
 /// what a handle history lists; numbers travel as decimal text. The other
 /// fields are the event parameters of the same names.
 #[derive(Debug, Default, sqlx::FromRow)]
-#[allow(missing_docs)]
+#[expect(
+    missing_docs,
+    reason = "the fields are the event parameters of the same names"
+)]
 pub struct EventColumns {
     /// The variant, as [`NamesEvent::kind`] names it.
     pub kind: String,

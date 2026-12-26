@@ -52,6 +52,7 @@ use usernames_core::{
     nodes::KnownPlatform,
 };
 use usernames_fixtures::{
+    Account,
     ChainId,
     Events,
     OwnDatabase,
@@ -300,16 +301,21 @@ impl FixtureChain for PgPool {
             NamesEvent::retire(x, "alice_1", alice),
             NamesEvent::unpublish(alice),
         ];
-        rename.extend(NamesEvent::bind(alice, x, "111", "alice_2", 2500, true));
+        rename.extend(NamesEvent::bind(
+            alice,
+            Account(x, "111", "alice_2"),
+            2500,
+            true,
+        ));
         let blocks = [
-            NamesEvent::bind(alice, x, "111", "alice_1", 1000, true),
-            NamesEvent::bind(bob, github, "9001", "bob_gh", 1000, false),
-            NamesEvent::bind(alice, x, "111", "alice_1", 1500, true),
-            NamesEvent::bind(carol, x, "333", "popular", 1000, false),
-            NamesEvent::bind(dave, x, "444", "popular", 2000, false),
+            NamesEvent::bind(alice, Account(x, "111", "alice_1"), 1000, true),
+            NamesEvent::bind(bob, Account(github, "9001", "bob_gh"), 1000, false),
+            NamesEvent::bind(alice, Account(x, "111", "alice_1"), 1500, true),
+            NamesEvent::bind(carol, Account(x, "333", "popular"), 1000, false),
+            NamesEvent::bind(dave, Account(x, "444", "popular"), 2000, false),
             rename,
             vec![NamesEvent::retire(github, "bob_gh", bob)],
-            NamesEvent::bind(dave, x, "444", "popular", 3000, true),
+            NamesEvent::bind(dave, Account(x, "444", "popular"), 3000, true),
         ];
         for (block, events) in (1u64..).zip(blocks) {
             writer.apply_tx(block, events).await;
