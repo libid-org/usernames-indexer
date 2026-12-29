@@ -403,6 +403,10 @@ pub enum ChainId {
     IndexerLoopAnUnknownEscrowTopicLeftOutStopsTheIndexLater = 43347,
     /// Indexer loop a refused longer range leaves the new blocks read.
     IndexerLoopARefusedLongerRangeLeavesTheNewBlocksRead = 43348,
+    /// Indexer loop an unanswered longer range is asked for once.
+    IndexerLoopAnUnansweredLongerRangeIsAskedForOnce = 43349,
+    /// Indexer loop a change already read is not read again.
+    IndexerLoopAChangeAlreadyReadIsNotReadAgain = 43350,
     /// Subscription log chain.
     SubscriptionLogChain = 43335,
     /// The chain id whose ENSIP-11 coin type, set with bit 31, is eden's.
