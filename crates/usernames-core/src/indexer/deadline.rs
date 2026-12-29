@@ -36,6 +36,13 @@ pub struct Deadline(pub Duration);
 #[error("no answer within {0:?}")]
 pub struct Unanswered(pub Duration);
 
+impl Unanswered {
+    /// Whether a call left unanswered is what ended in `error`.
+    pub(crate) fn ended(error: &anyhow::Error) -> bool {
+        error.chain().any(|cause| cause.is::<Self>())
+    }
+}
+
 /// A transport whose calls fail once they go unanswered past `limit`.
 #[derive(Clone, Debug)]
 pub struct Bounded<S> {

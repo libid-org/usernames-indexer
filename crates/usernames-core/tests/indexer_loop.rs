@@ -23,12 +23,14 @@ use alloy::{
     eips::BlockNumberOrTag,
     primitives::{
         Address,
+        Bytes,
         B256,
         U256,
     },
     providers::{
         ext::AnvilApi,
         Provider,
+        MULTICALL3_ADDRESS,
     },
     rpc::types::{
         Filter,
@@ -2977,5 +2979,87 @@ async fn a_refused_longer_range_leaves_the_new_blocks_read() {
         ranges.iter().any(|range| *range.start() <= head),
         "a longer range was asked for: {ranges:?}"
     );
+    chain.stop(running).await;
+}
+
+/// An endpoint that leaves the range with the indexed blocks unanswered is
+/// not asked for the new blocks alone: one missed deadline ends the session.
+#[tokio::test]
+async fn an_unanswered_longer_range_is_asked_for_once() {
+    let chain =
+        Chain::start(ChainId::IndexerLoopAnUnansweredLongerRangeIsAskedForOnce.id())
+            .await;
+    let registry = *chain.libid.registry.address();
+    let running = chain.run(IndexerConfig {
+        stale_after: Duration::from_secs(12),
+        ..chain.keeping()
+    });
+    chain.wait_for_index(chain.head().await).await;
+    chain.mine(1).await;
+    let indexed = chain.head().await;
+    chain.wait_for_index(indexed).await;
+
+    chain.relay.slow_logs_of(Some((registry, u64::MAX)));
+    let asked = chain.relay.logs_ranges(registry).len();
+    chain.mine(1).await;
+    let failed = ChainWatch::new(&chain.pool, chain.writer.store())
+        .await
+        .until(|state| {
+            state
+                .window_error
+                .as_deref()
+                .is_some_and(|error| error.contains("no answer within"))
+        })
+        .await;
+    assert!(
+        failed
+            .position()
+            .valid_for
+            .is_some_and(|left| left > TimeDelta::zero()),
+        "the report outlives the unanswered call: {failed:?}"
+    );
+    // The next session may have asked already, for indexed blocks too.
+    let ranges = chain.relay.logs_ranges(registry).split_off(asked);
+    assert!(!ranges.is_empty());
+    assert!(
+        ranges.iter().all(|range| range.contains(&indexed)),
+        "block {indexed} in each of {ranges:?}"
+    );
+
+    chain.relay.slow_logs_of(None);
+    chain.stop(running).await;
+}
+
+/// A fee change that a read took in is no change when its block is asked for
+/// again: the values stay served while every later read would fail.
+#[tokio::test]
+async fn a_change_already_read_is_not_read_again() {
+    let chain =
+        Chain::start(ChainId::IndexerLoopAChangeAlreadyReadIsNotReadAgain.id()).await;
+    let running = chain.run(chain.keeping());
+    chain.wait_for_index(chain.head().await).await;
+    let fee = U256::from(3 * BIND_FEE);
+    let changed = chain.libid.set_bind_fee(fee).await;
+    let read = ChainWatch::new(&chain.pool, chain.writer.store())
+        .await
+        .until(|state| {
+            state
+                .protocol()
+                .is_some_and(|protocol| protocol.block >= changed)
+        })
+        .await
+        .protocol();
+    assert_eq!(read.as_ref().and_then(|read| read.bind_fee), Some(fee));
+
+    // Multicall3 gone: every read fails from here.
+    chain
+        .node
+        .provider
+        .anvil_set_code(MULTICALL3_ADDRESS, Bytes::new())
+        .await
+        .expect("the code is replaced");
+    chain.follow_asking_again_for(changed).await;
+    let state = chain.writer.store().state().await.expect("the chain's row");
+    assert_eq!(state.protocol(), read);
     chain.stop(running).await;
 }

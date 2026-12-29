@@ -109,9 +109,11 @@ past the lowest kept block from which the range fits `MAX_BLOCK_RANGE`;
 where the two differ, the chain rolls back to the kept block below, and the
 next poll indexes from there. An event the journal holds stays, whether or not
 the answer has it. Where the endpoint refuses the longer range, the new blocks
-are asked for alone. Two kinds of blocks are asked for once: those of the first
-window, with no kept block below them, and, after a longer catch-up, those
-further below the target than `MAX_BLOCK_RANGE`.
+are asked for alone; a call left unanswered is not sent again. Three kinds of
+blocks are asked for once: those of the first window, with no kept block below
+them; after a longer catch-up, those further below the target than
+`MAX_BLOCK_RANGE`; and those of windows that each hold more than half of
+`MAX_BLOCK_RANGE`, which leaves the kept block below them out of range.
 
 A poll records the chain's final block under
 `FINALITY` with each window, in the window's transaction, or alone in a poll
@@ -159,8 +161,8 @@ the poll's `eth_getLogs`.
 - **A renewal** opens a new connection, closes the old one once the new one is
   subscribed, and polls once: the blocks since the last poll are read whether
   or not a log came. A window that changes the contracts to read renews at
-  once. Keep the blocks a chain makes in one renewal time under
-  `MAX_BLOCK_RANGE`.
+  once. Keep the blocks a chain makes in one renewal time to at most
+  half of `MAX_BLOCK_RANGE`, or a quiet chain's blocks are asked for only once.
 - **Without a subscription**, on an endpoint that refuses it or after its
   connection ended, the loop polls every `POLL_INTERVAL`. A lost connection is
   opened again at once, at most once a `POLL_INTERVAL`; a refused one is tried
@@ -575,10 +577,12 @@ readiness probe may look at the STATUS CODE of `/v1/status`, which is 200
 whenever the database answers, but never at a chain's `stale`,
 `reportValidFor` or `lagBlocks`: one stopped indexer would take every chain
 out of rotation, when the gate already refuses that chain alone. And the
-report says only that the loop is alive and its endpoint's head was younger
-than `STALE_AFTER` at the last poll. Progress is
-still what `ENS_MAX_LAG_BLOCKS` measures, and `lastWindowError` is the alert
-for a loop that is up but failing its windows.
+report does not say that the windows commit. Where one window reaches the
+target, its commit alone moves the target and renews the report: a loop whose
+window keeps failing leaves `lagBlocks` as it was and lets the report expire,
+as a stopped one does, and `lastWindowError` tells the two apart. A longer
+catch-up sets the target first: `lagBlocks` then shows how far the cursor
+trails it, and the report stays fresh though the windows fail.
 
 **One gateway, every chain in the store — and a refusal for the rest.** The
 gateway serves whatever chains indexers have written into the database, read

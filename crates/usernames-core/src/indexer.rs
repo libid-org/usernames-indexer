@@ -53,19 +53,20 @@ use futures_util::future::{
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
+use self::{
+    deadline::Unanswered,
+    head::Head,
+    wake::{
+        LogWatch,
+        Polled,
+    },
+};
 pub use self::{
     finality::Finality,
     rpc::{
         RpcUrl,
         RpcUrlError,
         RpcUrlSetting,
-    },
-};
-use self::{
-    head::Head,
-    wake::{
-        LogWatch,
-        Polled,
     },
 };
 use crate::{
@@ -1091,9 +1092,14 @@ impl<'a> Session<'a> {
         let FetchedLogs { again, new: logs } =
             self.fetch_with_indexed(asked_from, from, to).await?;
         // An added splitter's among them: its fee changes the protocol
-        // values though its logs are not journaled yet. No journal tells
-        // which of the indexed blocks' were seen before.
-        let changed = again.iter().chain(&logs).any(Protocol::changed_by);
+        // values though its logs are not journaled yet. A read took in every
+        // change through its block, whether or not an answer held the log.
+        let read_through = self.protocol.as_ref().map(|protocol| protocol.block);
+        let changed = again
+            .iter()
+            .chain(&logs)
+            .filter(|log| log.block_number > read_through)
+            .any(Protocol::changed_by);
         if let Some(head) = keep_hash {
             if self.index_again(again, head).await? {
                 return Ok(Fetched::RolledBack);
@@ -1449,7 +1455,8 @@ impl<'a> Session<'a> {
 
     /// [`Self::fetch`], or its new blocks alone when that fails: an endpoint
     /// that limits the logs of an answer may refuse the longer range, and the
-    /// new blocks are read all the same.
+    /// new blocks are read all the same. A call left unanswered fails the
+    /// window: a second deadline would outlast the report.
     async fn fetch_with_indexed(
         &self,
         asked_from: u64,
@@ -1457,7 +1464,7 @@ impl<'a> Session<'a> {
         to: u64,
     ) -> anyhow::Result<FetchedLogs> {
         match self.fetch(asked_from, from, to).await {
-            Err(error) if asked_from < from => {
+            Err(error) if asked_from < from && !Unanswered::ended(&error) => {
                 let error = self.indexer.rpc.redact(&error);
                 tracing::warn!(
                     %error,
