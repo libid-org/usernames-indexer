@@ -84,6 +84,7 @@ use usernames_fixtures::{
     Sessions,
     StatsRoute,
     Suite,
+    TwoChains,
     Writes,
     SPLITTER,
 };
@@ -841,10 +842,7 @@ async fn unlisted_fee_receivers_count_together() {
 /// what its writes add.
 #[tokio::test]
 async fn a_wallet_on_two_chains_counts_once_across_them() {
-    let suite = Suite::open(&SUITE, CHAIN).await;
-    let other = ChainStore::new(suite.pool.clone(), OTHER_CHAIN);
-    other.forget().await;
-    let other = other.writer().await;
+    let TwoChains { suite, other } = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     let then = suite.api();
     let before = then.stats().await;
     let days_before: Vec<AllChainsDay> = then.days(None).await;
@@ -912,9 +910,7 @@ async fn a_wallet_on_two_chains_counts_once_across_them() {
         .expect("day B listed");
     assert_eq!(day_b.new_users, 2);
 
-    ChainStore::new(suite.pool.clone(), OTHER_CHAIN)
-        .forget()
-        .await;
+    other.store().forget().await;
     let cleared = suite.api();
     assert_eq!(cleared.stats().await.total.users - before.total.users, 2);
     let days_cleared: Vec<AllChainsDay> = cleared.days(None).await;
@@ -1126,10 +1122,7 @@ async fn the_referral_splitter_is_no_user() {
 /// its journal reads them.
 #[tokio::test]
 async fn a_splitter_on_one_chain_is_a_user_on_another() {
-    let suite = Suite::open(&SUITE, CHAIN).await;
-    let other = ChainStore::new(suite.pool.clone(), OTHER_CHAIN);
-    other.forget().await;
-    other.writer().await;
+    let TwoChains { suite, other } = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     suite
         .apply(IN_A, NamesEvent::deposited("dave", NATIVE, SAFE, 7))
         .await;
@@ -1141,7 +1134,7 @@ async fn a_splitter_on_one_chain_is_a_user_on_another() {
     };
     let added =
         Splitters::try_from(vec![Splitter::from(SPLITTER), safe]).expect("two splitters");
-    other.listing(added).await;
+    other.store().listing(added).await;
     let api = suite.api();
     let listed = api.stats().await.chain(CHAIN);
     let listed_days: Vec<DayActivity> = api.days(Some(CHAIN)).await;
@@ -1165,7 +1158,7 @@ async fn a_splitter_on_one_chain_is_a_user_on_another() {
     );
     assert_eq!(listed, fresh);
     assert_eq!(listed_days, fresh_days);
-    other.forget().await;
+    other.store().forget().await;
     suite.store().forget().await;
     suite.done();
 }
@@ -1229,14 +1222,13 @@ async fn a_restart_under_the_same_rule_keeps_the_rollups() {
 /// this build's rule: a rollback and a return count as a fresh fold.
 #[tokio::test]
 async fn a_start_after_an_earlier_build_folds_again() {
-    let suite = Suite::open(&SUITE, CHAIN).await;
-    let other = ChainStore::new(suite.pool.clone(), OTHER_CHAIN);
-    other.forget().await;
+    let TwoChains { suite, other } = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     let safe = Splitter {
         address: SAFE,
         from_block: 1,
     };
     other
+        .store()
         .listing(
             Splitters::try_from(vec![Splitter::from(SPLITTER), safe])
                 .expect("two splitters"),
@@ -1266,7 +1258,7 @@ async fn a_start_after_an_earlier_build_folds_again() {
     assert_eq!(restarted.total.users, 1);
     assert_eq!(restarted, api.stats().await.chain(CHAIN));
     assert_eq!(restarted_days, fresh_days);
-    other.forget().await;
+    other.store().forget().await;
     suite.store().forget().await;
     suite.done();
 }
@@ -1276,9 +1268,7 @@ async fn a_start_after_an_earlier_build_folds_again() {
 /// fresh fold counts it once that chain is upgraded too.
 #[tokio::test]
 async fn chains_upgraded_one_at_a_time_count_as_a_fresh_fold() {
-    let suite = Suite::open(&SUITE, CHAIN).await;
-    let other = ChainStore::new(suite.pool.clone(), OTHER_CHAIN);
-    other.forget().await;
+    let TwoChains { suite, other } = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     // SAFE is a splitter of this chain and a wallet on the other.
     let listed = || {
         let safe = Splitter {
@@ -1294,8 +1284,6 @@ async fn chains_upgraded_one_at_a_time_count_as_a_fresh_fold() {
         .apply(IN_A, NamesEvent::deposited("dave", NATIVE, DAVE, 7))
         .await;
     other
-        .writer()
-        .await
         .apply(IN_A, NamesEvent::deposited("erin", NATIVE, SAFE, 3))
         .await;
     let (on_a, on_b) = (IN_A as i64, IN_B as i64);
@@ -1315,14 +1303,14 @@ async fn chains_upgraded_one_at_a_time_count_as_a_fresh_fold() {
     suite.pool.fold_row_as_earlier(OTHER_CHAIN, on_b).await;
     let api = suite.api();
     let behind: Vec<AllChainsDay> = api.days(None).await;
-    other.writer().await;
+    other.store().writer().await;
     let api = suite.api();
     let upgraded = api.stats().await.total.users;
     let upgraded_days: Vec<AllChainsDay> = api.days(None).await;
     suite.store().unfold().await;
-    other.unfold().await;
+    other.store().unfold().await;
     suite.store().listing(listed()).await;
-    other.writer().await;
+    other.store().writer().await;
     let api = suite.api();
     let fresh_days: Vec<AllChainsDay> = api.days(None).await;
 
@@ -1333,7 +1321,7 @@ async fn chains_upgraded_one_at_a_time_count_as_a_fresh_fold() {
     );
     assert_eq!(upgraded, api.stats().await.total.users);
     assert_eq!(upgraded_days, fresh_days);
-    other.forget().await;
+    other.store().forget().await;
     suite.store().forget().await;
     suite.done();
 }
