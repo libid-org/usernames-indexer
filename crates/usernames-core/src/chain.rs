@@ -162,13 +162,6 @@ impl Contracts {
             .collect()
     }
 
-    /// Whether `emitter` is one of these contracts, whose events the index
-    /// reads; any other watched emitter is a protocol contract, watched only
-    /// for the events that change a [`Protocol`].
-    pub fn emits(&self, emitter: Address) -> bool {
-        self.watched_as(emitter).is_some()
-    }
-
     /// Whether the index reads `log`: one of these contracts emitted it, a
     /// splitter at or after its start. A splitter's earlier logs belong to
     /// whatever the address was before the chain listed it.
