@@ -130,6 +130,7 @@ impl Followed {
             max_log_addresses: NonZeroUsize::MIN,
             start_block: None,
             stale_after: Duration::from_secs(120),
+            subscription_renewal: None,
         };
         let task = tokio::spawn(
             indexer::Indexer::new(

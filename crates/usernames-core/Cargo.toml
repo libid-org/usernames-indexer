@@ -17,7 +17,7 @@ workspace = true
 test-helpers = []
 
 [dependencies]
-alloy = { workspace = true, features = ["json-rpc"] }
+alloy = { workspace = true, features = ["json-rpc", "provider-ws"] }
 alloy-primitives.workspace = true
 anyhow.workspace = true
 axum.workspace = true

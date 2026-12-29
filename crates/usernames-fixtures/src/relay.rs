@@ -11,6 +11,11 @@
 //! the `eth_getLogs` requests naming one address up to a block while the
 //! rest relay, or refuses those requests alone, or falls behind from the
 //! answer to one address's logs within some blocks on.
+//!
+//! On the same address it serves `eth_subscribe` to logs over a WebSocket,
+//! fed by the node's own subscription: on demand it refuses the socket or
+//! leaves it unanswered, withholds the node's logs, pushes ones the test
+//! names, or closes every socket.
 
 use std::{
     net::SocketAddr,
@@ -26,12 +31,29 @@ use alloy::{
         B256,
         U64,
     },
-    rpc::types::Log,
-    transports::http::reqwest,
+    providers::{
+        Provider,
+        ProviderBuilder,
+    },
+    rpc::types::{
+        Filter,
+        Log,
+    },
+    transports::{
+        http::reqwest,
+        ws::WsConnect,
+    },
 };
 use axum::{
     body::Bytes,
-    extract::State,
+    extract::{
+        ws::{
+            Message,
+            WebSocket,
+            WebSocketUpgrade,
+        },
+        State,
+    },
     http::{
         header::CONTENT_TYPE,
         StatusCode,
@@ -49,7 +71,10 @@ use serde::{
 };
 use tokio::{
     net::TcpListener,
-    sync::watch,
+    sync::{
+        broadcast,
+        watch,
+    },
 };
 use url::Url;
 use usernames_core::indexer::RpcUrl;
@@ -112,7 +137,80 @@ struct Shared {
     slowed: watch::Sender<Vec<Address>>,
     /// The filter of every `eth_getLogs` request, in order.
     filters: watch::Sender<Vec<LogsRange>>,
+    /// When the indexer asked for each WebSocket, in order.
+    sockets: watch::Sender<Vec<Instant>>,
+    /// Whether a subscription's socket closes once it is answered.
+    short_lived: watch::Sender<bool>,
+    /// Whether a request for a WebSocket is answered `503`.
+    sockets_refused: watch::Sender<bool>,
+    /// Whether a request for a WebSocket goes unanswered.
+    sockets_held: watch::Sender<bool>,
+    /// The addresses of every subscription answered, in order.
+    subscriptions: watch::Sender<Vec<Vec<Address>>>,
+    /// Whether the node's logs are withheld from the subscriptions.
+    silent: watch::Sender<bool>,
+    /// What the test pushes to every standing subscription.
+    pushed: broadcast::Sender<Pushed>,
 }
+
+/// What a test pushes to the standing subscriptions.
+#[derive(Clone, Debug)]
+enum Pushed {
+    /// A log, as the node would push it.
+    Log(Box<Log>),
+    /// A push whose result is no log.
+    Unreadable,
+    /// Nothing: the socket closes.
+    Close,
+}
+
+/// An `eth_subscribe` request for logs.
+#[derive(Deserialize)]
+struct Subscribe {
+    id: u64,
+    params: (String, Filter),
+}
+
+/// The answer to an `eth_subscribe` request.
+#[derive(Serialize)]
+struct Subscribed {
+    jsonrpc: &'static str,
+    id: u64,
+    result: U64,
+}
+
+/// A push to a subscription.
+#[derive(Serialize)]
+struct Push<T> {
+    jsonrpc: &'static str,
+    method: &'static str,
+    params: PushParams<T>,
+}
+
+#[derive(Serialize)]
+struct PushParams<T> {
+    subscription: U64,
+    result: T,
+}
+
+impl<T: Serialize> Push<T> {
+    /// The message that pushes `result` to [`SUBSCRIPTION`].
+    fn message(result: T) -> Message {
+        let push = Self {
+            jsonrpc: "2.0",
+            method: "eth_subscription",
+            params: PushParams {
+                subscription: SUBSCRIPTION,
+                result,
+            },
+        };
+        let text = serde_json::to_string(&push).expect("a push serializes");
+        Message::Text(text.into())
+    }
+}
+
+/// The id of the one subscription of each socket.
+const SUBSCRIPTION: U64 = U64::from_limbs([1]);
 
 /// Where a hold of one address's first logs request within some blocks
 /// stands.
@@ -296,9 +394,18 @@ impl Relay {
             slow_once: watch::Sender::new(SlowOnce::Off),
             refused_logs: watch::Sender::new(None),
             filters: watch::Sender::new(Vec::new()),
+            sockets: watch::Sender::new(Vec::new()),
+            short_lived: watch::Sender::new(false),
+            sockets_refused: watch::Sender::new(false),
+            sockets_held: watch::Sender::new(false),
+            subscriptions: watch::Sender::new(Vec::new()),
+            silent: watch::Sender::new(false),
+            pushed: broadcast::Sender::new(16),
         });
         let app = Router::new()
-            .route("/", post(Shared::relay))
+            .route("/", post(Shared::relay).get(Shared::socket))
+            // An endpoint whose path holds a key.
+            .route("/v2/{key}", post(Shared::relay).get(Shared::socket))
             .with_state(shared.clone());
         tokio::spawn(async move { axum::serve(listener, app).await });
         Self { addr, shared }
@@ -307,6 +414,13 @@ impl Relay {
     /// The endpoint the indexer is given.
     pub fn url(&self) -> RpcUrl {
         format!("http://{}", self.addr)
+            .parse()
+            .expect("an http URL")
+    }
+
+    /// The endpoint as `url` names one, with a user and a key in its path.
+    pub fn keyed_url(&self, user: &str, key: &str) -> Url {
+        format!("http://{user}@{}/v2/{key}", self.addr)
             .parse()
             .expect("an http URL")
     }
@@ -486,6 +600,77 @@ impl Relay {
             .collect()
     }
 
+    /// Answer every request for a WebSocket `503` from now on, or open it
+    /// again.
+    pub fn refuse_sockets(&self, refused: bool) {
+        self.shared.sockets_refused.send_replace(refused);
+    }
+
+    /// Leave every request for a WebSocket unanswered from now on, or answer
+    /// them again.
+    pub fn hold_sockets(&self, held: bool) {
+        self.shared.sockets_held.send_replace(held);
+    }
+
+    /// Close each subscription's socket once it is answered from now on, or
+    /// let it stand again.
+    pub fn close_each_socket(&self, short_lived: bool) {
+        self.shared.short_lived.send_replace(short_lived);
+    }
+
+    /// When the indexer asked for each WebSocket, in order.
+    pub fn sockets(&self) -> Vec<Instant> {
+        self.shared.sockets.borrow().clone()
+    }
+
+    /// Return once the indexer asked for `times` WebSockets.
+    pub async fn socket_asked(&self, times: usize) {
+        self.shared
+            .sockets
+            .subscribe()
+            .wait_for(|sockets| sockets.len() >= times)
+            .await
+            .map(drop)
+            .expect("the relay outlives its sockets");
+    }
+
+    /// The addresses of every subscription answered, in order.
+    pub fn subscriptions(&self) -> Vec<Vec<Address>> {
+        self.shared.subscriptions.borrow().clone()
+    }
+
+    /// Return once `times` subscriptions were answered.
+    pub async fn subscribed(&self, times: usize) {
+        self.shared
+            .subscriptions
+            .subscribe()
+            .wait_for(|subscriptions| subscriptions.len() >= times)
+            .await
+            .map(drop)
+            .expect("the relay outlives its sockets");
+    }
+
+    /// Withhold the node's logs from every subscription from now on, or push
+    /// them again.
+    pub fn silence(&self, silent: bool) {
+        self.shared.silent.send_replace(silent);
+    }
+
+    /// Push `log` to every standing subscription.
+    pub fn push(&self, log: Log) {
+        self.shared.tell(Pushed::Log(Box::new(log)));
+    }
+
+    /// Push something that is no log to every standing subscription.
+    pub fn push_unreadable(&self) {
+        self.shared.tell(Pushed::Unreadable);
+    }
+
+    /// Close every standing subscription's socket.
+    pub fn close_sockets(&self) {
+        self.shared.tell(Pushed::Close);
+    }
+
     /// How many times the indexer has called `method` through the relay.
     pub fn count(&self, method: &str) -> usize {
         self.times(method).len()
@@ -521,6 +706,100 @@ impl Relay {
 }
 
 impl Shared {
+    /// Hand `pushed` to every standing subscription.
+    fn tell(&self, pushed: Pushed) {
+        self.pushed.send(pushed).expect("a subscription stands");
+    }
+
+    /// Open a WebSocket for one subscription, unless the switches say
+    /// otherwise.
+    async fn socket(
+        State(shared): State<Arc<Self>>,
+        upgrade: WebSocketUpgrade,
+    ) -> Response {
+        shared
+            .sockets
+            .send_modify(|sockets| sockets.push(Instant::now()));
+        shared
+            .sockets_held
+            .subscribe()
+            .wait_for(|held| !*held)
+            .await
+            .map(drop)
+            .expect("the relay outlives its sockets");
+        if *shared.sockets_refused.borrow() {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        upgrade.on_upgrade(move |socket| async move { shared.subscribe(socket).await })
+    }
+
+    /// Serve `socket`'s one subscription until either side closes it. The
+    /// answer goes out twice, as a public node was seen to send it.
+    async fn subscribe(self: Arc<Self>, mut socket: WebSocket) {
+        let Some(Ok(Message::Text(request))) = socket.recv().await else {
+            return;
+        };
+        let Subscribe {
+            id,
+            params: (kind, filter),
+        } = serde_json::from_str(&request).expect("an eth_subscribe request");
+        assert_eq!(kind, "logs");
+        let mut node = self.upstream.clone();
+        node.set_scheme("ws").expect("an http URL takes ws");
+        let node = ProviderBuilder::new()
+            .connect_ws(WsConnect::new(node))
+            .await
+            .expect("anvil serves a WebSocket");
+        let mut logs = node
+            .subscribe_logs(&filter)
+            .await
+            .expect("anvil subscribes");
+        let mut pushed = self.pushed.subscribe();
+        let answer = serde_json::to_string(&Subscribed {
+            jsonrpc: "2.0",
+            id,
+            result: SUBSCRIPTION,
+        })
+        .expect("an answer serializes");
+        for _ in 0..2 {
+            if socket
+                .send(Message::Text(answer.clone().into()))
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+        let addresses = filter.address.iter().copied().collect();
+        self.subscriptions
+            .send_modify(|subscriptions| subscriptions.push(addresses));
+        if *self.short_lived.borrow() {
+            return;
+        }
+        loop {
+            let push = tokio::select! {
+                message = socket.recv() => match message {
+                    Some(Ok(_)) => continue,
+                    Some(Err(_)) | None => return,
+                },
+                log = logs.recv() => {
+                    if *self.silent.borrow() {
+                        continue;
+                    }
+                    Push::message(log.expect("anvil's subscription stands"))
+                }
+                pushed = pushed.recv() => match pushed.expect("the relay stands") {
+                    Pushed::Log(log) => Push::message(log),
+                    Pushed::Unreadable => Push::message("no log"),
+                    Pushed::Close => return,
+                },
+            };
+            if socket.send(push).await.is_err() {
+                return;
+            }
+        }
+    }
+
     /// Relay one call, recording its method. A deaf relay holds the call
     /// until it hears again, and the caller gives up first.
     async fn relay(State(shared): State<Arc<Self>>, call: Bytes) -> Response {

@@ -50,9 +50,10 @@ impl fmt::Debug for RpcUrlSetting {
     }
 }
 
-/// An `http` or `https` JSON-RPC endpoint: the loop polls over HTTP. Its
-/// URL leaves it only for the HTTP client and [`RpcUrl::redact`], and its
-/// `Debug` names the setting alone.
+/// An `http` or `https` JSON-RPC endpoint: the loop polls over HTTP, and
+/// subscribes over the WebSocket on the same host and path. Its URL leaves
+/// it only for those two clients and [`RpcUrl::redact`], and its `Debug`
+/// names the setting alone.
 #[derive(Clone, PartialEq, Eq)]
 pub struct RpcUrl(Url);
 
@@ -79,17 +80,26 @@ impl RpcUrl {
         )
     }
 
+    /// The endpoint's WebSocket: `ws` for `http`, `wss` for `https`, the
+    /// rest as it is.
+    pub(super) fn websocket(&self) -> String {
+        self.0.as_str().replacen("http", "ws", 1)
+    }
+
     /// `error` and its causes as one line, with this endpoint named by its
-    /// setting. An HTTP client's error carries the URL it called, without
-    /// its `user:password@` but with any key its path or query holds, and
-    /// both the process's exit error and `/v1/status` show the line.
+    /// setting. A client's error carries the URL it called, an HTTP client's
+    /// without its `user:password@`, but with any key its path or query
+    /// holds, and the log, the process's exit error and `/v1/status` show the
+    /// line.
     pub fn redact(&self, error: &anyhow::Error) -> String {
-        let without_userinfo =
-            format!("{}://{}", self.0.scheme(), &self.0[Position::BeforeHost..]);
-        error
-            .one_line()
-            .replace(self.0.as_str(), "<RPC_URL>")
-            .replace(&without_userinfo, "<RPC_URL>")
+        let userinfo = &self.0[Position::BeforeUsername..Position::BeforeHost];
+        [self.0.as_str(), &self.websocket()].into_iter().fold(
+            error.one_line(),
+            |line, url| {
+                line.replace(url, "<RPC_URL>")
+                    .replace(&url.replacen(userinfo, "", 1), "<RPC_URL>")
+            },
+        )
     }
 }
 

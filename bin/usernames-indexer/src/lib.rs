@@ -140,6 +140,14 @@ pub struct Config {
     #[arg(long, env = "POLL_INTERVAL", default_value = "5s", value_parser = humantime::parse_duration)]
     pub poll_interval: Duration,
 
+    /// Subscribe to the contracts' logs on `RPC_URL`'s WebSocket, renew the
+    /// subscription this often, `2m` say, and poll after each renewal. A log
+    /// polls every `POLL_INTERVAL` until its block is indexed, and so does an
+    /// endpoint that serves no subscription. Unset polls every
+    /// `POLL_INTERVAL` and subscribes to nothing.
+    #[arg(long, env = "SUBSCRIPTION_RENEWAL", value_parser = humantime::parse_duration)]
+    pub subscription_renewal: Option<Duration>,
+
     /// Largest eth_getLogs window, sized to the RPC provider's limits.
     #[arg(long, env = "MAX_BLOCK_RANGE", default_value_t = 10_000)]
     pub max_block_range: u64,
@@ -201,6 +209,7 @@ impl Config {
             max_log_addresses: self.max_log_addresses,
             start_block: self.start_block,
             stale_after: self.report_validity()?,
+            subscription_renewal: self.subscription_renewal()?,
         };
 
         let provider = config.provider(&rpc_url);
@@ -283,6 +292,23 @@ impl Config {
              back to back"
         );
         Ok(self.poll_interval)
+    }
+
+    /// How often the log subscription is renewed: `SUBSCRIPTION_RENEWAL`,
+    /// refused unless it exceeds a poll interval, where polling alone asks
+    /// as often.
+    pub fn subscription_renewal(&self) -> anyhow::Result<Option<Duration>> {
+        let Some(renewal) = self.subscription_renewal else {
+            return Ok(None);
+        };
+        anyhow::ensure!(
+            renewal > self.poll_interval,
+            "SUBSCRIPTION_RENEWAL ({}) must exceed POLL_INTERVAL ({}), or polling \
+             alone asks as often",
+            humantime::format_duration(renewal),
+            humantime::format_duration(self.poll_interval)
+        );
+        Ok(Some(renewal))
     }
 
     /// How old a `FINALITY` tag may be: `FINALITY_MAX_AGE`, refused under a

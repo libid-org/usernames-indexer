@@ -1,5 +1,6 @@
-//! The indexing loop: read the head every poll interval and commit the
-//! blocks it confirmed in `eth_getLogs` windows.
+//! The indexing loop: read the head and commit the blocks it confirmed in
+//! `eth_getLogs` windows, every poll interval, or, over a log subscription,
+//! when an event comes and at every renewal.
 //!
 //! Each window commits through [`crate::db::Window`] — journal rows, projection
 //! writes and the cursor together — so a crash replays a whole window instead
@@ -11,6 +12,7 @@ pub mod finality;
 pub mod head;
 pub mod retry;
 pub mod rpc;
+mod wake;
 
 use std::{
     future::Future,
@@ -51,13 +53,19 @@ use futures_util::future::{
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
-use self::head::Head;
 pub use self::{
     finality::Finality,
     rpc::{
         RpcUrl,
         RpcUrlError,
         RpcUrlSetting,
+    },
+};
+use self::{
+    head::Head,
+    wake::{
+        LogWatch,
+        Polled,
     },
 };
 use crate::{
@@ -119,6 +127,11 @@ pub struct IndexerConfig {
     /// chunk and a missed cycle, which is why the CLI derives it from
     /// `poll_interval` when nothing sets it.
     pub stale_after: Duration,
+    /// How often the subscription to the contracts' logs is renewed, with a
+    /// poll after each renewal; a log polls every `poll_interval` until its
+    /// block is indexed. Unset subscribes to nothing and polls every
+    /// `poll_interval`.
+    pub subscription_renewal: Option<Duration>,
 }
 
 impl IndexerConfig {
@@ -186,6 +199,9 @@ struct FetchedWindow<'a> {
     final_block: u64,
     /// The hash of block `through`, when the window keeps it.
     hash: Option<B256>,
+    /// Whether the window records its last block as the target, reported
+    /// from now.
+    sets_target: bool,
     /// What the window writes of the stored protocol values.
     protocol: ProtocolWrite<'a>,
 }
@@ -473,6 +489,7 @@ impl Indexer {
             through,
             final_block,
             hash,
+            sets_target,
             protocol,
         } = window;
         let contracts = &self.config.contracts;
@@ -534,6 +551,9 @@ impl Indexer {
                 .record_block(through, hash, self.config.reorg_depth)
                 .await?;
         }
+        if sets_target {
+            window.set_target(through, self.config.stale_after).await?;
+        }
         window.commit(through).await?;
         Ok(applied)
     }
@@ -552,8 +572,9 @@ impl Indexer {
             "usernames indexer starting"
         );
 
+        let mut watch = LogWatch::new(&self.writer, &self.rpc, &self.config);
         while !cancel.is_cancelled() {
-            let session = Session::open(&self).follow(&cancel);
+            let session = Session::open(&self).follow(&mut watch, &cancel);
             if let Err(e) = session.await {
                 if let Some(WindowError::Superseded(superseded)) = e.downcast_ref() {
                     return Err(*superseded);
@@ -730,11 +751,14 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Catch up now and again every poll interval, until cancelled, while
+    /// Catch up now and again whenever `watch` says, until cancelled, while
     /// the logs of the splitters the list added are read beside it; they
     /// are listed at the start of the first poll that finds them read.
-    async fn follow(mut self, cancel: &CancellationToken) -> anyhow::Result<()> {
-        let interval = self.indexer.config.poll_interval;
+    async fn follow(
+        mut self,
+        watch: &mut LogWatch<'_>,
+        cancel: &CancellationToken,
+    ) -> anyhow::Result<()> {
         self.protocol = self
             .indexer
             .writer
@@ -749,9 +773,12 @@ impl<'a> Session<'a> {
             // Listed before the poll's windows, which read the protocol
             // values the backfill withdrew.
             self.list_added().await?;
-            reads.beside(self.catch_up(cancel)).await?;
-            let wait = cancel.run_until_cancelled(sleep(interval));
-            if reads.beside(wait).await.is_none() {
+            let polled = reads.beside(self.catch_up(cancel)).await?;
+            let watched = indexer
+                .config
+                .contracts
+                .watched_with(self.protocol.as_ref());
+            if !reads.beside(watch.wait(polled, &watched, cancel)).await {
                 return Ok(());
             }
         }
@@ -851,7 +878,10 @@ impl<'a> Session<'a> {
     /// block `CONFIRMATIONS` deep past the cursor in `eth_getLogs` windows,
     /// each with the chain's final block. A target that has not passed the
     /// cursor costs no `eth_getLogs` call, and records the final block alone.
-    async fn catch_up(&mut self, cancel: &CancellationToken) -> anyhow::Result<()> {
+    /// The target is reported with the blocks when one window reaches it, so
+    /// an index a poll behind never reads as behind, and before the windows
+    /// of a longer catch-up.
+    async fn catch_up(&mut self, cancel: &CancellationToken) -> anyhow::Result<Polled> {
         let indexer = self.indexer;
         let config = &indexer.config;
         if indexer.clear_pending.load(Ordering::Relaxed) {
@@ -920,11 +950,14 @@ impl<'a> Session<'a> {
         }
         // `head` is how far the chain has grown, `target` how far this loop
         // intends to get. A reader measuring staleness must use the second:
-        // the cursor is never advanced past it.
-        let vouched = indexer
-            .writer
-            .set_chain_target(target, config.stale_after)
-            .await;
+        // the cursor is never advanced past it. Where one window reaches it,
+        // that window's commit records it.
+        let one_window = from <= target && config.window_end(from, target) == target;
+        let mut vouched = !one_window
+            && indexer
+                .writer
+                .set_chain_target(target, config.stale_after)
+                .await;
 
         let mut total = 0usize;
         if rolled_back {
@@ -957,13 +990,22 @@ impl<'a> Session<'a> {
             }
             let window = from..=to;
             let hash = config.keeps_hash(&window, goal).then_some(&head);
-            match self.commit_fetched(window, goal, hash).await? {
+            match self.commit_fetched(window, goal, hash, one_window).await? {
                 Fetched::Committed(events) => {
                     total += events;
                     from = to + 1;
                     self.final_stored = true;
+                    vouched |= one_window;
                 }
-                Fetched::RolledBack => rolled_back = true,
+                Fetched::RolledBack => {
+                    rolled_back = true;
+                    if one_window {
+                        indexer
+                            .writer
+                            .set_chain_target(target, config.stale_after)
+                            .await;
+                    }
+                }
             }
         }
         // A backfill read refused since its last success stays shown.
@@ -974,7 +1016,15 @@ impl<'a> Session<'a> {
         if total > 0 {
             tracing::info!(events = total, through_block = from - 1, "indexed");
         }
-        Ok(())
+        Ok(Polled {
+            through: from.saturating_sub(1),
+            head: head.number,
+            settled: vouched
+                && !rolled_back
+                && self.final_stored
+                && self.values == ProtocolValues::Current
+                && indexer.backfilled.load(Ordering::Relaxed),
+        })
     }
 
     /// Fetch the blocks of `window` and commit them with the cursor and
@@ -985,12 +1035,13 @@ impl<'a> Session<'a> {
     /// reads them again at its end, which takes in every change before it: a
     /// replay reads once, at the head, not at blocks an endpoint may no longer
     /// hold. The contracts the new values name are watched from the next window
-    /// on.
+    /// on. A window that is the poll's `only_window` records the target.
     async fn commit_fetched(
         &mut self,
         window: RangeInclusive<u64>,
         goal: Goal,
         keep_hash: Option<&Head>,
+        only_window: bool,
     ) -> anyhow::Result<Fetched> {
         let (from, to) = (*window.start(), *window.end());
         // Read before the logs: a reorg between the two reads then leaves
@@ -1056,6 +1107,7 @@ impl<'a> Session<'a> {
                 through: to,
                 final_block: goal.final_block,
                 hash,
+                sets_target: only_window,
                 protocol: write,
             })
             .await

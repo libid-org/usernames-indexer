@@ -270,6 +270,22 @@ fn a_redacted_error_names_an_endpoint_with_userinfo_by_its_setting() {
     assert!(stored.contains("<RPC_URL>"), "{stored}");
 }
 
+/// The subscription dials the endpoint's WebSocket, whose URL holds the same
+/// user and key.
+#[test]
+fn a_redacted_error_names_the_endpoint_s_websocket_by_its_setting() {
+    let (user, host) = ("u:MARKER-A", "node.example/v2/MARKER-B");
+    for (http, ws) in [("https", "wss"), ("http", "ws")] {
+        let rpc: RpcUrl = format!("{http}://{user}@{host}")
+            .parse()
+            .expect("an RPC URL");
+        for dialled in [format!("{ws}://{user}@{host}"), format!("{ws}://{host}")] {
+            let stored = rpc.redact(&anyhow::anyhow!("no answer from {dialled}"));
+            assert_eq!(stored, "no answer from <RPC_URL>");
+        }
+    }
+}
+
 /// The setting reads whatever it is given, so no parser quotes it, and
 /// neither the setting, its endpoint nor its refusal prints any of it.
 #[test]

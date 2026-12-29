@@ -32,6 +32,7 @@ use alloy::{
     },
     rpc::types::{
         Filter,
+        Log,
         TransactionRequest,
     },
 };
@@ -91,6 +92,7 @@ use usernames_fixtures::{
         Proof,
         Transacts,
     },
+    protocol::Verifiers,
     relay::Relay,
     ChainId,
     ChainWatch,
@@ -250,7 +252,74 @@ impl Chain {
             max_log_addresses: NonZeroUsize::MIN,
             start_block: Some(0),
             stale_after: Duration::from_secs(120),
+            subscription_renewal: None,
         }
+    }
+
+    /// As [`Self::config`], over a log subscription renewed every
+    /// `renewal`, each catch-up in one window.
+    fn subscribing(&self, confirmations: u64, renewal: Duration) -> IndexerConfig {
+        IndexerConfig {
+            max_block_range: 10_000,
+            subscription_renewal: Some(renewal),
+            ..self.config(confirmations)
+        }
+    }
+
+    /// Run the indexer over a subscription until it waits: the blocks
+    /// through the head its first poll over the subscription found are
+    /// indexed, and no poll is due.
+    async fn run_until_waiting(&self, config: IndexerConfig) -> Running {
+        let confirmations = config.confirmations;
+        let running = self.run(config);
+        timeout(PATIENCE, self.relay.subscribed(1))
+            .await
+            .expect("the indexer subscribed");
+        self.waiting(confirmations).await;
+        running
+    }
+
+    /// Return once the loop made no call for five poll intervals, blocks
+    /// mined over what it may still await. Nothing announces a wait.
+    async fn waiting(&self, confirmations: u64) {
+        timeout(PATIENCE, async {
+            loop {
+                if confirmations > 0 {
+                    self.mine(confirmations).await;
+                }
+                let calls = self.relay.count("eth_getBlockByNumber");
+                sleep(5 * self.config(0).poll_interval).await;
+                if self.relay.count("eth_getBlockByNumber") == calls {
+                    return;
+                }
+            }
+        })
+        .await
+        .expect("the loop waits");
+    }
+
+    /// The last log the registry emitted in `block`.
+    async fn registry_log(&self, block: u64) -> Log {
+        self.node
+            .provider
+            .get_logs(
+                &Filter::new()
+                    .select(block)
+                    .address(*self.libid.registry.address()),
+            )
+            .await
+            .expect("eth_getLogs")
+            .pop()
+            .expect("the registry logged in the block")
+    }
+
+    /// How many events the chain's journal holds.
+    async fn journaled(&self) -> i64 {
+        sqlx::query_scalar(include_str!("sql/journal_count.sql"))
+            .bind(self.writer.store().chain_id())
+            .fetch_one(&self.pool)
+            .await
+            .expect("the journal's count")
     }
 
     /// Run the indexer over the relay.
@@ -1348,6 +1417,10 @@ async fn an_idle_chain_is_polled_once_an_interval_without_logs() {
         logs,
         "an idle poll asked for logs"
     );
+    assert!(
+        chain.relay.sockets().is_empty(),
+        "a loop that only polls subscribed"
+    );
     chain.stop(running).await;
 }
 
@@ -1924,6 +1997,568 @@ async fn a_tagged_block_older_than_its_limit_lets_the_report_expire() {
             .head
             .is_some_and(|recorded| recorded > i64::try_from(head).unwrap()),
         "the recorded head moved past {head}: {expired:?}"
+    );
+    chain.stop(running).await;
+}
+
+/// A renewal time no test reaches: what a poll follows here is a log.
+const UNREACHED: Duration = Duration::from_secs(3600);
+
+/// A log wakes a waiting loop, which polls every interval until the log's
+/// block has its confirmations and is indexed, and then waits again.
+#[tokio::test]
+async fn a_log_polls_until_its_event_is_indexed() {
+    let mut chain =
+        Chain::start(ChainId::IndexerLoopALogPollsUntilItsEventIsIndexed.id()).await;
+    let alice = chain.accounts()[0];
+    let running = chain
+        .run_until_waiting(chain.subscribing(2, UNREACHED))
+        .await;
+
+    let polls = chain.relay.count("eth_getBlockByNumber");
+    let bound = chain.bind("alice", alice).await;
+    timeout(
+        PATIENCE,
+        chain.relay.called("eth_getBlockByNumber", polls + 3),
+    )
+    .await
+    .expect("the log woke the loop");
+    let state = chain.writer.store().state().await.expect("the chain's row");
+    assert!(state.position().cursor.is_some_and(|cursor| cursor < bound));
+
+    chain.mine(2).await;
+    let confirmed = Instant::now();
+    chain.wait_for_index(bound).await;
+    let took = confirmed.elapsed();
+    assert!(took < Duration::from_secs(5), "indexed after {took:?}");
+    assert_eq!(chain.resolve("alice").await, Ok(alice));
+    chain.waiting(0).await;
+    chain.stop(running).await;
+}
+
+/// An event neither subscription told of, the one before the renewal or the
+/// one after it, is indexed by the poll that follows a renewal.
+#[tokio::test]
+async fn an_event_no_subscription_told_is_indexed_at_the_renewal() {
+    let mut chain = Chain::start(
+        ChainId::IndexerLoopAnEventNoSubscriptionToldIsIndexedAtTheRenewal.id(),
+    )
+    .await;
+    let alice = chain.accounts()[0];
+    let running = chain
+        .run_until_waiting(chain.subscribing(0, Duration::from_secs(3)))
+        .await;
+
+    chain.relay.silence(true);
+    let bound = chain.bind("alice", alice).await;
+    chain.wait_for_index(bound).await;
+    assert!(chain.relay.subscriptions().len() >= 2);
+    assert_eq!(chain.resolve("alice").await, Ok(alice));
+    chain.stop(running).await;
+}
+
+/// The logs that come while a poll runs are taken up after it.
+#[tokio::test]
+async fn an_event_during_a_poll_is_indexed() {
+    let mut chain =
+        Chain::start(ChainId::IndexerLoopAnEventDuringAPollIsIndexed.id()).await;
+    let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
+    let running = chain
+        .run_until_waiting(chain.subscribing(0, UNREACHED))
+        .await;
+
+    chain.relay.hold_logs_of(chain.head().await + 1);
+    chain.bind("alice", alice).await;
+    timeout(PATIENCE, chain.relay.holding())
+        .await
+        .expect("the poll for alice's bind is held");
+    let bound = chain.bind("bob", bob).await;
+    chain.relay.release();
+    chain.wait_for_index(bound).await;
+    assert_eq!(chain.resolve("alice").await, Ok(alice));
+    assert_eq!(chain.resolve("bob").await, Ok(bob));
+    chain.stop(running).await;
+}
+
+/// An endpoint that refuses the WebSocket is polled every interval, asked
+/// again at each renewal, and subscribed to once it serves one.
+#[tokio::test]
+async fn an_endpoint_without_subscriptions_is_polled_every_interval() {
+    let mut chain = Chain::start(
+        ChainId::IndexerLoopAnEndpointWithoutSubscriptionsIsPolledEveryInterval.id(),
+    )
+    .await;
+    let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
+    chain.relay.refuse_sockets(true);
+    let config = chain.subscribing(0, Duration::from_secs(1));
+    let interval = config.poll_interval;
+    let running = chain.run(config);
+    timeout(PATIENCE, chain.relay.socket_asked(1))
+        .await
+        .expect("the indexer asked for a WebSocket");
+    let bound = chain.bind("alice", alice).await;
+    chain.wait_for_index(bound).await;
+
+    let polls = chain.relay.count("eth_getBlockByNumber");
+    timeout(
+        PATIENCE,
+        chain.relay.called("eth_getBlockByNumber", polls + 5),
+    )
+    .await
+    .expect("the loop polls without a subscription");
+    spaced(
+        &chain.relay.times("eth_getBlockByNumber")[polls..polls + 5],
+        interval,
+    );
+    timeout(PATIENCE, chain.relay.socket_asked(3))
+        .await
+        .expect("each renewal asks again");
+    assert!(chain.relay.subscriptions().is_empty());
+
+    chain.relay.refuse_sockets(false);
+    timeout(PATIENCE, chain.relay.subscribed(1))
+        .await
+        .expect("the indexer subscribed");
+    let bound = chain.bind("bob", bob).await;
+    chain.wait_for_index(bound).await;
+    chain.stop(running).await;
+}
+
+/// A WebSocket left unanswered is given up at the call limit, and the loop
+/// polls every interval meanwhile.
+#[tokio::test]
+async fn an_unanswered_socket_holds_up_no_poll() {
+    let mut chain =
+        Chain::start(ChainId::IndexerLoopAnUnansweredSocketHoldsUpNoPoll.id()).await;
+    let alice = chain.accounts()[0];
+    chain.relay.hold_sockets(true);
+    // Half of it is the call limit.
+    let stale_after = Duration::from_secs(60);
+    let running = chain.run(IndexerConfig {
+        stale_after,
+        ..chain.subscribing(0, Duration::from_secs(1))
+    });
+    timeout(PATIENCE, chain.relay.socket_asked(1))
+        .await
+        .expect("the indexer asked for a WebSocket");
+    let asked = Instant::now();
+    let bound = chain.bind("alice", alice).await;
+    chain.wait_for_index(bound).await;
+    let took = asked.elapsed();
+    assert!(took < stale_after / 2, "indexed after {took:?}");
+    assert_eq!(chain.relay.sockets().len(), 1, "one opening at a time");
+
+    chain.relay.hold_sockets(false);
+    timeout(PATIENCE, chain.relay.subscribed(1))
+        .await
+        .expect("the indexer subscribed");
+    chain.stop(running).await;
+}
+
+/// A subscription whose connection ends is opened again without waiting for
+/// the renewal, and tells of the next event.
+#[tokio::test]
+async fn an_ended_subscription_is_opened_again() {
+    let mut chain =
+        Chain::start(ChainId::IndexerLoopAnEndedSubscriptionIsOpenedAgain.id()).await;
+    let alice = chain.accounts()[0];
+    let running = chain
+        .run_until_waiting(chain.subscribing(0, UNREACHED))
+        .await;
+
+    chain.relay.close_sockets();
+    timeout(PATIENCE, chain.relay.subscribed(2))
+        .await
+        .expect("the indexer subscribed again");
+    chain.waiting(0).await;
+    let bound = chain.bind("alice", alice).await;
+    chain.wait_for_index(bound).await;
+    chain.stop(running).await;
+}
+
+/// A push that is no log ends its subscription as a lost connection does.
+#[tokio::test]
+async fn an_unreadable_push_opens_another_subscription() {
+    let chain =
+        Chain::start(ChainId::IndexerLoopAnUnreadablePushOpensAnotherSubscription.id())
+            .await;
+    let running = chain
+        .run_until_waiting(chain.subscribing(0, UNREACHED))
+        .await;
+
+    chain.relay.push_unreadable();
+    timeout(PATIENCE, chain.relay.subscribed(2))
+        .await
+        .expect("the indexer subscribed again");
+    chain.stop(running).await;
+}
+
+/// A log naming a block the chain does not reach is polled for one renewal
+/// time; after it each renewal polls once.
+#[tokio::test]
+async fn a_log_far_ahead_ends_its_polls_after_a_renewal_time() {
+    let mut chain =
+        Chain::start(ChainId::IndexerLoopALogFarAheadEndsItsPollsAfterARenewalTime.id())
+            .await;
+    let alice = chain.accounts()[0];
+    let bound = chain.bind("alice", alice).await;
+    let renewal = Duration::from_secs(3);
+    let running = chain.run_until_waiting(chain.subscribing(0, renewal)).await;
+
+    let mut log = chain.registry_log(bound).await;
+    log.block_number = Some(bound + 1_000_000);
+    let polls = chain.relay.count("eth_getBlockByNumber");
+    chain.relay.push(log);
+    timeout(
+        PATIENCE,
+        chain.relay.called("eth_getBlockByNumber", polls + 5),
+    )
+    .await
+    .expect("the log woke the loop");
+    // Past the time it is polled for, a second holds ten poll intervals and
+    // at most one renewal.
+    sleep(renewal + Duration::from_secs(1)).await;
+    let polls = chain.relay.count("eth_getBlockByNumber");
+    sleep(Duration::from_secs(1)).await;
+    let polled = chain.relay.count("eth_getBlockByNumber") - polls;
+    assert!(polled <= 2, "{polled} polls in a second");
+    chain.stop(running).await;
+}
+
+/// The block a log named before a renewal is polled for after it, though
+/// the new subscription does not tell of it again.
+#[tokio::test]
+async fn an_awaited_block_outlives_a_renewal() {
+    let mut chain =
+        Chain::start(ChainId::IndexerLoopAnAwaitedBlockOutlivesARenewal.id()).await;
+    let alice = chain.accounts()[0];
+    let renewal = Duration::from_secs(5);
+    let running = chain.run(chain.subscribing(2, renewal));
+    timeout(PATIENCE, chain.relay.subscribed(2))
+        .await
+        .expect("the first renewal");
+    sleep(renewal - Duration::from_secs(1)).await;
+    let bound = chain.bind("alice", alice).await;
+    timeout(PATIENCE, chain.relay.subscribed(3))
+        .await
+        .expect("the renewal after the log");
+    let state = chain.writer.store().state().await.expect("the chain's row");
+    assert!(state.position().cursor.is_some_and(|cursor| cursor < bound));
+
+    chain.mine(2).await;
+    chain.wait_for_index(bound).await;
+    assert_eq!(
+        chain.relay.subscriptions().len(),
+        3,
+        "indexed at the next renewal alone"
+    );
+    chain.stop(running).await;
+}
+
+/// The first subscription tells nothing of an event before it: the blocks
+/// through the head found once it stands are polled for.
+#[tokio::test]
+async fn an_event_before_the_first_subscription_is_indexed_once_confirmed() {
+    let mut chain = Chain::start(
+        ChainId::IndexerLoopAnEventBeforeTheFirstSubscriptionIsIndexedOnceConfirmed.id(),
+    )
+    .await;
+    let alice = chain.accounts()[0];
+    chain.relay.hold_sockets(true);
+    let running = chain.run(chain.subscribing(2, UNREACHED));
+    timeout(PATIENCE, chain.relay.socket_asked(1))
+        .await
+        .expect("the indexer asked for a WebSocket");
+    let bound = chain.bind("alice", alice).await;
+    chain.relay.hold_sockets(false);
+    timeout(PATIENCE, chain.relay.subscribed(1))
+        .await
+        .expect("the indexer subscribed");
+
+    // Two polls later the one that follows the subscription has read the
+    // head.
+    let polls = chain.relay.count("eth_getBlockByNumber");
+    timeout(
+        PATIENCE,
+        chain.relay.called("eth_getBlockByNumber", polls + 3),
+    )
+    .await
+    .expect("the loop polls for the head it found");
+    chain.mine(2).await;
+    chain.wait_for_index(bound).await;
+    assert_eq!(chain.resolve("alice").await, Ok(alice));
+    chain.stop(running).await;
+}
+
+/// An endpoint that closes each connection as soon as it stands is asked for
+/// the next one a poll interval later at the soonest.
+#[tokio::test]
+async fn a_connection_closed_at_once_is_opened_again_once_an_interval() {
+    let chain = Chain::start(
+        ChainId::IndexerLoopAConnectionClosedAtOnceIsOpenedAgainOnceAnInterval.id(),
+    )
+    .await;
+    chain.relay.close_each_socket(true);
+    let interval = chain.config(0).poll_interval;
+    // A connection that closes before its answer is read counts as refused,
+    // and the next one waits for the renewal.
+    let config = chain.subscribing(0, 5 * interval);
+    let running = chain.run(config);
+    chain.wait_for_index(chain.head().await).await;
+    let calls = chain.relay.count("eth_getBlockByNumber");
+    let sockets = chain.relay.sockets().len();
+    timeout(PATIENCE, chain.relay.socket_asked(sockets + 6))
+        .await
+        .expect("the indexer went on asking");
+    spaced(&chain.relay.sockets(), interval);
+    spaced(
+        &chain.relay.times("eth_getBlockByNumber")[calls..],
+        interval,
+    );
+    chain.stop(running).await;
+}
+
+/// A log its chain removed polls at once: the chain rolls back to the last
+/// block it kept, and the next poll indexes the new fork.
+#[tokio::test]
+async fn a_removed_log_rolls_the_chain_back_at_once() {
+    let mut chain =
+        Chain::start(ChainId::IndexerLoopARemovedLogRollsTheChainBackAtOnce.id()).await;
+    let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
+    let running = chain
+        .run_until_waiting(IndexerConfig {
+            reorg_depth: 20,
+            ..chain.subscribing(0, UNREACHED)
+        })
+        .await;
+    let first = chain.bind("alice", alice).await;
+    chain.wait_for_index(first).await;
+    let second = chain.bind("bob", bob).await;
+    chain.wait_for_index(second).await;
+    let mut log = chain.registry_log(second).await;
+    chain.waiting(0).await;
+
+    chain.replace_from(second).await;
+    chain.mine(1).await;
+    log.removed = true;
+    chain.relay.push(log);
+    chain.wait_for_index(second + 1).await;
+    assert_eq!(chain.resolve("alice").await, Ok(alice));
+    assert_eq!(chain.resolve("bob").await, Err(StatusCode::NOT_FOUND));
+    chain.stop(running).await;
+}
+
+/// A process that dies with a window open leaves none of it, and the next
+/// one indexes each event once.
+#[tokio::test]
+async fn a_process_killed_in_a_window_indexes_each_event_once() {
+    const CHAIN_ID: u64 =
+        ChainId::IndexerLoopAProcessKilledInAWindowIndexesEachEventOnce.id();
+    let mut chain = Chain::start(CHAIN_ID).await;
+    let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
+    let running = chain
+        .run_until_waiting(chain.subscribing(0, UNREACHED))
+        .await;
+    let before = chain.journaled().await;
+    let first = chain.bind("alice", alice).await;
+    chain.wait_for_index(first).await;
+    let bind = chain.journaled().await - before;
+
+    let hold = Hold::of_rollups(&chain).await;
+    let second = chain.bind("bob", bob).await;
+    hold.waited_on(&chain, CHAIN_ID).await;
+    running.task.abort();
+    assert!(running.task.await.is_err_and(|end| end.is_cancelled()));
+    hold.end().await;
+
+    chain.writer = chain
+        .writer
+        .store()
+        .prepare(&mut chain.lease, &chain.libid.contracts())
+        .await
+        .expect("prepare");
+    assert_eq!(chain.journaled().await, before + bind);
+    let running = chain.run(chain.subscribing(0, UNREACHED));
+    chain.wait_for_index(second).await;
+    assert_eq!(chain.journaled().await, before + 2 * bind);
+    assert_eq!(chain.resolve("bob").await, Ok(bob));
+    chain.stop(running).await;
+}
+
+/// A question over more blocks than a reader lets an index trail moves the
+/// target with the blocks: at no moment does the index read as behind.
+#[tokio::test]
+async fn a_question_over_many_blocks_never_reads_as_behind() {
+    let mut chain =
+        Chain::start(ChainId::IndexerLoopAQuestionOverManyBlocksNeverReadsAsBehind.id())
+            .await;
+    let alice = chain.accounts()[0];
+    let running = chain
+        .run_until_waiting(chain.subscribing(0, UNREACHED))
+        .await;
+
+    chain.mine(600).await;
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    let bound = chain.bind("alice", alice).await;
+    timeout(PATIENCE, async {
+        loop {
+            let position = watch.next().await.position();
+            assert_eq!(position.lag_blocks(), Some(0), "{position:?}");
+            assert!(Lag::of(Some(position))
+                .staleness(DEFAULT_MAX_LAG_BLOCKS)
+                .is_none());
+            if position.cursor.is_some_and(|cursor| cursor >= bound) {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the question reached the bind");
+    chain.stop(running).await;
+}
+
+/// A question whose `eth_getLogs` fails leaves the target, the cursor and
+/// the report of the one before it, which nothing renews from then on, and
+/// its error shows; it is asked again every interval.
+#[tokio::test]
+async fn a_failed_question_leaves_the_target_and_its_report() {
+    let mut chain =
+        Chain::start(ChainId::IndexerLoopAFailedQuestionLeavesTheTargetAndItsReport.id())
+            .await;
+    let alice = chain.accounts()[0];
+    let running = chain
+        .run_until_waiting(chain.subscribing(0, UNREACHED))
+        .await;
+    let before = chain
+        .writer
+        .store()
+        .state()
+        .await
+        .expect("the chain's row")
+        .position();
+
+    let registry = *chain.libid.registry.address();
+    chain.relay.refuse_logs_of(Some((registry, u64::MAX)));
+    let bound = chain.bind("alice", alice).await;
+    let failed = ChainWatch::new(&chain.pool, chain.writer.store())
+        .await
+        .until(|state| state.window_error.is_some())
+        .await
+        .position();
+    assert_eq!(failed.target, before.target);
+    assert_eq!(failed.cursor, before.cursor);
+    assert_eq!(failed.reported_at, before.reported_at);
+
+    chain.relay.refuse_logs_of(None);
+    chain.wait_for_index(bound).await;
+    chain.stop(running).await;
+}
+
+/// A loop that waits for a log renews its report without a call to the
+/// endpoint.
+#[tokio::test]
+async fn a_waiting_loop_renews_its_report() {
+    let chain = Chain::start(ChainId::IndexerLoopAWaitingLoopRenewsItsReport.id()).await;
+    chain.mine(1).await;
+    let stale_after = Duration::from_secs(6);
+    let running = chain
+        .run_until_waiting(IndexerConfig {
+            stale_after,
+            ..chain.subscribing(0, UNREACHED)
+        })
+        .await;
+
+    let calls = chain.relay.count("eth_getBlockByNumber");
+    let first = chain.writer.store().state().await.expect("the chain's row");
+    let renewed = |state: &ChainState| state.reported_at > first.reported_at;
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    watch.until(renewed).await;
+    sleep(stale_after).await;
+    let state = chain.writer.store().state().await.expect("the chain's row");
+    assert!(
+        state
+            .position()
+            .valid_for
+            .is_some_and(|left| left > TimeDelta::zero()),
+        "{state:?}"
+    );
+    assert_eq!(chain.relay.count("eth_getBlockByNumber"), calls);
+    chain.stop(running).await;
+}
+
+/// A platform's new verifier is watched from the window that read it: the
+/// subscription is renewed at once to name it.
+#[tokio::test]
+async fn a_new_verifier_is_subscribed_to_at_once() {
+    let chain =
+        Chain::start(ChainId::IndexerLoopANewVerifierIsSubscribedToAtOnce.id()).await;
+    let running = chain
+        .run_until_waiting(chain.subscribing(0, UNREACHED))
+        .await;
+    let verifier =
+        Verifiers::deploy(&chain.node.provider, chain.node.accounts()[0], U256::ZERO)
+            .await
+            .x;
+    let named = |addresses: &Vec<Address>| addresses.contains(&verifier);
+    assert!(!chain.relay.subscriptions().iter().any(named));
+
+    let subscriptions = chain.relay.subscriptions().len();
+    chain.libid.set_verifier(KnownPlatform::X, verifier).await;
+    timeout(PATIENCE, chain.relay.subscribed(subscriptions + 1))
+        .await
+        .expect("the indexer subscribed again");
+    assert!(chain.relay.subscriptions().last().is_some_and(named));
+    chain.stop(running).await;
+}
+
+/// An event whose log came after one subscription ended and before the next
+/// one stood is indexed once confirmed, without a wait for the renewal.
+#[tokio::test]
+async fn an_event_between_two_subscriptions_is_indexed_once_confirmed() {
+    let mut chain = Chain::start(
+        ChainId::IndexerLoopAnEventBetweenTwoSubscriptionsIsIndexedOnceConfirmed.id(),
+    )
+    .await;
+    let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
+    let running = chain
+        .run_until_waiting(chain.subscribing(2, Duration::from_secs(8)))
+        .await;
+
+    // The next subscription is being opened while alice's poll is held.
+    let subscriptions = chain.relay.subscriptions().len();
+    chain.relay.hold_sockets(true);
+    let sockets = chain.relay.sockets().len();
+    timeout(PATIENCE, chain.relay.socket_asked(sockets + 1))
+        .await
+        .expect("the renewal asks for a WebSocket");
+    let first = chain.bind("alice", alice).await;
+    chain.relay.hold_logs_of(first);
+    chain.mine(2).await;
+    timeout(PATIENCE, chain.relay.holding())
+        .await
+        .expect("the poll for alice's bind is held");
+
+    chain.relay.close_sockets();
+    let bound = chain.bind("bob", bob).await;
+    chain.relay.hold_sockets(false);
+    timeout(PATIENCE, chain.relay.subscribed(subscriptions + 1))
+        .await
+        .expect("the indexer subscribed again");
+    let polls = chain.relay.count("eth_getBlockByNumber");
+    chain.relay.release();
+    timeout(
+        PATIENCE,
+        chain.relay.called("eth_getBlockByNumber", polls + 3),
+    )
+    .await
+    .expect("the loop polls for the head it found");
+    chain.mine(2).await;
+    chain.wait_for_index(bound).await;
+    assert_eq!(chain.resolve("bob").await, Ok(bob));
+    assert_eq!(
+        chain.relay.sockets().len(),
+        sockets + 1,
+        "indexed before the next renewal"
     );
     chain.stop(running).await;
 }

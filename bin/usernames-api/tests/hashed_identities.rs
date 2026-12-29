@@ -110,6 +110,7 @@ impl Harness {
                     max_log_addresses: NonZeroUsize::MIN,
                     start_block: None,
                     stale_after: Duration::from_secs(120),
+                    subscription_renewal: None,
                 },
             )
             .run(cancel.clone()),
