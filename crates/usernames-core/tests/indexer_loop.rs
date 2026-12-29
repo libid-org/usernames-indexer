@@ -154,6 +154,16 @@ struct Running {
     task: JoinHandle<Result<(), Superseded>>,
 }
 
+/// An indexer under a tag whose final block, `tagged`, stands between the kept
+/// blocks `kept` and `newest`.
+struct TaggedFinal {
+    running: Running,
+    watch: ChainWatch,
+    kept: u64,
+    tagged: u64,
+    newest: u64,
+}
+
 /// What a proof that `handle` on X is held reports: the handle doubles as
 /// the account id.
 fn x_proof(handle: &'static str) -> Proof {
@@ -326,6 +336,58 @@ impl Chain {
                     && position.cursor == position.target
             })
             .await
+    }
+
+    /// Every block from `block` on replaced by as many empty ones, their
+    /// transactions dropped.
+    async fn replace_from(&self, block: u64) {
+        let blocks = self.head().await - block + 1;
+        let provider = &self.node.provider;
+        provider
+            .anvil_rollback(Some(blocks))
+            .await
+            .expect("the rollback");
+        provider
+            .anvil_drop_all_transactions()
+            .await
+            .expect("the transactions dropped");
+        self.mine(blocks).await;
+    }
+
+    /// Runs the indexer under a tag until its final block, past the block
+    /// where `holder` binds "alice", stands between two kept blocks.
+    async fn final_between_kept(&mut self, holder: Address) -> TaggedFinal {
+        self.mine(2).await;
+        let kept = self.head().await;
+        self.relay.pin_tagged(Some(kept));
+        let running = self.run(IndexerConfig {
+            finality: Finality::Safe,
+            ..self.config(0)
+        });
+        self.wait_for_catch_up(kept, kept).await;
+        let mut watch = ChainWatch::new(&self.pool, self.writer.store()).await;
+        watch.until(|state| state.final_block() == Some(kept)).await;
+
+        // One window past the kept block keeps only its last block's hash;
+        // the tag stands one below it, past alice's bind.
+        self.relay.pin_latest(Some(kept));
+        let bound = self.bind("alice", holder).await;
+        let newest = kept + 5;
+        self.mine(newest - self.head().await).await;
+        let tagged = newest - 1;
+        assert!(bound <= tagged, "alice bound at {bound}");
+        self.relay.pin_tagged(Some(tagged));
+        self.relay.pin_latest(None);
+        watch
+            .until(|state| state.final_block() == Some(tagged))
+            .await;
+        TaggedFinal {
+            running,
+            watch,
+            kept,
+            tagged,
+            newest,
+        }
     }
 
     /// The hash of block `number` on the node.
@@ -638,30 +700,13 @@ async fn a_shorter_fork_past_a_tagged_final_block_withdraws_it() {
         ChainId::IndexerLoopAShorterForkPastATaggedFinalBlockWithdrawsIt.id();
     let mut chain = Chain::start(CHAIN_ID).await;
     let alice = chain.accounts()[0];
-    chain.mine(2).await;
-    let kept = chain.head().await;
-    chain.relay.pin_tagged(Some(kept));
-    let running = chain.run(IndexerConfig {
-        finality: Finality::Safe,
-        ..chain.config(0)
-    });
-    chain.wait_for_catch_up(kept, kept).await;
-    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
-    watch.until(|state| state.final_block() == Some(kept)).await;
-
-    // One window past the kept block keeps only its last block's hash; the
-    // tag stands one below it, past alice's bind.
-    chain.relay.pin_latest(Some(kept));
-    let bound = chain.bind("alice", alice).await;
-    let newest = kept + 5;
-    chain.mine(newest - chain.head().await).await;
-    let tagged = newest - 1;
-    assert!(bound <= tagged, "alice bound at {bound}");
-    chain.relay.pin_tagged(Some(tagged));
-    chain.relay.pin_latest(None);
-    watch
-        .until(|state| state.final_block() == Some(tagged))
-        .await;
+    let TaggedFinal {
+        running,
+        mut watch,
+        kept,
+        tagged,
+        newest,
+    } = chain.final_between_kept(alice).await;
     assert_eq!(chain.final_read("alice").await.status, StatusCode::OK);
 
     // The fork replaces every block past the kept one and ends at the tag:
@@ -700,30 +745,12 @@ async fn a_poll_after_a_behind_withdrawal_restores_the_final_block() {
         ChainId::IndexerLoopAPollAfterABehindWithdrawalRestoresTheFinalBlock.id();
     let mut chain = Chain::start(CHAIN_ID).await;
     let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
-    chain.mine(2).await;
-    let kept = chain.head().await;
-    chain.relay.pin_tagged(Some(kept));
-    let running = chain.run(IndexerConfig {
-        finality: Finality::Safe,
-        ..chain.config(0)
-    });
-    chain.wait_for_catch_up(kept, kept).await;
-    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
-    watch.until(|state| state.final_block() == Some(kept)).await;
-
-    // One window keeps the hash of its last block only; the tag stands one
-    // below it, past alice's bind.
-    chain.relay.pin_latest(Some(kept));
-    let bound = chain.bind("alice", alice).await;
-    let newest = kept + 5;
-    chain.mine(newest - chain.head().await).await;
-    let tagged = newest - 1;
-    assert!(bound <= tagged, "alice bound at {bound}");
-    chain.relay.pin_tagged(Some(tagged));
-    chain.relay.pin_latest(None);
-    watch
-        .until(|state| state.final_block() == Some(tagged))
-        .await;
+    let TaggedFinal {
+        running,
+        mut watch,
+        tagged,
+        ..
+    } = chain.final_between_kept(alice).await;
 
     // A head at the tag matches only the older kept block: the block goes.
     chain.relay.pin_latest(Some(tagged));
@@ -756,30 +783,13 @@ async fn a_poll_after_a_behind_withdrawal_under_a_tag_past_the_cursor_withholds_
     const CHAIN_ID: u64 = ChainId::IndexerLoopAPollAfterABehindWithdrawalUnderATagPastTheCursorWithholdsFinalReads.id();
     let mut chain = Chain::start(CHAIN_ID).await;
     let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
-    chain.mine(2).await;
-    let kept = chain.head().await;
-    chain.relay.pin_tagged(Some(kept));
-    let running = chain.run(IndexerConfig {
-        finality: Finality::Safe,
-        ..chain.config(0)
-    });
-    chain.wait_for_catch_up(kept, kept).await;
-    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
-    watch.until(|state| state.final_block() == Some(kept)).await;
-
-    // One window keeps the hash of its last block only; the tag stands one
-    // below it, past alice's bind.
-    chain.relay.pin_latest(Some(kept));
-    let bound = chain.bind("alice", alice).await;
-    let newest = kept + 5;
-    chain.mine(newest - chain.head().await).await;
-    let tagged = newest - 1;
-    assert!(bound <= tagged, "alice bound at {bound}");
-    chain.relay.pin_tagged(Some(tagged));
-    chain.relay.pin_latest(None);
-    watch
-        .until(|state| state.final_block() == Some(tagged))
-        .await;
+    let TaggedFinal {
+        running,
+        mut watch,
+        tagged,
+        newest,
+        ..
+    } = chain.final_between_kept(alice).await;
 
     // A head at the tag matches only the older kept block: the block goes.
     chain.relay.pin_latest(Some(tagged));
@@ -854,21 +864,8 @@ async fn a_rollback_below_a_former_process_s_final_block_stays_withheld() {
     chain.wait_for_index(bound).await;
     chain.restart(running).await;
 
-    let head = chain.head().await;
     let orphaned = chain.block_hash(bound).await;
-    let provider = &chain.node.provider;
-    provider
-        .anvil_rollback(Some(head - bound + 1))
-        .await
-        .expect("the rollback");
-    provider
-        .anvil_drop_all_transactions()
-        .await
-        .expect("the bind dropped");
-    provider
-        .anvil_mine(Some(head - bound + 1), None)
-        .await
-        .expect("the replacement blocks");
+    chain.replace_from(bound).await;
     assert_ne!(chain.block_hash(bound).await, orphaned);
     let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
     let running = chain.run(chain.config(0));
@@ -913,21 +910,8 @@ async fn a_reorg_that_needs_a_replay_withdraws_the_final_block() {
         Some(bound)
     );
 
-    let head = chain.head().await;
     let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
-    let provider = &chain.node.provider;
-    provider
-        .anvil_rollback(Some(head - bound + 1))
-        .await
-        .expect("the rollback");
-    provider
-        .anvil_drop_all_transactions()
-        .await
-        .expect("the bind dropped");
-    provider
-        .anvil_mine(Some(head - bound + 1), None)
-        .await
-        .expect("the replacement blocks");
+    chain.replace_from(bound).await;
     let state = watch.until(|state| state.window_error.is_some()).await;
 
     assert!(
@@ -1025,19 +1009,7 @@ async fn a_lagging_poll_after_a_replay_stop_stores_no_final_block() {
     chain.wait_for_catch_up(head, head).await;
 
     let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
-    let provider = &chain.node.provider;
-    provider
-        .anvil_rollback(Some(head - bound + 1))
-        .await
-        .expect("the rollback");
-    provider
-        .anvil_drop_all_transactions()
-        .await
-        .expect("the bind dropped");
-    provider
-        .anvil_mine(Some(head - bound + 1), None)
-        .await
-        .expect("the replacement blocks");
+    chain.replace_from(bound).await;
     watch.until(|state| state.window_error.is_some()).await;
 
     // Two polls behind every kept block in turn: once the second sets its
@@ -1080,19 +1052,7 @@ async fn a_failed_withdrawal_is_retried_by_a_lagging_poll() {
         .await
         .expect("the clear refused");
     let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
-    let provider = &chain.node.provider;
-    provider
-        .anvil_rollback(Some(head - bound + 1))
-        .await
-        .expect("the rollback");
-    provider
-        .anvil_drop_all_transactions()
-        .await
-        .expect("the bind dropped");
-    provider
-        .anvil_mine(Some(head - bound + 1), None)
-        .await
-        .expect("the replacement blocks");
+    chain.replace_from(bound).await;
     watch.until(|state| state.window_error.is_some()).await;
 
     // A lagging poll fails its retry while the clear is refused; once it

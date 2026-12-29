@@ -128,6 +128,40 @@ impl Suite {
     }
 }
 
+/// A suite of two chains, emptied, and the right to write each.
+pub struct TwoChains {
+    /// The first chain, and the hold of the suite's lock.
+    pub suite: Suite,
+    /// The right to write the other chain.
+    pub other: ChainWriter,
+}
+
+impl TwoChains {
+    /// The suite's `chain` and its `other` one, emptied.
+    pub async fn open(lock: &'static Mutex<()>, chain: i64, other: i64) -> Self {
+        let suite = Suite::open(lock, chain).await;
+        let other = ChainStore::new(suite.pool.clone(), other);
+        other.forget().await;
+        let other = other.writer().await;
+        Self { suite, other }
+    }
+
+    /// The writer of `chain`, one of the two.
+    pub fn on(&self, chain: i64) -> &ChainWriter {
+        [&self.suite.writer, &self.other]
+            .into_iter()
+            .find(|writer| writer.store().chain_id() == chain)
+            .expect("a chain of the suite")
+    }
+
+    /// The test is done with the database; the suite's next test may take it.
+    pub fn done(self) {
+        let Self { suite, other } = self;
+        drop(other);
+        suite.done();
+    }
+}
+
 /// How long a suite's report of its target stays good.
 pub const REPORT_VALID_FOR: Duration = Duration::from_secs(120);
 

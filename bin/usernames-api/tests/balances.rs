@@ -436,6 +436,19 @@ impl Upstream {
         drop(book);
     }
 
+    /// Two pages are answered, the chain's coin and then a token; the second
+    /// names the key "page-2".
+    fn two_pages_and_a_key(&self) {
+        self.page(
+            None,
+            Page::last(vec![Holding::of(NATIVE, ETHER)]).then("page-1"),
+        );
+        self.page(
+            Some("page-1"),
+            Page::last(vec![Holding::of(USDT, 1_000_000)]).then("page-2"),
+        );
+    }
+
     /// The page under `page_key` is answered after `wait`.
     fn wait(&self, page_key: Option<&str>, wait: Duration) {
         let mut book = self.book.lock().expect("the book");
@@ -1394,14 +1407,7 @@ async fn each_client_spends_its_own_share() {
 async fn each_page_is_charged_to_the_clients_share() {
     let chains = Chains::open().await;
     let upstream = Upstream::start().await;
-    upstream.page(
-        None,
-        Page::last(vec![Holding::of(NATIVE, ETHER)]).then("page-1"),
-    );
-    upstream.page(
-        Some("page-1"),
-        Page::last(vec![Holding::of(USDT, 1_000_000)]).then("page-2"),
-    );
+    upstream.two_pages_and_a_key();
     upstream.page(Some("page-2"), Page::last(vec![]));
     let limits = Limits {
         client_calls_per_hour: 1,
@@ -1491,14 +1497,7 @@ async fn a_page_failing_every_network_stops_the_reading() {
 async fn pages_are_read_up_to_their_limit() {
     let chains = Chains::open().await;
     let upstream = Upstream::start().await;
-    upstream.page(
-        None,
-        Page::last(vec![Holding::of(NATIVE, ETHER)]).then("page-1"),
-    );
-    upstream.page(
-        Some("page-1"),
-        Page::last(vec![Holding::of(USDT, 1_000_000)]).then("page-2"),
-    );
+    upstream.two_pages_and_a_key();
     let limits = Limits {
         max_pages: 2,
         ..Limits::default()

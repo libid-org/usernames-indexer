@@ -50,7 +50,6 @@ use usernames_core::{
     chain::{
         self,
         Contracts,
-        Splitters,
         NATIVE_COIN,
     },
     db::{
@@ -666,18 +665,12 @@ async fn an_added_splitter_keeps_the_rows_and_backfills_its_own_logs() {
         .bind_referred(carol, proof(Handle(x, "carol_add"), "333"), alice_r, price)
         .await;
     let new = *chain.libid.splitter.address();
-    let listed = chain.libid.contracts();
-    let (_, old) = listed
-        .referral_splitters
-        .all()
-        .split_last()
-        .expect("two splitters listed");
-    let without_new = Contracts {
-        referral_splitters: Splitters::try_from(old.to_vec()).expect("a list"),
-        ..listed.clone()
-    };
     chain
-        .index_listing(&pool, indexer::Finality::Count, without_new)
+        .index_listing(
+            &pool,
+            indexer::Finality::Count,
+            chain.libid.contracts_before_the_splitter(),
+        )
         .await;
 
     let referrals = |pool: PgPool| async move {
@@ -717,7 +710,7 @@ async fn an_added_splitter_keeps_the_rows_and_backfills_its_own_logs() {
     let mut lease = chain.store.acquire_writer().await.expect("writer lease");
     let writer = chain
         .store
-        .prepare(&mut lease, &listed)
+        .prepare(&mut lease, &chain.libid.contracts())
         .await
         .expect("a list adding a splitter starts");
     lease.release().await.expect("the lease releases");
@@ -859,18 +852,12 @@ async fn a_backfill_stopped_part_way_runs_again_and_lists_each_row_once() {
         .await
         .expect("mine");
     let new = *chain.libid.splitter.address();
-    let listed = chain.libid.contracts();
-    let (_, old) = listed
-        .referral_splitters
-        .all()
-        .split_last()
-        .expect("two splitters listed");
-    let without_new = Contracts {
-        referral_splitters: Splitters::try_from(old.to_vec()).expect("a list"),
-        ..listed.clone()
-    };
     chain
-        .index_listing(&pool, indexer::Finality::Count, without_new)
+        .index_listing(
+            &pool,
+            indexer::Finality::Count,
+            chain.libid.contracts_before_the_splitter(),
+        )
         .await;
     let last = chain
         .store
@@ -975,7 +962,7 @@ async fn a_backfill_stopped_part_way_runs_again_and_lists_each_row_once() {
     let mut lease = chain.store.acquire_writer().await.expect("writer lease");
     let writer = chain
         .store
-        .prepare(&mut lease, &listed)
+        .prepare(&mut lease, &chain.libid.contracts())
         .await
         .expect("the same list starts");
     lease.release().await.expect("the lease releases");
@@ -1037,18 +1024,12 @@ async fn a_backfill_leaves_what_a_full_replay_of_the_same_list_leaves() {
             price,
         )
         .await;
-    let listed = chain.libid.contracts();
-    let (_, old) = listed
-        .referral_splitters
-        .all()
-        .split_last()
-        .expect("two splitters listed");
-    let without_new = Contracts {
-        referral_splitters: Splitters::try_from(old.to_vec()).expect("a list"),
-        ..listed.clone()
-    };
     chain
-        .index_listing(&pool, indexer::Finality::Count, without_new)
+        .index_listing(
+            &pool,
+            indexer::Finality::Count,
+            chain.libid.contracts_before_the_splitter(),
+        )
         .await;
 
     // A router per read: each holds its own stats cache.
@@ -1106,80 +1087,29 @@ async fn a_backfill_leaves_what_a_full_replay_of_the_same_list_leaves() {
 /// listed once beside them.
 #[tokio::test]
 async fn the_chain_follows_new_blocks_while_a_backfill_reads() {
-    let pool = db::connect_and_migrate(&database_url())
-        .await
-        .expect("database");
-    let mut chain = IndexedChain::start(&pool, SLOW_CHAIN).await;
+    let mut added = AddedSplitter::index(SLOW_CHAIN, indexer::Finality::Count).await;
     let on = SLOW_CHAIN as i64;
-    let &[_, alice, bob, carol, dave, ..] = chain.node.accounts() else {
-        panic!("anvil has fewer than five accounts");
-    };
-    let x = KnownPlatform::X;
-    let fee = U256::from(BIND_FEE);
-    let proof = |handle, id| Proof {
-        handle,
-        id,
-        observed_at: 1000,
-    };
-    let alice_r = Handle(x, "alice_slow");
-    chain
-        .libid
-        .bind(alice, proof(alice_r, "111"), Disclose::Name, U256::ZERO)
+    let dave = added.chain.node.accounts()[4];
+    let relay = Relay::start(added.chain.node.rpc()).await;
+    relay.slow_logs_of(Some((added.new, added.start)));
+    let mut following = added
+        .chain
+        .follow_over(&added.pool, indexer::Finality::Count, relay.url())
         .await;
-    chain
-        .libid
-        .bind_referred(bob, proof(Handle(x, "bob_slow"), "222"), alice_r, fee)
-        .await;
-    chain.libid.replace_splitter().await;
-    chain
-        .libid
-        .bind_referred(carol, proof(Handle(x, "carol_slow"), "333"), alice_r, fee)
-        .await;
-    let new = *chain.libid.splitter.address();
-    let listed = chain.libid.contracts();
-    let (_, old) = listed
-        .referral_splitters
-        .all()
-        .split_last()
-        .expect("two splitters listed");
-    let without_new = Contracts {
-        referral_splitters: Splitters::try_from(old.to_vec()).expect("a list"),
-        ..listed.clone()
-    };
-    chain
-        .index_listing(&pool, indexer::Finality::Count, without_new)
-        .await;
-    let start = chain
-        .store
-        .cursor()
-        .await
-        .expect("the cursor")
-        .expect("an indexed chain has a cursor");
+    relay.slowed(added.new).await;
 
-    let referrals = |pool: PgPool| async move {
-        let alices: AddressReferrals = pool
-            .get_on(on, &format!("/v1/referrals/address/{alice}"))
-            .await
-            .answer();
-        alices.outcomes()
-    };
-    let relay = Relay::start(chain.node.rpc()).await;
-    relay.slow_logs_of(Some((new, start)));
-    let mut following = chain
-        .follow_over(&pool, indexer::Finality::Count, relay.url())
-        .await;
-    relay.slowed(new).await;
-
-    let bound = chain
+    let bound = added
+        .chain
         .libid
         .bind(
             dave,
-            proof(Handle(x, "dave_slow"), "444"),
+            added_proof(Handle(KnownPlatform::X, "dave_slow"), "444"),
             Disclose::Name,
             U256::ZERO,
         )
         .await;
-    chain
+    added
+        .chain
         .node
         .provider
         .anvil_mine(Some(1), None)
@@ -1187,7 +1117,7 @@ async fn the_chain_follows_new_blocks_while_a_backfill_reads() {
         .expect("mine");
     let row = following.watch.cursor_at(bound).await;
     assert_eq!(row.window_error, None, "a slow backfill is no window error");
-    let status: Status = pool.get("/v1/status").await.answer();
+    let status: Status = added.pool.get("/v1/status").await.answer();
     let reported = status
         .chains
         .into_iter()
@@ -1198,7 +1128,8 @@ async fn the_chain_follows_new_blocks_while_a_backfill_reads() {
         "/v1/status reports the chain past the bind"
     );
     assert_eq!(reported.last_window_error, None);
-    let daves: AddressHistory = pool
+    let daves: AddressHistory = added
+        .pool
         .get_on(on, &format!("/v1/history/address/{dave}?limit=100"))
         .await
         .answer();
@@ -1207,42 +1138,39 @@ async fn the_chain_follows_new_blocks_while_a_backfill_reads() {
         "dave's bind after the start is indexed"
     );
     assert_eq!(
-        referrals(pool.clone()).await,
-        [(bob, Outcome::Paid, Some(Delivery::Forwarded))],
+        added.referrals().await,
+        [(added.bob, Outcome::Paid, Some(Delivery::Forwarded))],
         "carol's referral waits for the backfill"
     );
 
-    relay.refuse_logs_of(Some((new, start)));
+    relay.refuse_logs_of(Some((added.new, added.start)));
     relay.slow_logs_of(None);
     following
         .watch
         .until(|row| row.window_error.is_some())
         .await;
-    let provider = &chain.node.provider;
+    let provider = &added.chain.node.provider;
     provider.anvil_mine(Some(2), None).await.expect("mine");
     let head = provider.get_block_number().await.expect("the head");
     // One block of confirmation: the window through the block below the head.
     following.watch.cursor_at(head - 1).await;
     assert_eq!(
-        referrals(pool.clone()).await,
-        [(bob, Outcome::Paid, Some(Delivery::Forwarded))],
+        added.referrals().await,
+        [(added.bob, Outcome::Paid, Some(Delivery::Forwarded))],
         "a refused backfill lists nothing"
     );
 
     relay.refuse_logs_of(None);
     let listed_both = [
-        (carol, Outcome::Paid, Some(Delivery::Forwarded)),
-        (bob, Outcome::Paid, Some(Delivery::Forwarded)),
+        (added.carol, Outcome::Paid, Some(Delivery::Forwarded)),
+        (added.bob, Outcome::Paid, Some(Delivery::Forwarded)),
     ];
-    timeout(PATIENCE, async {
-        while referrals(pool.clone()).await != listed_both {
-            following.watch.next().await;
-        }
-    })
-    .await
-    .expect("the backfill lists carol's referral in time");
+    added
+        .until_listed(&mut following, &listed_both, false)
+        .await;
     following.stop().await;
-    let again: AddressHistory = pool
+    let again: AddressHistory = added
+        .pool
         .get_on(on, &format!("/v1/history/address/{dave}?limit=100"))
         .await
         .answer();
@@ -1254,90 +1182,32 @@ async fn the_chain_follows_new_blocks_while_a_backfill_reads() {
 /// the splitter's referral once.
 #[tokio::test]
 async fn a_stop_during_a_backfill_read_ends_it_and_the_next_start_lists_once() {
-    let pool = db::connect_and_migrate(&database_url())
-        .await
-        .expect("database");
-    let mut chain = IndexedChain::start(&pool, CANCELLED_CHAIN).await;
-    let on = CANCELLED_CHAIN as i64;
-    let &[_, alice, bob, carol, ..] = chain.node.accounts() else {
-        panic!("anvil has fewer than four accounts");
-    };
-    let x = KnownPlatform::X;
-    let fee = U256::from(BIND_FEE);
-    let proof = |handle, id| Proof {
-        handle,
-        id,
-        observed_at: 1000,
-    };
-    let alice_r = Handle(x, "alice_stop");
-    chain
-        .libid
-        .bind(alice, proof(alice_r, "111"), Disclose::Name, U256::ZERO)
+    let added = AddedSplitter::index(CANCELLED_CHAIN, indexer::Finality::Count).await;
+    let relay = Relay::start(added.chain.node.rpc()).await;
+    relay.slow_logs_of(Some((added.new, added.start)));
+    let following = added
+        .chain
+        .follow_over(&added.pool, indexer::Finality::Count, relay.url())
         .await;
-    chain
-        .libid
-        .bind_referred(bob, proof(Handle(x, "bob_stop"), "222"), alice_r, fee)
-        .await;
-    chain.libid.replace_splitter().await;
-    chain
-        .libid
-        .bind_referred(carol, proof(Handle(x, "carol_stop"), "333"), alice_r, fee)
-        .await;
-    let new = *chain.libid.splitter.address();
-    let listed = chain.libid.contracts();
-    let (_, old) = listed
-        .referral_splitters
-        .all()
-        .split_last()
-        .expect("two splitters listed");
-    let without_new = Contracts {
-        referral_splitters: Splitters::try_from(old.to_vec()).expect("a list"),
-        ..listed.clone()
-    };
-    chain
-        .index_listing(&pool, indexer::Finality::Count, without_new)
-        .await;
-    let start = chain
-        .store
-        .cursor()
-        .await
-        .expect("the cursor")
-        .expect("an indexed chain has a cursor");
-    let referrals = |pool: PgPool| async move {
-        let alices: AddressReferrals = pool
-            .get_on(on, &format!("/v1/referrals/address/{alice}"))
-            .await
-            .answer();
-        alices.outcomes()
-    };
-
-    let relay = Relay::start(chain.node.rpc()).await;
-    relay.slow_logs_of(Some((new, start)));
-    let following = chain
-        .follow_over(&pool, indexer::Finality::Count, relay.url())
-        .await;
-    relay.slowed(new).await;
+    relay.slowed(added.new).await;
     timeout(PATIENCE, following.stop())
         .await
         .expect("the stop ends a waiting backfill read");
     assert_eq!(
-        referrals(pool.clone()).await,
-        [(bob, Outcome::Paid, Some(Delivery::Forwarded))],
+        added.referrals().await,
+        [(added.bob, Outcome::Paid, Some(Delivery::Forwarded))],
         "a stopped backfill lists nothing"
     );
 
     let resumed = [
-        (carol, Outcome::Paid, Some(Delivery::Forwarded)),
-        (bob, Outcome::Paid, Some(Delivery::Forwarded)),
+        (added.carol, Outcome::Paid, Some(Delivery::Forwarded)),
+        (added.bob, Outcome::Paid, Some(Delivery::Forwarded)),
     ];
-    let mut following = chain.follow(&pool, indexer::Finality::Count).await;
-    timeout(PATIENCE, async {
-        while referrals(pool.clone()).await != resumed {
-            following.watch.next().await;
-        }
-    })
-    .await
-    .expect("the next start lists carol's referral");
+    let mut following = added
+        .chain
+        .follow(&added.pool, indexer::Finality::Count)
+        .await;
+    added.until_listed(&mut following, &resumed, false).await;
     following.stop().await;
 }
 
@@ -1375,20 +1245,7 @@ async fn an_added_splitter_is_read_from_the_set_start_block() {
     provider.anvil_mine(Some(1), None).await.expect("mine");
     let start = provider.get_block_number().await.expect("the head");
     provider.anvil_mine(Some(6), None).await.expect("mine");
-    let listed = chain.libid.contracts();
-    let (added, old) = listed
-        .referral_splitters
-        .all()
-        .split_last()
-        .expect("two splitters listed");
-    assert!(
-        added.from_block < start,
-        "the splitter starts before the chain"
-    );
-    let without_new = Contracts {
-        referral_splitters: Splitters::try_from(old.to_vec()).expect("a list"),
-        ..listed.clone()
-    };
+    let without_new = chain.libid.contracts_before_the_splitter();
     chain.start_block = Some(start);
     chain
         .index_listing(&pool, indexer::Finality::Count, without_new.clone())
@@ -1907,18 +1764,12 @@ async fn an_added_splitter_waits_for_an_endpoint_behind_the_cursor() {
         .await;
     let provider = &chain.node.provider;
     let carols = provider.get_block_number().await.expect("carol's block");
-    let listed = chain.libid.contracts();
-    let (_, old) = listed
-        .referral_splitters
-        .all()
-        .split_last()
-        .expect("two splitters listed");
-    let without_new = Contracts {
-        referral_splitters: Splitters::try_from(old.to_vec()).expect("a list"),
-        ..listed.clone()
-    };
     chain
-        .index_listing(&pool, indexer::Finality::Count, without_new)
+        .index_listing(
+            &pool,
+            indexer::Finality::Count,
+            chain.libid.contracts_before_the_splitter(),
+        )
         .await;
     assert!(
         chain
@@ -2027,7 +1878,7 @@ impl AddedSplitter {
                 U256::from(BIND_FEE),
             )
             .await;
-        chain.libid.replace_splitter().await;
+        let from = chain.libid.replace_splitter().await;
         let carol_bound = chain
             .libid
             .bind_referred(
@@ -2043,17 +1894,9 @@ impl AddedSplitter {
             .anvil_mine(Some(12), None)
             .await
             .expect("mine");
-        let listed = chain.libid.contracts();
-        let (added, old) = listed
-            .referral_splitters
-            .all()
-            .split_last()
-            .expect("two splitters listed");
-        let without_new = Contracts {
-            referral_splitters: Splitters::try_from(old.to_vec()).expect("a list"),
-            ..listed.clone()
-        };
-        chain.index_listing(&pool, finality, without_new).await;
+        chain
+            .index_listing(&pool, finality, chain.libid.contracts_before_the_splitter())
+            .await;
         let start = chain
             .store
             .cursor()
@@ -2061,8 +1904,8 @@ impl AddedSplitter {
             .expect("the cursor")
             .expect("an indexed chain has a cursor");
         Self {
-            new: added.address,
-            from: added.from_block,
+            new: *chain.libid.splitter.address(),
+            from,
             chain,
             pool,
             alice,

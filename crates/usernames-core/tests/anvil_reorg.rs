@@ -31,6 +31,7 @@ use usernames_core::{
     },
     db::{
         self,
+        ChainState,
         ChainStore,
     },
     indexer::Finality,
@@ -165,6 +166,38 @@ impl Reorged {
     /// The loop run until it indexed every block mined so far.
     async fn index(&self) {
         self.chain.index_under(&self.pool, REVERSIBLE).await;
+    }
+
+    /// The loop run until a window fails, or until it caught up past the
+    /// block `indexed`; the chain's row then.
+    async fn follow_past(&self, indexed: u64) -> ChainState {
+        let mut following = self.chain.follow(&self.pool, REVERSIBLE).await;
+        let state = following
+            .watch
+            .until(|state| {
+                let position = state.position();
+                state.window_error.is_some()
+                    || (position.cursor > Some(indexed)
+                        && position.cursor == position.target)
+            })
+            .await;
+        following.stop().await;
+        state
+    }
+
+    /// The loop run through `relay` to the head, with the blocks from `block`
+    /// on replaced while the relay holds its answer.
+    async fn replace_while_held(&self, relay: &Relay, block: u64) {
+        let mut following = self
+            .chain
+            .follow_over(&self.pool, REVERSIBLE, relay.url())
+            .await;
+        relay.holding().await;
+        self.replace_from(block).await;
+        let head = self.head().await;
+        relay.release();
+        following.watch.cursor_at(head - 1).await;
+        following.stop().await;
     }
 
     /// `path`, as this chain answers it.
@@ -425,17 +458,7 @@ async fn a_reorg_while_a_window_is_read_is_rolled_back_before_the_next() {
     provider.anvil_mine(Some(6), None).await.expect("mine");
     let relay = Relay::start(reorged.chain.node.rpc()).await;
     relay.hold_after_logs_of(bound);
-    let mut following = reorged
-        .chain
-        .follow_over(&reorged.pool, REVERSIBLE, relay.url())
-        .await;
-
-    relay.holding().await;
-    reorged.replace_from(bound).await;
-    let head = provider.get_block_number().await.expect("head");
-    relay.release();
-    following.watch.cursor_at(head - 1).await;
-    following.stop().await;
+    reorged.replace_while_held(&relay, bound).await;
 
     let (status, _) = reorged
         .get::<HandleResolution>("/v1/resolve/handle/x/reorg_race")
@@ -470,17 +493,7 @@ async fn a_reorg_before_a_window_reads_its_hash_is_rolled_back() {
     provider.anvil_mine(Some(9), None).await.expect("mine");
     let relay = Relay::start(reorged.chain.node.rpc()).await;
     relay.hold_block(indexed + 3);
-    let mut following = reorged
-        .chain
-        .follow_over(&reorged.pool, REVERSIBLE, relay.url())
-        .await;
-
-    relay.holding().await;
-    reorged.replace_from(bound).await;
-    let head = provider.get_block_number().await.expect("head");
-    relay.release();
-    following.watch.cursor_at(head - 1).await;
-    following.stop().await;
+    reorged.replace_while_held(&relay, bound).await;
 
     let (status, _) = reorged
         .get::<HandleResolution>("/v1/resolve/handle/x/reorg_gap")
@@ -854,16 +867,7 @@ async fn an_upgraded_chain_indexes_its_unvouched_blocks_again() {
     // While no indexer runs, the second bind's block goes; the final block
     // trails the head by 64, below both binds.
     reorged.replace_from(orphaned).await;
-    let mut following = reorged.chain.follow(&reorged.pool, REVERSIBLE).await;
-    let state = following
-        .watch
-        .until(|state| {
-            let position = state.position();
-            state.window_error.is_some()
-                || (position.cursor > Some(indexed) && position.cursor == position.target)
-        })
-        .await;
-    following.stop().await;
+    let state = reorged.follow_past(indexed).await;
 
     assert_eq!(state.window_error, None);
     let kept: HandleResolution = reorged
@@ -921,16 +925,7 @@ async fn an_upgraded_chain_rolls_back_past_its_first_window() {
 
     // The first window's block goes too: only the hash kept before it holds.
     reorged.replace_from(first).await;
-    let mut following = reorged.chain.follow(&reorged.pool, REVERSIBLE).await;
-    let state = following
-        .watch
-        .until(|state| {
-            let position = state.position();
-            state.window_error.is_some()
-                || (position.cursor > Some(indexed) && position.cursor == position.target)
-        })
-        .await;
-    following.stop().await;
+    let state = reorged.follow_past(indexed).await;
 
     assert_eq!(state.window_error, None);
     let kept: HandleResolution = reorged

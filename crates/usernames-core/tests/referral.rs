@@ -16,10 +16,6 @@ use usernames_core::{
         ErrorCode,
         Referrer,
     },
-    db::{
-        ChainStore,
-        ChainWriter,
-    },
     events::NamesEvent,
     nodes::KnownPlatform,
     referral::Code,
@@ -30,8 +26,7 @@ use usernames_fixtures::{
     Events,
     Reads,
     Reply,
-    Seed,
-    Suite,
+    TwoChains,
     Writes,
 };
 
@@ -52,32 +47,20 @@ fn crafted(head: &[u8], tail: u8) -> B256 {
     node
 }
 
-/// The suite's two chains, emptied, and the right to write each.
-struct Referrals {
-    suite: Suite,
-    other: ChainWriter,
-}
-
-impl Referrals {
-    async fn open() -> Self {
-        let suite = Suite::open(&SUITE, CHAIN).await;
-        let other = ChainStore::new(suite.pool.clone(), OTHER_CHAIN);
-        other.forget().await;
-        let other = other.writer().await;
-        Self { suite, other }
-    }
-
-    /// The chain's writer: the suite's own, or the other chain's.
-    fn on(&self, chain: i64) -> &ChainWriter {
-        if chain == CHAIN {
-            &self.suite.writer
-        } else {
-            &self.other
-        }
-    }
-
+/// What the suite writes to its chains and reads of them.
+trait Referrals {
     /// `node` bound to `holder` on `chain` at `block`, its text unknown and
     /// its account's id node the same bytes.
+    async fn bind(&self, chain: i64, block: u64, node: B256, holder: Address);
+
+    /// `GET /v1/referral/node/{node}/code`.
+    async fn code_of(&self, node: B256) -> Reply<Referrer>;
+
+    /// `GET /v1/referral/code/{code}`.
+    async fn named(&self, code: &str) -> Reply<Referrer>;
+}
+
+impl Referrals for TwoChains {
     async fn bind(&self, chain: i64, block: u64, node: B256, holder: Address) {
         self.on(chain)
             .apply(
@@ -94,7 +77,6 @@ impl Referrals {
             .await;
     }
 
-    /// `GET /v1/referral/node/{node}/code`.
     async fn code_of(&self, node: B256) -> Reply<Referrer> {
         self.suite
             .pool
@@ -102,24 +84,17 @@ impl Referrals {
             .await
     }
 
-    /// `GET /v1/referral/code/{code}`.
     async fn named(&self, code: &str) -> Reply<Referrer> {
         self.suite
             .pool
             .get(&format!("/v1/referral/code/{code}"))
             .await
     }
-
-    fn done(self) {
-        let Self { suite, other } = self;
-        drop(other);
-        suite.done();
-    }
 }
 
 #[tokio::test]
 async fn a_published_handle_goes_by_an_8_byte_code_that_shows_its_text() {
-    let referrals = Referrals::open().await;
+    let referrals = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     let node = X.handle_node("referrer_alice").unwrap();
     referrals
         .suite
@@ -149,7 +124,7 @@ async fn a_published_handle_goes_by_an_8_byte_code_that_shows_its_text() {
 
 #[tokio::test]
 async fn a_handle_nobody_published_as_a_name_shows_its_text_once_a_chain_disclosed_it() {
-    let referrals = Referrals::open().await;
+    let referrals = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     let private = X.handle_node("referrer_private").unwrap();
     let revealed = X.handle_node("referrer_revealed").unwrap();
     referrals
@@ -179,7 +154,7 @@ async fn a_handle_nobody_published_as_a_name_shows_its_text_once_a_chain_disclos
 
 #[tokio::test]
 async fn a_hidden_handle_paid_by_text_on_another_chain_shows_that_text() {
-    let referrals = Referrals::open().await;
+    let referrals = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     let node = X.handle_node("referrer_paid").unwrap();
     referrals
         .on(CHAIN)
@@ -205,7 +180,7 @@ async fn a_hidden_handle_paid_by_text_on_another_chain_shows_that_text() {
 
 #[tokio::test]
 async fn a_code_two_bound_nodes_start_names_neither_and_each_takes_a_longer_one() {
-    let referrals = Referrals::open().await;
+    let referrals = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     let head = [0x5e, 0xf3, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06];
     let first = crafted(&head, 0x22);
     let later = crafted(&head, 0x11);
@@ -239,7 +214,7 @@ async fn a_code_two_bound_nodes_start_names_neither_and_each_takes_a_longer_one(
 
 #[tokio::test]
 async fn a_lagging_chains_earlier_bind_takes_no_code_already_named() {
-    let referrals = Referrals::open().await;
+    let referrals = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     let head = [0x5e, 0xf3, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f];
     let earlier = crafted(&head, 0x66);
     let later = crafted(&head, 0x55);
@@ -262,7 +237,7 @@ async fn a_lagging_chains_earlier_bind_takes_no_code_already_named() {
 
 #[tokio::test]
 async fn a_node_bound_on_two_chains_lists_both_and_a_retired_one_keeps_its_code() {
-    let referrals = Referrals::open().await;
+    let referrals = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     let node = X.handle_node("referrer_twice").unwrap();
     referrals.bind(CHAIN, 1, node, HOLDER).await;
     referrals.bind(OTHER_CHAIN, 2, node, HOLDER).await;
@@ -284,7 +259,7 @@ async fn a_node_bound_on_two_chains_lists_both_and_a_retired_one_keeps_its_code(
 
 #[tokio::test]
 async fn a_prefix_of_all_0xff_and_one_of_leading_zeros_name_their_nodes() {
-    let referrals = Referrals::open().await;
+    let referrals = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     let top = crafted(&[0xff; 8], 0x5e);
     let zeros = crafted(&[0, 0, 0, 0x5e, 0xf3, 0x5e, 0xf3, 0x5e], 0x5e);
     referrals.bind(CHAIN, 1, top, HOLDER).await;
@@ -307,7 +282,7 @@ async fn a_prefix_of_all_0xff_and_one_of_leading_zeros_name_their_nodes() {
 
 #[tokio::test]
 async fn a_code_or_node_nobody_bound_is_refused() {
-    let referrals = Referrals::open().await;
+    let referrals = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     let bound = crafted(&[0x5e, 0xf3, 0xee], 0x55);
     let above = crafted(&[0x5e, 0xf3, 0xf0], 0x55);
     referrals.bind(CHAIN, 1, bound, HOLDER).await;
