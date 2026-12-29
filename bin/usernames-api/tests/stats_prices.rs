@@ -46,6 +46,10 @@ use axum::{
     Router,
 };
 use serde::Serialize;
+use sqlx::{
+    Postgres,
+    Transaction,
+};
 use tokio::{
     net::TcpListener,
     sync::Mutex,
@@ -353,6 +357,74 @@ impl MockSource {
 impl Drop for MockSource {
     fn drop(&mut self) {
         self.server.abort();
+    }
+}
+
+/// What several tests of the suite do to its chain.
+trait Priced {
+    /// An API over the suite's store that prices by `source`, with nothing
+    /// computed yet.
+    fn priced_by(&self, source: &Arc<Prices>) -> Router;
+
+    /// One ether is deposited, and valued once by `source` at $2000.00.
+    async fn value_a_deposit(&self, source: &Arc<Prices>);
+
+    /// An ether and a half is deposited, and the stats rollups are locked: no
+    /// stats are computed until the transaction ends.
+    async fn hold_with_stats_locked(&self) -> Transaction<'static, Postgres>;
+
+    /// [`HOLDER`] binds @dave on X at `block`, unlisted.
+    async fn bind_dave(&self, block: u64);
+
+    /// [`HOLDER`]'s totals where the deployment lists USDC, priced by `mock`.
+    async fn totals_listing_usdc(&self, mock: &MockSource) -> AddressTotals;
+}
+
+impl Priced for Suite {
+    fn priced_by(&self, source: &Arc<Prices>) -> Router {
+        AppState::new(Store::new(self.pool.clone()))
+            .pricing(Arc::clone(source))
+            .router()
+    }
+
+    async fn value_a_deposit(&self, source: &Arc<Prices>) {
+        self.apply(10, NamesEvent::deposited(NATIVE, SENDER, ether(10)))
+            .await;
+        let first = self.priced_by(source).stats().await;
+        assert_eq!(first.chain(CHAIN).total.escrow.deposits.usd, usd("2000.00"));
+    }
+
+    async fn hold_with_stats_locked(&self) -> Transaction<'static, Postgres> {
+        self.apply(10, NamesEvent::deposited(NATIVE, SENDER, ether(15)))
+            .await;
+        let mut lock = self.pool.begin().await.expect("a transaction");
+        sqlx::query("LOCK TABLE names.stats_totals IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock)
+            .await
+            .expect("the stats rollups locked");
+        lock
+    }
+
+    async fn bind_dave(&self, block: u64) {
+        self.apply_tx(
+            block,
+            NamesEvent::bind(
+                HOLDER,
+                Account(KnownPlatform::X, "901", "dave"),
+                5_000,
+                false,
+            ),
+        )
+        .await;
+    }
+
+    async fn totals_listing_usdc(&self, mock: &MockSource) -> AddressTotals {
+        AppState::new(Store::new(self.pool.clone()))
+            .pricing(mock.source())
+            .listed_tokens(listed(&[USDC]))
+            .router()
+            .answer(&format!("/v1/escrow/totals/{HOLDER}"))
+            .await
     }
 }
 
@@ -769,22 +841,13 @@ async fn a_failed_request_keeps_the_last_prices() {
     let priced_at = ether_price.timestamp;
     mock.price(NATIVE, ether_price);
     let source = mock.source();
-    let api = || {
-        AppState::new(Store::new(suite.pool.clone()))
-            .pricing(Arc::clone(&source))
-            .router()
-    };
-    suite
-        .apply(10, NamesEvent::deposited(NATIVE, SENDER, ether(10)))
-        .await;
-    let first = api().stats().await;
-    assert_eq!(first.chain(CHAIN).total.escrow.deposits.usd, usd("2000.00"));
+    suite.value_a_deposit(&source).await;
 
     mock.fail();
     suite
         .apply(11, NamesEvent::deposited(NATIVE, PAYER, ether(10)))
         .await;
-    let second = api().stats().await;
+    let second = suite.priced_by(&source).stats().await;
     assert_eq!(second.priced_at, Some(priced_at));
     assert_eq!(
         second.chain(CHAIN).total.escrow.deposits.usd,
@@ -866,17 +929,7 @@ async fn escrow_amounts_are_valued_at_the_served_prices() {
         ])
     );
     // Bound, the same slots are the holder's claim, valued the same way.
-    suite
-        .apply_tx(
-            11,
-            NamesEvent::bind(
-                HOLDER,
-                Account(KnownPlatform::X, "901", "dave"),
-                5_000,
-                false,
-            ),
-        )
-        .await;
+    suite.bind_dave(11).await;
     let claimable: AddressAmounts = api
         .answer(&format!("/v1/escrow/claimable/{HOLDER}?chain={CHAIN}"))
         .await;
@@ -910,24 +963,9 @@ async fn totals_are_valued_at_the_served_prices() {
         NamesEvent::deposited(SPAM, SENDER, U256::from(5u64)),
     ];
     suite.apply_tx(10, deposits).await;
-    suite
-        .apply_tx(
-            11,
-            NamesEvent::bind(
-                HOLDER,
-                Account(KnownPlatform::X, "901", "dave"),
-                5_000,
-                false,
-            ),
-        )
-        .await;
+    suite.bind_dave(11).await;
 
-    let totals: AddressTotals = AppState::new(Store::new(suite.pool.clone()))
-        .pricing(mock.source())
-        .listed_tokens(listed(&[USDC]))
-        .router()
-        .answer(&format!("/v1/escrow/totals/{HOLDER}"))
-        .await;
+    let totals = suite.totals_listing_usdc(&mock).await;
     let held = |amount: U512, value: &str, usd_value: &str| Amount {
         amount,
         value: Some(value.to_string()),
@@ -994,24 +1032,9 @@ async fn a_listed_token_without_a_price_stays_in_the_totals() {
         NamesEvent::deposited(SPAM, SENDER, U256::from(5u64)),
     ];
     suite.apply_tx(10, deposits).await;
-    suite
-        .apply_tx(
-            11,
-            NamesEvent::bind(
-                HOLDER,
-                Account(KnownPlatform::X, "901", "dave"),
-                5_000,
-                false,
-            ),
-        )
-        .await;
+    suite.bind_dave(11).await;
 
-    let totals: AddressTotals = AppState::new(Store::new(suite.pool.clone()))
-        .pricing(mock.source())
-        .listed_tokens(listed(&[USDC]))
-        .router()
-        .answer(&format!("/v1/escrow/totals/{HOLDER}"))
-        .await;
+    let totals = suite.totals_listing_usdc(&mock).await;
     let unpriced = |amount: u64| Amount {
         amount: U512::from(amount),
         value: None,
@@ -1050,14 +1073,7 @@ async fn a_failed_stats_computation_leaves_escrow_amounts_unpriced() {
     let suite = Suite::open(&SUITE, CHAIN).await;
     let mock = MockSource::start().await;
     mock.price(NATIVE, Coin::priced(2000.5, 18, "ETH"));
-    suite
-        .apply(10, NamesEvent::deposited(NATIVE, SENDER, ether(15)))
-        .await;
-    let mut lock = suite.pool.begin().await.expect("a transaction");
-    sqlx::query("LOCK TABLE names.stats_totals IN ACCESS EXCLUSIVE MODE")
-        .execute(&mut *lock)
-        .await
-        .expect("the stats rollups locked");
+    let lock = suite.hold_with_stats_locked().await;
 
     let held: HandleAmounts = AppState::new(Store::new(suite.pool.clone()))
         .pricing(mock.source())
@@ -1089,17 +1105,7 @@ async fn a_failed_computation_keeps_the_last_prices() {
         NamesEvent::deposited(USDC, PAYER, U256::from(1_234_567u64)),
     ];
     suite.apply_tx(10, deposits).await;
-    suite
-        .apply_tx(
-            11,
-            NamesEvent::bind(
-                HOLDER,
-                Account(KnownPlatform::X, "901", "dave"),
-                5_000,
-                false,
-            ),
-        )
-        .await;
+    suite.bind_dave(11).await;
     // No answer is kept, so every request computes. A token both listed and
     // priced counts once.
     let api = AppState::new(Store::new(suite.pool.clone()))
@@ -1140,14 +1146,7 @@ async fn escrow_requests_wait_on_one_failing_computation() {
     let suite = Suite::open(&SUITE, CHAIN).await;
     let mock = MockSource::start().await;
     mock.price(NATIVE, Coin::priced(2000.5, 18, "ETH"));
-    suite
-        .apply(10, NamesEvent::deposited(NATIVE, SENDER, ether(15)))
-        .await;
-    let mut lock = suite.pool.begin().await.expect("a transaction");
-    sqlx::query("LOCK TABLE names.stats_totals IN ACCESS EXCLUSIVE MODE")
-        .execute(&mut *lock)
-        .await
-        .expect("the stats rollups locked");
+    let lock = suite.hold_with_stats_locked().await;
     let deadline = Duration::from_secs(1);
     let api = AppState::new(Store::new(suite.pool.clone()))
         .pricing(mock.source())
@@ -1186,23 +1185,14 @@ async fn a_failed_chain_list_keeps_the_last_one() {
     let mock = MockSource::start().await;
     mock.price(NATIVE, Coin::priced(2000.0, 18, "ETH"));
     let source = mock.source();
-    let api = || {
-        AppState::new(Store::new(suite.pool.clone()))
-            .pricing(Arc::clone(&source))
-            .router()
-    };
-    suite
-        .apply(10, NamesEvent::deposited(NATIVE, SENDER, ether(10)))
-        .await;
-    let first = api().stats().await;
-    assert_eq!(first.chain(CHAIN).total.escrow.deposits.usd, usd("2000.00"));
+    suite.value_a_deposit(&source).await;
 
     mock.fail_chains();
     mock.asked();
     suite
         .apply(11, NamesEvent::deposited(NATIVE, PAYER, ether(10)))
         .await;
-    let second = api().stats().await;
+    let second = suite.priced_by(&source).stats().await;
     assert_eq!(mock.asked(), vec![coin_id(NATIVE)]);
     assert_eq!(
         second.chain(CHAIN).total.escrow.deposits.usd,
@@ -1694,17 +1684,7 @@ async fn a_symbol_names_only_a_listed_token_or_a_chains_own_coin() {
         NamesEvent::deposited(DAI, PAYER, U256::from(3_000_000u64)),
     ];
     suite.apply_tx(10, deposits).await;
-    suite
-        .apply_tx(
-            11,
-            NamesEvent::bind(
-                HOLDER,
-                Account(KnownPlatform::X, "901", "dave"),
-                5_000,
-                false,
-            ),
-        )
-        .await;
+    suite.bind_dave(11).await;
     let api = AppState::new(Store::new(suite.pool.clone()))
         .pricing(mock.source())
         .listed_tokens(listed(&[USDC]))
@@ -1829,14 +1809,7 @@ async fn a_failed_computation_refuses_prices_uncached() {
     let suite = Suite::open(&SUITE, CHAIN).await;
     let mock = MockSource::start().await;
     mock.price(NATIVE, Coin::priced(2000.5, 18, "ETH"));
-    suite
-        .apply(10, NamesEvent::deposited(NATIVE, SENDER, ether(15)))
-        .await;
-    let mut lock = suite.pool.begin().await.expect("a transaction");
-    sqlx::query("LOCK TABLE names.stats_totals IN ACCESS EXCLUSIVE MODE")
-        .execute(&mut *lock)
-        .await
-        .expect("the stats rollups locked");
+    let lock = suite.hold_with_stats_locked().await;
     let api = AppState::new(Store::new(suite.pool.clone()))
         .pricing(mock.source())
         .stats_timing(STATS_TTL, Duration::from_secs(1))

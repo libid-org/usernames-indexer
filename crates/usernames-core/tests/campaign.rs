@@ -100,6 +100,42 @@ fn x_only(accounts: i64) -> Accounts {
     [(KnownPlatform::X, accounts)].into_iter().collect()
 }
 
+/// The campaign read over two chains.
+trait AcrossChains {
+    /// Indexes both chains; what `wallet` did on them so far, and up to an
+    /// hour on.
+    async fn activity_across(
+        &self,
+        a: &IndexedChain,
+        b: &IndexedChain,
+        wallet: Address,
+    ) -> Activity;
+}
+
+impl AcrossChains for PgPool {
+    async fn activity_across(
+        &self,
+        a: &IndexedChain,
+        b: &IndexedChain,
+        wallet: Address,
+    ) -> Activity {
+        a.index(self).await;
+        b.index(self).await;
+        let to = a.now().await.max(b.now().await) + 3600;
+        let [activity] = Store::new(self.clone())
+            .activity(
+                &[vec![wallet]],
+                Period::new(0, to).expect("a period"),
+                &Deadline::after(CAMPAIGN_DEADLINE),
+            )
+            .await
+            .expect("the activity")
+            .try_into()
+            .expect("one entry");
+        activity
+    }
+}
+
 /// The campaign read over one test's chain: each test runs on accounts no
 /// other chain uses, so the counts over every chain are this chain's.
 struct Campaign {
@@ -1095,20 +1131,7 @@ async fn one_identity_on_two_chains_is_a_link_on_each() {
     a.libid
         .bind(w, proof(hx, "7701", 2000), Disclose::Name, U256::ZERO)
         .await;
-    a.index(&pool).await;
-    b.index(&pool).await;
-
-    let to = a.now().await.max(b.now().await) + 3600;
-    let [activity] = Store::new(pool)
-        .activity(
-            &[vec![w]],
-            Period::new(0, to).expect("a period"),
-            &Deadline::after(CAMPAIGN_DEADLINE),
-        )
-        .await
-        .expect("the activity")
-        .try_into()
-        .expect("one entry");
+    let activity = pool.activity_across(&a, &b, w).await;
     assert_eq!(
         (activity.links, activity.published, activity.accounts),
         (
@@ -1172,20 +1195,7 @@ async fn one_invitee_on_two_chains_is_one_referred_x_account() {
             U256::from(BIND_FEE),
         )
         .await;
-    a.index(&pool).await;
-    b.index(&pool).await;
-
-    let to = a.now().await.max(b.now().await) + 3600;
-    let [referrer] = Store::new(pool)
-        .activity(
-            &[vec![w]],
-            Period::new(0, to).expect("a period"),
-            &Deadline::after(CAMPAIGN_DEADLINE),
-        )
-        .await
-        .expect("the activity")
-        .try_into()
-        .expect("one entry");
+    let referrer = pool.activity_across(&a, &b, w).await;
     assert_eq!(
         (referrer.referrals, referrer.referred_accounts),
         (
@@ -1308,20 +1318,7 @@ async fn a_referral_names_the_bind_just_before_it_in_its_transaction() {
             )
             .await;
     }
-    a.index(&pool).await;
-    b.index(&pool).await;
-
-    let to = a.now().await.max(b.now().await) + 3600;
-    let [referrer] = Store::new(pool)
-        .activity(
-            &[vec![w]],
-            Period::new(0, to).expect("a period"),
-            &Deadline::after(CAMPAIGN_DEADLINE),
-        )
-        .await
-        .expect("the activity")
-        .try_into()
-        .expect("one entry");
+    let referrer = pool.activity_across(&a, &b, w).await;
     assert_eq!(
         (
             referrer.referrals,

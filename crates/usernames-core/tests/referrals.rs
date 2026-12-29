@@ -27,11 +27,7 @@ use usernames_core::{
         Referral,
         Status,
     },
-    db::{
-        ApplyError,
-        ChainStore,
-        ChainWriter,
-    },
+    db::ApplyError,
     events::{
         EscrowEvent,
         LogPosition,
@@ -44,8 +40,7 @@ use usernames_fixtures::{
     ChainId,
     Events,
     Reads,
-    Seed,
-    Suite,
+    TwoChains,
     Writes,
     SPLITTER,
 };
@@ -142,32 +137,37 @@ impl<'a> Referred<'a> {
     }
 }
 
-/// The suite's two chains, emptied, and the right to write each.
-struct Referrals {
-    suite: Suite,
-    other: ChainWriter,
-}
-
-impl Referrals {
-    async fn open() -> Self {
-        let suite = Suite::open(&SUITE, CHAIN).await;
-        let other = ChainStore::new(suite.pool.clone(), OTHER_CHAIN);
-        other.forget().await;
-        let other = other.writer().await;
-        Self { suite, other }
-    }
-
-    /// The chain's writer: the suite's own, or the other chain's.
-    fn on(&self, chain: i64) -> &ChainWriter {
-        if chain == CHAIN {
-            &self.suite.writer
-        } else {
-            &self.other
-        }
-    }
-
+/// What the suite writes to its chains and reads of them.
+trait Referrals {
     /// `holder` binds `handle` on `chain` at `block`, disclosing it as its
     /// name, with nobody referring it.
+    async fn bind(&self, chain: i64, block: u64, handle: &str, holder: Address);
+
+    /// `bind`, in its own transaction on `chain` at `block`.
+    async fn referred(&self, chain: i64, block: u64, bind: Referred<'_>);
+
+    /// The referrals of `holder`, across every chain.
+    async fn referrals(&self, holder: Address) -> AddressReferrals;
+
+    /// Every page of `path`, a handle's referrals, one referral a page: the
+    /// first page's handle, and the binders in the order the pages came.
+    async fn handle_pages(&self, path: &str) -> (HandleReferrals, Vec<Address>);
+
+    /// What waits for `holder`, across every chain.
+    async fn awaiting(&self, holder: Address) -> AddressAmounts;
+
+    /// Per chain of this suite, the coin `holder` may claim and that awaits
+    /// it, then the referral shares inside each, as `(chain, claimable,
+    /// awaiting, referred claimable, referred awaiting)`: the answer spans
+    /// every chain, and other suites' chains may hold slots for the same
+    /// address.
+    async fn totals(&self, holder: Address) -> Vec<(i64, u64, u64, u64, u64)>;
+
+    /// What `holder` may claim, across every chain.
+    async fn claimable(&self, holder: Address) -> AddressAmounts;
+}
+
+impl Referrals for TwoChains {
     async fn bind(&self, chain: i64, block: u64, handle: &str, holder: Address) {
         self.on(chain)
             .apply_tx(
@@ -177,12 +177,10 @@ impl Referrals {
             .await;
     }
 
-    /// `bind`, in its own transaction on `chain` at `block`.
     async fn referred(&self, chain: i64, block: u64, bind: Referred<'_>) {
         self.on(chain).apply_tx(block, bind.events()).await;
     }
 
-    /// The referrals of `holder`, across every chain.
     async fn referrals(&self, holder: Address) -> AddressReferrals {
         self.suite
             .pool
@@ -191,8 +189,6 @@ impl Referrals {
             .answer()
     }
 
-    /// Every page of `path`, a handle's referrals, one referral a page: the
-    /// first page's handle, and the binders in the order the pages came.
     async fn handle_pages(&self, path: &str) -> (HandleReferrals, Vec<Address>) {
         let first: HandleReferrals = self.suite.pool.get(path).await.answer();
         let mut binders = Vec::new();
@@ -212,7 +208,6 @@ impl Referrals {
         (first, binders)
     }
 
-    /// What waits for `holder`, across every chain.
     async fn awaiting(&self, holder: Address) -> AddressAmounts {
         self.suite
             .pool
@@ -221,11 +216,6 @@ impl Referrals {
             .answer()
     }
 
-    /// Per chain of this suite, the coin `holder` may claim and that awaits
-    /// it, then the referral shares inside each, as `(chain, claimable,
-    /// awaiting, referred claimable, referred awaiting)`: the answer spans
-    /// every chain, and other suites' chains may hold slots for the same
-    /// address.
     async fn totals(&self, holder: Address) -> Vec<(i64, u64, u64, u64, u64)> {
         let totals: AddressTotals = self
             .suite
@@ -258,17 +248,12 @@ impl Referrals {
             .collect()
     }
 
-    /// What `holder` may claim, across every chain.
     async fn claimable(&self, holder: Address) -> AddressAmounts {
         self.suite
             .pool
             .get(&format!("/v1/escrow/claimable/{holder}"))
             .await
             .answer()
-    }
-
-    fn done(self) {
-        self.suite.done();
     }
 }
 
@@ -399,7 +384,7 @@ impl Shape for [Referral] {
 
 #[tokio::test]
 async fn a_paid_share_is_listed_as_forwarded_or_held_where_it_went() {
-    let suite = Referrals::open().await;
+    let suite = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     suite.bind(CHAIN, 1, "alice_r", ALICE).await;
     // On this chain Alice holds her handle, so her share is forwarded; on
     // the other nobody does, so it is held for whoever binds it there.
@@ -470,7 +455,7 @@ async fn a_paid_share_is_listed_as_forwarded_or_held_where_it_went() {
 
 #[tokio::test]
 async fn a_self_referral_and_a_refused_share_are_listed_without_a_delivery() {
-    let suite = Referrals::open().await;
+    let suite = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     suite.bind(CHAIN, 1, "alice_s", ALICE).await;
     let own = Referred::unpaid(ALICE, "alice_s2", "alice_s", Outcome::SelfReferral);
     suite.referred(CHAIN, 2, own).await;
@@ -492,7 +477,7 @@ async fn a_self_referral_and_a_refused_share_are_listed_without_a_delivery() {
 /// paid referral with a deposit, and the window fails as unpaired.
 #[tokio::test]
 async fn a_paid_share_of_zero_is_listed_without_a_delivery() {
-    let suite = Referrals::open().await;
+    let suite = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     suite.bind(CHAIN, 1, "alice_z", ALICE).await;
     let mut events = Referred::unpaid(BOB, "bob_z", "alice_z", Outcome::Paid).events();
     for event in &mut events {
@@ -514,7 +499,7 @@ async fn a_paid_share_of_zero_is_listed_without_a_delivery() {
 /// platform its `Referred` names.
 #[tokio::test]
 async fn a_referral_shows_the_platform_its_referrers_node_is_bound_on() {
-    let suite = Referrals::open().await;
+    let suite = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     suite.bind(CHAIN, 1, "alice_p", ALICE).await;
     let mut events =
         Referred::paid(BOB, "bob_p", "alice_p", Delivery::Forwarded).events();
@@ -542,7 +527,7 @@ async fn a_referral_shows_the_platform_its_referrers_node_is_bound_on() {
 /// holder claims it. A claim in another token, or a refund, leaves it held.
 #[tokio::test]
 async fn a_held_share_reads_claimed_once_its_holder_claims_the_round() {
-    let suite = Referrals::open().await;
+    let suite = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     suite.bind(CHAIN, 1, "alice_w", ALICE).await;
     suite.bind(CHAIN, 2, "erin_w", ERIN).await;
     // Nobody holds either handle on the other chain, so both shares are held.
@@ -584,7 +569,7 @@ async fn a_held_share_reads_claimed_once_its_holder_claims_the_round() {
 /// claims the round.
 #[tokio::test]
 async fn a_held_share_counts_in_its_referrers_totals_until_claimed() {
-    let suite = Referrals::open().await;
+    let suite = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     let payer = Address::repeat_byte(0xF1);
     suite.bind(CHAIN, 1, "alice_g3", ALICE).await;
     let bob = Referred::paid(BOB, "bob_g3", "alice_g3", Delivery::Held);
@@ -616,7 +601,7 @@ async fn a_held_share_counts_in_its_referrers_totals_until_claimed() {
 /// splitter's deposit just before it, for its own referrer.
 #[tokio::test]
 async fn two_referred_binds_in_one_transaction_pair_each_with_its_own_deposit() {
-    let suite = Referrals::open().await;
+    let suite = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     suite.bind(CHAIN, 1, "alice_t", ALICE).await;
     suite.bind(OTHER_CHAIN, 2, "dave_t", DAVE).await;
     let (forwarded, held) = (Delivery::Forwarded, Delivery::Held);
@@ -640,7 +625,7 @@ async fn two_referred_binds_in_one_transaction_pair_each_with_its_own_deposit() 
 /// transaction, links to none.
 #[tokio::test]
 async fn only_the_splitters_payment_links_to_the_referral_after_it() {
-    let suite = Referrals::open().await;
+    let suite = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     suite.bind(CHAIN, 1, "alice_l", ALICE).await;
     let mut events = vec![NamesEvent::forwarded_by("alice_l", ERIN)];
     events.extend(Referred::paid(BOB, "bob_l", "alice_l", Delivery::Forwarded).events());
@@ -671,7 +656,7 @@ async fn only_the_splitters_payment_links_to_the_referral_after_it() {
 /// nothing of it is written.
 #[tokio::test]
 async fn a_paid_share_without_the_splitters_deposit_fails_the_window() {
-    let suite = Referrals::open().await;
+    let suite = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     suite.bind(CHAIN, 1, "alice_u", ALICE).await;
     let at = |block: u64, log_index: u64, tx: u8| LogPosition {
         block_number: block,
@@ -722,7 +707,7 @@ async fn a_paid_share_without_the_splitters_deposit_fails_the_window() {
 /// someone binds it there, the slot is that holder's claim.
 #[tokio::test]
 async fn a_slot_awaits_the_holder_only_where_nobody_holds_its_handle() {
-    let suite = Referrals::open().await;
+    let suite = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     let payer = Address::repeat_byte(0xF0);
     suite.bind(CHAIN, 1, "alice_w", ALICE).await;
     suite
@@ -767,7 +752,7 @@ async fn a_slot_awaits_the_holder_only_where_nobody_holds_its_handle() {
 /// every page of one row follows the full list's order.
 #[tokio::test]
 async fn referrals_are_listed_once_per_node_and_page_in_order() {
-    let suite = Referrals::open().await;
+    let suite = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     suite.bind(CHAIN, 1, "alice_p", ALICE).await;
     suite.bind(OTHER_CHAIN, 2, "alice_p", ALICE).await;
     suite.bind(CHAIN, 3, "alice_p2", ALICE).await;
@@ -827,7 +812,7 @@ async fn referrals_are_listed_once_per_node_and_page_in_order() {
 /// that node, and they page in order.
 #[tokio::test]
 async fn a_handles_referrals_are_its_nodes_on_every_chain() {
-    let suite = Referrals::open().await;
+    let suite = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     suite.bind(CHAIN, 1, "alice_h", ALICE).await;
     suite.bind(OTHER_CHAIN, 2, "alice_h", ALICE).await;
     suite.bind(CHAIN, 3, "alice_h2", ALICE).await;
@@ -945,7 +930,7 @@ async fn a_handles_referrals_are_its_nodes_on_every_chain() {
 /// whatever platform a `Referred` names.
 #[tokio::test]
 async fn a_handles_referrals_name_the_platform_its_node_is_bound_on() {
-    let suite = Referrals::open().await;
+    let suite = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     suite.bind(CHAIN, 1, "alice_n", ALICE).await;
     let mut events =
         Referred::paid(BOB, "bob_n", "alice_n", Delivery::Forwarded).events();
@@ -979,7 +964,7 @@ async fn a_handles_referrals_name_the_platform_its_node_is_bound_on() {
 /// shares held for one no bind ever filed.
 #[tokio::test]
 async fn a_handle_nobody_holds_lists_its_referrals() {
-    let suite = Referrals::open().await;
+    let suite = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     suite.bind(CHAIN, 1, "alice_t", ALICE).await;
     let forwarded = Referred::paid(BOB, "bob_t", "alice_t", Delivery::Forwarded);
     suite.referred(CHAIN, 2, forwarded).await;
@@ -1040,7 +1025,7 @@ async fn a_handle_nobody_holds_lists_its_referrals() {
 /// A handle nobody ever referred answers an empty list with no next page.
 #[tokio::test]
 async fn an_unknown_handle_has_no_referrals() {
-    let suite = Referrals::open().await;
+    let suite = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     // A first window, so the store answers at all.
     suite.bind(CHAIN, 1, "alice_u", ALICE).await;
     let unknown: HandleReferrals = suite
@@ -1062,7 +1047,7 @@ async fn an_unknown_handle_has_no_referrals() {
 #[tokio::test]
 async fn a_holders_referrals_answer_pinned_bytes() {
     const KIM: Address = Address::repeat_byte(0x6B);
-    let suite = Referrals::open().await;
+    let suite = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     suite.bind(CHAIN, 1, "kim_b", KIM).await;
     suite.bind(OTHER_CHAIN, 2, "kim_b", KIM).await;
     let binds = [

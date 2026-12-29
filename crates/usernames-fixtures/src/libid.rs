@@ -244,6 +244,16 @@ impl Libid {
         }
     }
 
+    /// As [`Libid::contracts`], without the splitter binds pay now: the list
+    /// of a deployment that has not added it yet.
+    pub fn contracts_before_the_splitter(&self) -> Contracts {
+        Contracts {
+            referral_splitters: Splitters::try_from(self.earlier_splitters.clone())
+                .expect("each splitter starts after the one before"),
+            ..self.contracts()
+        }
+    }
+
     /// Deploy and wire the contracts, owned by `owner`: X and Google, each
     /// verified by a stub.
     pub async fn deploy(provider: &DynProvider, owner: Address) -> Self {

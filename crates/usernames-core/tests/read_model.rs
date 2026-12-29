@@ -63,7 +63,9 @@ use usernames_core::{
         SearchCursor,
         SearchGroup,
         Superseded,
+        Window,
         WindowError,
+        WriterLease,
     },
     ens,
     events::{
@@ -123,6 +125,43 @@ impl Chains {
             pool,
             lock,
         }
+    }
+
+    /// The suite's chain prepared for [`a_contract`] under `lease`, with its
+    /// first rows.
+    async fn seeded(&self, lease: &mut WriterLease) -> ChainWriter {
+        let writer = self
+            .store
+            .prepare(lease, &listing(vec![]))
+            .await
+            .expect("first");
+        writer.seed().await;
+        writer
+    }
+
+    /// A window of the suite's chain that applied a bind of @alice and is
+    /// still open, on a session named `name`.
+    async fn window_in_flight(&self, name: &str) -> Window {
+        let writer = ChainStore::new(self.pool.named(name).await, CHAIN)
+            .writer()
+            .await;
+        let mut window = writer.begin_window().await.expect("a window");
+        let events = NamesEvent::bind(
+            Address::repeat_byte(1),
+            Account(KnownPlatform::X, "1", "alice"),
+            1,
+            true,
+        );
+        for (log_index, event) in (0u64..).zip(&events) {
+            let at = LogPosition {
+                block_number: 1,
+                log_index,
+                tx_hash: B256::repeat_byte(1),
+                block_time: 1_700_000_001,
+            };
+            window.apply(event, &at).await.expect("apply");
+        }
+        window
     }
 
     /// The test is done with the database; the suite's next test may take it.
@@ -255,6 +294,41 @@ impl StoreRows for PgPool {
     }
 }
 
+/// A holder's first name and its rename, as the contract logs them.
+trait Renames: Sized {
+    /// `holder` binds @alice_1 on X and publishes it.
+    fn first_name(holder: Address) -> Vec<Self>;
+
+    /// The same account is @alice_2 now: the old handle is retired and its
+    /// name withdrawn before the new bind, which publishes with `published`.
+    fn rename(holder: Address, published: bool) -> Vec<Self>;
+}
+
+impl Renames for NamesEvent {
+    fn first_name(holder: Address) -> Vec<Self> {
+        Self::bind(
+            holder,
+            Account(KnownPlatform::X, "111", "alice_1"),
+            1000,
+            true,
+        )
+    }
+
+    fn rename(holder: Address, published: bool) -> Vec<Self> {
+        let mut events = vec![
+            Self::retire(KnownPlatform::X, "alice_1", holder),
+            Self::unpublish(holder),
+        ];
+        events.extend(Self::bind(
+            holder,
+            Account(KnownPlatform::X, "111", "alice_2"),
+            2000,
+            published,
+        ));
+        events
+    }
+}
+
 /// A chain with something for a replay to take and something to leave.
 trait Seeded {
     /// Bind one handle and note a deployment block.
@@ -336,24 +410,9 @@ async fn rename_retires_the_previous_handle() {
     let writer = chains.store.writer().await;
     let x = KnownPlatform::X;
     let alice = Address::repeat_byte(0xA1);
-    writer
-        .apply_tx(
-            1,
-            NamesEvent::bind(alice, Account(x, "111", "alice_1"), 1000, true),
-        )
-        .await;
+    writer.apply_tx(1, NamesEvent::first_name(alice)).await;
     // The rename's bind retires alice_1 and withdraws its name first.
-    let mut rename = vec![
-        NamesEvent::retire(x, "alice_1", alice),
-        NamesEvent::unpublish(alice),
-    ];
-    rename.extend(NamesEvent::bind(
-        alice,
-        Account(x, "111", "alice_2"),
-        2000,
-        true,
-    ));
-    writer.apply_tx(2, rename).await;
+    writer.apply_tx(2, NamesEvent::rename(alice, true)).await;
 
     // The code is the machine-readable half: a UI renders "retired"
     // differently from "never claimed" without parsing prose.
@@ -610,25 +669,10 @@ async fn a_withdrawn_name_is_no_longer_published_but_still_shows() {
     let writer = chains.store.writer().await;
     let x = KnownPlatform::X;
     let alice = Address::repeat_byte(0xA1);
-    writer
-        .apply_tx(
-            1,
-            NamesEvent::bind(alice, Account(x, "111", "alice_1"), 1000, true),
-        )
-        .await;
+    writer.apply_tx(1, NamesEvent::first_name(alice)).await;
     // A rename retires the old handle and withdraws the name it published,
     // before the new, unlisted bind.
-    let mut rename = vec![
-        NamesEvent::retire(x, "alice_1", alice),
-        NamesEvent::unpublish(alice),
-    ];
-    rename.extend(NamesEvent::bind(
-        alice,
-        Account(x, "111", "alice_2"),
-        2000,
-        false,
-    ));
-    writer.apply_tx(2, rename).await;
+    writer.apply_tx(2, NamesEvent::rename(alice, false)).await;
 
     let address = format!("/v1/resolve/address/{alice}");
     let resolved: AddressResolution = chains.pool.get_on(CHAIN, &address).await.answer();
@@ -1648,23 +1692,20 @@ fn a_contract() -> Address {
     Address::new([0xab; 20])
 }
 
+/// [`a_contract`] without an escrow, and `splitters`.
+fn listing(splitters: Vec<Splitter>) -> Contracts {
+    Contracts {
+        registry: a_contract(),
+        escrow: None,
+        referral_splitters: Splitters::try_from(splitters).expect("a list"),
+    }
+}
+
 #[tokio::test]
 async fn preparing_an_unchanged_chain_keeps_everything() {
     let chains = Chains::open(2).await;
     let mut lease = chains.store.acquire_writer().await.expect("lease");
-    let writer = chains
-        .store
-        .prepare(
-            &mut lease,
-            &Contracts {
-                registry: a_contract(),
-                escrow: None,
-                referral_splitters: Splitters::default(),
-            },
-        )
-        .await
-        .expect("first");
-    writer.seed().await;
+    chains.seeded(&mut lease).await;
 
     // Same version, same contract: nothing to replay.
     chains
@@ -1703,19 +1744,7 @@ async fn watching_another_contract_clears_the_chain() {
     // inheriting them would answer for an account nobody bound here.
     let chains = Chains::open(2).await;
     let mut lease = chains.store.acquire_writer().await.expect("lease");
-    let writer = chains
-        .store
-        .prepare(
-            &mut lease,
-            &Contracts {
-                registry: a_contract(),
-                escrow: None,
-                referral_splitters: Splitters::default(),
-            },
-        )
-        .await
-        .expect("first");
-    writer.seed().await;
+    let writer = chains.seeded(&mut lease).await;
     writer.set_chain_head(9).await;
     writer.set_chain_target(7, Duration::from_secs(60)).await;
     writer.set_window_error(Some("a window failed")).await;
@@ -1808,19 +1837,7 @@ async fn the_deployment_block_survives_a_replay_of_the_same_registry() {
     // another deployment block.
     let chains = Chains::open(2).await;
     let mut lease = chains.store.acquire_writer().await.expect("lease");
-    let writer = chains
-        .store
-        .prepare(
-            &mut lease,
-            &Contracts {
-                registry: a_contract(),
-                escrow: None,
-                referral_splitters: Splitters::default(),
-            },
-        )
-        .await
-        .expect("first");
-    writer.seed().await;
+    chains.seeded(&mut lease).await;
 
     // A newly watched escrow replays the chain from the same registry.
     let escrow = Address::repeat_byte(0xE5);
@@ -1877,11 +1894,6 @@ async fn a_list_dropping_or_moving_an_indexed_splitter_refuses_the_start() {
     let new = Splitter {
         address: Address::repeat_byte(0x5B),
         from_block: 10,
-    };
-    let listing = |splitters: Vec<Splitter>| Contracts {
-        registry: a_contract(),
-        escrow: None,
-        referral_splitters: Splitters::try_from(splitters).expect("a list"),
     };
     let writer = chains
         .store
@@ -2049,11 +2061,6 @@ async fn a_replay_names_the_newest_splitter_started_by_the_deployment() {
     let new = Splitter {
         address: Address::repeat_byte(0x5B),
         from_block: 10,
-    };
-    let listing = |splitters: Vec<Splitter>| Contracts {
-        registry: a_contract(),
-        escrow: None,
-        referral_splitters: Splitters::try_from(splitters).expect("a list"),
     };
     let later = Splitter {
         from_block: 30,
@@ -2308,25 +2315,7 @@ async fn a_replay_waits_for_the_window_in_flight_and_clears_it() {
     // The window in flight and the replay write on sessions of their own
     // names, so the wait below is the replay's on the window.
     const WINDOW: &str = "window in flight under test";
-    let stale = ChainStore::new(chains.pool.named(WINDOW).await, CHAIN)
-        .writer()
-        .await;
-    let mut window = stale.begin_window().await.expect("a window");
-    let events = NamesEvent::bind(
-        Address::repeat_byte(1),
-        Account(KnownPlatform::X, "1", "alice"),
-        1,
-        true,
-    );
-    for (log_index, event) in (0u64..).zip(&events) {
-        let at = LogPosition {
-            block_number: 1,
-            log_index,
-            tx_hash: B256::repeat_byte(1),
-            block_time: 1_700_000_001,
-        };
-        window.apply(event, &at).await.expect("apply");
-    }
+    let window = chains.window_in_flight(WINDOW).await;
 
     const REPLAY: &str = "replay under test";
     let replaying = ChainStore::new(chains.pool.named(REPLAY).await, CHAIN);
@@ -2380,25 +2369,7 @@ async fn a_prepare_whose_lease_ended_while_it_waited_clears_nothing() {
     // The window in flight and the replay write on sessions of their own
     // names, so the wait below is the replay's on the window.
     const WINDOW: &str = "window in flight of the ended replay";
-    let stale = ChainStore::new(chains.pool.named(WINDOW).await, CHAIN)
-        .writer()
-        .await;
-    let mut window = stale.begin_window().await.expect("a window");
-    let events = NamesEvent::bind(
-        Address::repeat_byte(1),
-        Account(KnownPlatform::X, "1", "alice"),
-        1,
-        true,
-    );
-    for (log_index, event) in (0u64..).zip(&events) {
-        let at = LogPosition {
-            block_number: 1,
-            log_index,
-            tx_hash: B256::repeat_byte(1),
-            block_time: 1_700_000_001,
-        };
-        window.apply(event, &at).await.expect("apply");
-    }
+    let window = chains.window_in_flight(WINDOW).await;
 
     const REPLAY: &str = "ended replay under test";
     let replaying = ChainStore::new(chains.pool.named(REPLAY).await, CHAIN);

@@ -201,6 +201,7 @@ pub use suite::{
     Reads,
     Reply,
     Suite,
+    TwoChains,
     Writes,
     PATIENCE,
     REPORT_VALID_FOR,

@@ -201,6 +201,9 @@ impl DeclareNames for ChainStore {
 trait Ask {
     async fn ask(&self, sender: Address, call: &[u8]) -> (StatusCode, Reply);
 
+    /// `call` is refused, since the index cannot say where it stands.
+    async fn refuses_without_a_position(&self, call: &[u8]);
+
     /// `GET /status`, the way supervision reads it.
     async fn status(&self) -> GatewayStatus;
 }
@@ -216,6 +219,15 @@ impl Ask for Router {
         let status = response.status();
         let body = response.into_body().collect().await.unwrap().to_bytes();
         (status, Reply(body.into()))
+    }
+
+    async fn refuses_without_a_position(&self, call: &[u8]) {
+        let (status, body) = self.ask(RESOLVER, call).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert!(
+            body.refused().contains("cannot report its position"),
+            "{body}"
+        );
     }
 
     async fn status(&self) -> GatewayStatus {
@@ -718,12 +730,7 @@ async fn an_index_that_cannot_report_its_position_refuses() {
         &["alice", "x"].wire_name(),
         &["alice", "x"].addr_call(0x8000_0000 | CHAIN as u64),
     );
-    let (status, body) = router.ask(RESOLVER, &call).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-    assert!(
-        body.refused().contains("cannot report its position"),
-        "{body}"
-    );
+    router.refuses_without_a_position(&call).await;
     gateway.done();
 }
 
@@ -814,12 +821,7 @@ async fn a_report_expiring_out_of_range_is_refused() {
         &["alice", "x"].wire_name(),
         &["alice", "x"].addr_call(0x8000_0000 | CHAIN as u64),
     );
-    let (status, body) = router.ask(RESOLVER, &call).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-    assert!(
-        body.refused().contains("cannot report its position"),
-        "{body}"
-    );
+    router.refuses_without_a_position(&call).await;
 
     // Supervision sees the refusal, and the lag `/v1/status` reports.
     let served = router.status().await;
@@ -1007,12 +1009,7 @@ async fn a_label_on_a_chain_without_a_cursor_refuses() {
         &["alice", "x", "eden"].wire_name(),
         &["alice", "x", "eden"].addr_call(0x8000_0000u64 | EDEN as u64),
     );
-    let (status, body) = router.ask(RESOLVER, &call).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-    assert!(
-        body.refused().contains("cannot report its position"),
-        "{body}"
-    );
+    router.refuses_without_a_position(&call).await;
     gateway.done();
 }
 
