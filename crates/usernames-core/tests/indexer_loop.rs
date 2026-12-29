@@ -435,6 +435,24 @@ impl Chain {
             .await
     }
 
+    /// `holder` binds `handle` on X for the bind's fee, referred by the handle
+    /// `referrer`; the block the bind landed in.
+    async fn bind_referred(
+        &mut self,
+        handle: &'static str,
+        holder: Address,
+        referrer: &'static str,
+    ) -> u64 {
+        self.libid
+            .bind_referred(
+                holder,
+                x_proof(handle),
+                Handle(KnownPlatform::X, referrer),
+                U256::from(BIND_FEE),
+            )
+            .await
+    }
+
     /// Wait until the index stands at `block` or past it: the cursor
     /// committed through it, and the target reported beside it.
     async fn wait_for_index(&self, block: u64) {
@@ -2805,15 +2823,7 @@ async fn an_unlisted_splitter_s_logs_roll_nothing_back() {
         ..config.clone()
     });
     chain.wait_for_index(chain.head().await).await;
-    let bound = chain
-        .libid
-        .bind_referred(
-            bob,
-            x_proof("bob"),
-            Handle(KnownPlatform::X, "alice"),
-            U256::from(BIND_FEE),
-        )
-        .await;
+    let bound = chain.bind_referred("bob", bob, "alice").await;
     chain.wait_for_index(bound).await;
     chain.restart(running).await;
     assert_eq!(chain.writer.added_splitters().len(), 1);
@@ -2858,15 +2868,7 @@ async fn a_splitter_s_earlier_logs_roll_nothing_back() {
         .expect("prepare");
     let running = chain.run(chain.keeping());
     chain.wait_for_index(chain.head().await).await;
-    let bound = chain
-        .libid
-        .bind_referred(
-            bob,
-            x_proof("bob"),
-            Handle(KnownPlatform::X, "alice"),
-            U256::from(BIND_FEE),
-        )
-        .await;
+    let bound = chain.bind_referred("bob", bob, "alice").await;
     chain.wait_for_index(bound).await;
     chain.follow_asking_again_for(bound).await;
     assert_eq!(chain.resolve("bob").await, Ok(bob));
