@@ -3,7 +3,8 @@
 //! refuses every call, answers `eth_getLogs` without the logs' block times,
 //! answers `latest` with an older block, answers the `safe` and
 //! `finalized` tags with an older block, answers one block as absent,
-//! answers one block's logs with another fork's block hash,
+//! answers one block's logs with another fork's block hash, leaves one
+//! address's logs of some blocks out,
 //! or holds the calls that follow the `eth_getLogs` answers of the window
 //! holding a given block, so the chain can move between that window's logs
 //! and the read after them, or holds the `eth_getLogs` request for a window
@@ -123,6 +124,9 @@ struct Shared {
     /// wait, every other call relaying, as an endpoint slow on one
     /// contract's past logs answers.
     slow: watch::Sender<Option<(Address, u64)>>,
+    /// The address and the blocks whose logs `eth_getLogs` answers leave out,
+    /// as a node that misses them answers.
+    omitted: watch::Sender<Option<(Address, RangeInclusive<u64>)>>,
     /// The address whose `eth_getLogs` requests ending at or below the block
     /// are answered with each log one block past the request's last, as an
     /// endpoint answering outside the filter does.
@@ -133,6 +137,10 @@ struct Shared {
     /// The address whose `eth_getLogs` requests ending at or below the block
     /// are answered `503`, every other call relaying.
     refused_logs: watch::Sender<Option<(Address, u64)>>,
+    /// The block at or below which no `eth_getLogs` request may begin: one
+    /// that does is answered `503`, as an endpoint that limits an answer's
+    /// logs refuses a full range.
+    refused_from: watch::Sender<Option<u64>>,
     /// Each address an `eth_getLogs` request waited on.
     slowed: watch::Sender<Vec<Address>>,
     /// The filter of every `eth_getLogs` request, in order.
@@ -388,11 +396,13 @@ impl Relay {
             lagging: watch::Sender::new(None),
             lag_after: watch::Sender::new(None),
             latest_pinned: watch::Sender::new(0),
+            omitted: watch::Sender::new(None),
             misplaced: watch::Sender::new(None),
             slow: watch::Sender::new(None),
             slowed: watch::Sender::new(Vec::new()),
             slow_once: watch::Sender::new(SlowOnce::Off),
             refused_logs: watch::Sender::new(None),
+            refused_from: watch::Sender::new(None),
             filters: watch::Sender::new(Vec::new()),
             sockets: watch::Sender::new(Vec::new()),
             short_lived: watch::Sender::new(false),
@@ -512,6 +522,12 @@ impl Relay {
         self.shared.refused_logs.send_replace(refused);
     }
 
+    /// Answer every `eth_getLogs` request that begins at or below `block`
+    /// `503 Service Unavailable` from now on, or relay them again with `None`.
+    pub fn refuse_logs_from(&self, block: Option<u64>) {
+        self.shared.refused_from.send_replace(block);
+    }
+
     /// Return once an `eth_getLogs` request naming `address` waits on
     /// [`Relay::slow_logs_of`] or [`Relay::slow_once_within`].
     pub async fn slowed(&self, address: Address) {
@@ -545,6 +561,12 @@ impl Relay {
     /// on, or with the chain's again.
     pub fn fork_logs(&self, block: Option<u64>) {
         self.shared.forked.send_replace(block);
+    }
+
+    /// Leave the logs an address emitted within some blocks out of every
+    /// `eth_getLogs` answer from now on, or answer them again.
+    pub fn omit_logs_of(&self, omitted: Option<(Address, RangeInclusive<u64>)>) {
+        self.shared.omitted.send_replace(omitted);
     }
 
     /// Answer as an endpoint whose head is `head` from now on: `latest` is
@@ -586,6 +608,14 @@ impl Relay {
     /// The first block of each `eth_getLogs` request naming `address`, in
     /// order.
     pub fn logs_from(&self, address: Address) -> Vec<u64> {
+        self.logs_ranges(address)
+            .iter()
+            .map(|range| *range.start())
+            .collect()
+    }
+
+    /// The blocks of each `eth_getLogs` request naming `address`, in order.
+    pub fn logs_ranges(&self, address: Address) -> Vec<RangeInclusive<u64>> {
         self.shared
             .filters
             .borrow()
@@ -596,7 +626,7 @@ impl Relay {
                     .as_ref()
                     .is_some_and(|emitters| emitters.name(address))
             })
-            .map(|range| range.from_block.to::<u64>())
+            .map(|range| range.from_block.to::<u64>()..=range.to_block.to::<u64>())
             .collect()
     }
 
@@ -904,6 +934,15 @@ impl Shared {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
         }
+        let refused_from = *shared.refused_from.borrow();
+        if let (Some(block), Some(logs_call)) =
+            (refused_from, window.as_ref().filter(|_| logs))
+        {
+            let (range,) = &logs_call.params;
+            if range.from_block.to::<u64>() <= block {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+        }
         if *shared.refused.borrow() {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
@@ -954,6 +993,11 @@ impl Shared {
         let forked = *shared.forked.borrow();
         let answer = match (answer, forked) {
             (Ok(answer), Some(block)) => Ok(Self::forked(answer, block)),
+            (answer, _) => answer,
+        };
+        let omitted = shared.omitted.borrow().clone();
+        let answer = match (answer, omitted) {
+            (Ok(answer), Some(omitted)) => Ok(Self::omitting(answer, &omitted)),
             (answer, _) => answer,
         };
         let lagging = *shared.lagging.borrow();
@@ -1041,6 +1085,23 @@ impl Shared {
                 log.block_hash = Some(B256::repeat_byte(0xf0));
             }
         }
+        serde_json::to_vec(&logs).expect("logs serialize").into()
+    }
+
+    /// `answer` without the logs `address` emitted within `blocks`.
+    fn omitting(
+        answer: Bytes,
+        (address, blocks): &(Address, RangeInclusive<u64>),
+    ) -> Bytes {
+        let Ok(mut logs) = serde_json::from_slice::<LogsAnswer>(&answer) else {
+            return answer;
+        };
+        logs.result.retain(|log| {
+            log.address() != *address
+                || !log
+                    .block_number
+                    .is_some_and(|block| blocks.contains(&block))
+        });
         serde_json::to_vec(&logs).expect("logs serialize").into()
     }
 

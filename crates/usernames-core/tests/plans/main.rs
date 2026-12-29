@@ -476,6 +476,16 @@ impl StorePlans for PgConnection {
                     .await,
             ),
             (
+                "the logs a window asked for again",
+                &["events_pkey:chain_id,block_number,log_index"][..],
+                sqlx::query_scalar(&explain(sql::UNJOURNALED))
+                    .bind(CHAIN)
+                    .bind((0..100i64).collect::<Vec<_>>())
+                    .bind(vec![0i64; 100])
+                    .fetch_all(&mut *self)
+                    .await,
+            ),
+            (
                 "a withdrawn name",
                 &["published_pkey"][..],
                 sqlx::query_scalar(&explain(sql::WITHDRAW_NAME))

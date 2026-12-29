@@ -240,6 +240,15 @@ impl Contracts {
         matches!(self.watched_as(emitter), Some(Watched::Escrow))
     }
 
+    /// Whether a window that holds `log` must stop the index: its topic is
+    /// unknown and its emitter's are all read
+    /// ([`Self::reads_every_topic`]).
+    pub fn stops_at(&self, log: &Log) -> bool {
+        self.reads_every_topic(log.address())
+            && self.unread(log).is_none()
+            && matches!(self.decode(log), Ok(None))
+    }
+
     /// Binary search for the block at which the registry was deployed: the
     /// first block where `eth_getCode` returns non-empty bytecode. `Ok(None)`
     /// means the contract has no code at `latest_block` — absence is an
@@ -288,17 +297,11 @@ impl Contracts {
     }
 
     /// The logs of the watched contracts, and of the ones `protocol` names,
-    /// over the window `blocks`, each of the watched contracts' with its
-    /// block's time, in no set order. One `eth_getLogs` per
-    /// `max_log_addresses` contracts reads the same window; the caller
-    /// sizes windows with its `max_block_range`. A failed read fails the
-    /// window so the cursor stays put and the same blocks are retried next
-    /// cycle.
-    ///
-    /// `blockTimestamp` is not part of `eth_getLogs`'s standard answer, and
-    /// an endpoint that omits it is asked for the block's header instead:
-    /// once per block, by hash so the time is the logged block's, a few
-    /// blocks at a time.
+    /// over the window `blocks`, as the endpoint answers them, in no set
+    /// order. One `eth_getLogs` per `max_log_addresses` contracts reads the
+    /// same window; the caller sizes windows with its `max_block_range`. A
+    /// failed read fails the window so the cursor stays put and the same
+    /// blocks are retried next cycle.
     pub async fn logs(
         &self,
         provider: &impl Provider,
@@ -319,7 +322,7 @@ impl Contracts {
             .into_iter()
             .flatten()
             .collect();
-        self.timed(provider, logs).await
+        Ok(logs)
     }
 
     /// The logs `splitter` emitted over the window `blocks` from its start
@@ -355,9 +358,12 @@ impl Contracts {
         self.timed(provider, logs).await
     }
 
-    /// `logs` with the block time of each log the index reads, asked of the
-    /// block's header where the endpoint left it out.
-    async fn timed(
+    /// `logs` with the block time of each log the index reads.
+    /// `blockTimestamp` is not part of `eth_getLogs`'s standard answer, and
+    /// an endpoint that omits it is asked for the block's header instead:
+    /// once per block, by hash so the time is the logged block's, a few
+    /// blocks at a time.
+    pub async fn timed(
         &self,
         provider: &impl Provider,
         mut logs: Vec<Log>,

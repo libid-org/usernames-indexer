@@ -224,9 +224,17 @@ enum ProtocolValues {
 enum Fetched {
     /// Committed, with this many new events.
     Committed(usize),
-    /// Not fetched: a reorg found after its hash was read rolled the chain
-    /// back.
+    /// Not committed: a reorg found after its hash was read, or an event of
+    /// an indexed block that the journal lacks, rolled the chain back.
     RolledBack,
+}
+
+/// What a window's `eth_getLogs` answered, each part in chain order.
+struct FetchedLogs {
+    /// The logs of the indexed blocks it asked for again.
+    again: Vec<Log>,
+    /// The logs of the window's own blocks, with their blocks' times.
+    new: Vec<Log>,
 }
 
 /// What a comparison of the kept hashes with the chain found.
@@ -439,6 +447,19 @@ impl Indexer {
             .unwrap_or_else(PoisonError::into_inner) = error;
     }
 
+    /// Whether a window journals `log`, once its topic is one the index
+    /// reads. An added splitter's logs are journaled with the rest of its
+    /// backfill, so a stop before it commits leaves none to list twice.
+    fn journals(&self, log: &Log) -> bool {
+        self.config.contracts.reads(log)
+            && (self.backfilled.load(Ordering::Relaxed)
+                || !self
+                    .writer
+                    .added_splitters()
+                    .iter()
+                    .any(|splitter| splitter.address == log.address()))
+    }
+
     /// The events of `logs`, in their order, past the ones the index does
     /// not read.
     fn events(&self, logs: &[Log]) -> anyhow::Result<Vec<(NamesEvent, LogPosition)>> {
@@ -500,7 +521,7 @@ impl Indexer {
         let mut applied = 0usize;
         // A protocol contract's logs only say when to read the protocol
         // again, which the session did before this window.
-        for log in logs.iter().filter(|log| contracts.reads(log)) {
+        for log in logs.iter().filter(|log| self.journals(log)) {
             match contracts.decode(log) {
                 Ok(Some((event, position))) => {
                     if window.apply(&event, &position).await? {
@@ -1035,7 +1056,10 @@ impl<'a> Session<'a> {
     /// reads them again at its end, which takes in every change before it: a
     /// replay reads once, at the head, not at blocks an endpoint may no longer
     /// hold. The contracts the new values name are watched from the next window
-    /// on. A window that is the poll's `only_window` records the target.
+    /// on. A window that is the poll's `only_window` records the target. The
+    /// window that reaches the target asks for indexed blocks again
+    /// ([`Self::asked_from`]) and commits nothing when they hold an event the
+    /// journal lacks ([`Self::index_again`]).
     async fn commit_fetched(
         &mut self,
         window: RangeInclusive<u64>,
@@ -1059,19 +1083,21 @@ impl<'a> Session<'a> {
             }
             None => None,
         };
-        let mut logs = self.fetch(from, to).await?;
-        // Before an added splitter's logs are set aside: its fee changes
-        // the protocol values all the same.
-        let changed = logs.iter().any(Protocol::changed_by);
-        // An added splitter's logs are journaled with the rest of its
-        // backfill, so a stop before it commits leaves none to list twice.
-        if !self.indexer.backfilled.load(Ordering::Relaxed) {
-            let added = self.indexer.writer.added_splitters();
-            logs.retain(|log| {
-                !added
-                    .iter()
-                    .any(|splitter| splitter.address == log.address())
-            });
+        let asked_from = if to == goal.target {
+            self.asked_from(from, to).await?
+        } else {
+            from
+        };
+        let FetchedLogs { again, new: logs } =
+            self.fetch_with_indexed(asked_from, from, to).await?;
+        // An added splitter's among them: its fee changes the protocol
+        // values though its logs are not journaled yet. No journal tells
+        // which of the indexed blocks' were seen before.
+        let changed = again.iter().chain(&logs).any(Protocol::changed_by);
+        if let Some(head) = keep_hash {
+            if self.index_again(again, head).await? {
+                return Ok(Fetched::RolledBack);
+            }
         }
         // A log of block `to` from another block than the one whose hash is
         // kept: the chain moved while the window was read, and the next
@@ -1117,6 +1143,98 @@ impl<'a> Session<'a> {
             self.values = ProtocolValues::Current;
         }
         Ok(Fetched::Committed(applied))
+    }
+
+    /// The first block the window from `from` through `to` asks for: past the
+    /// lowest kept block from which the range fits `max_block_range`, so one
+    /// `eth_getLogs` answers the new blocks and as many indexed ones as it
+    /// can, and each of those has a kept block below it to roll back to.
+    /// `from` itself when no kept block is that near.
+    async fn asked_from(&self, from: u64, to: u64) -> anyhow::Result<u64> {
+        let kept = self
+            .indexer
+            .writer
+            .kept_blocks()
+            .await
+            .context("reading the kept block hashes")?;
+        let lowest = to.saturating_sub(self.indexer.config.max_block_range);
+        Ok(kept
+            .iter()
+            .rev()
+            .filter_map(|kept| kept.number().ok())
+            .find(|block| (lowest..from).contains(block))
+            .map_or(from, |block| block + 1))
+    }
+
+    /// Whether `again`, the logs of indexed blocks as the endpoint answers
+    /// them now, holds an event the journal lacks. The chain is then rolled
+    /// back to the newest kept block below it, and the next poll indexes from
+    /// there: the projections take the events in chain order alone. An event
+    /// the journal holds and `again` lacks changes nothing, as an endpoint
+    /// behind the chain answers without it.
+    async fn index_again(
+        &mut self,
+        mut again: Vec<Log>,
+        head: &Head,
+    ) -> anyhow::Result<bool> {
+        let indexer = self.indexer;
+        let writer = &indexer.writer;
+        again.retain(|log| indexer.journals(log));
+        if again.is_empty() {
+            return Ok(false);
+        }
+        let position = |log: &Log| log.block_number.zip(log.log_index);
+        let positions: Vec<(u64, u64)> = again.iter().filter_map(position).collect();
+        let absent = writer
+            .unjournaled(&positions)
+            .await
+            .context("looking the logs up in the journal")?;
+        again.retain(|log| position(log).is_some_and(|at| absent.contains(&at)));
+        let again = indexer
+            .config
+            .contracts
+            .timed(&self.provider, again)
+            .await
+            .context("the block times of logs")?;
+        // A topic the index does not read has no row either. One that must
+        // stop the index does so in the window that commits it, which the
+        // rollback brings.
+        let events = indexer.events(&again)?;
+        let first = events.first().map(|(_, position)| position.block_number);
+        let stops = again
+            .iter()
+            .find(|log| indexer.config.contracts.stops_at(log))
+            .and_then(|log| log.block_number);
+        let Some(block) = first.into_iter().chain(stops).min() else {
+            return Ok(false);
+        };
+        let hash = self.held_hash(head, block).await?;
+        anyhow::ensure!(
+            again
+                .iter()
+                .filter(|log| log.block_number == Some(block))
+                .all(|log| log.block_hash == Some(hash)),
+            "block {block} changed while its logs were read"
+        );
+        let to = writer
+            .kept_blocks()
+            .await
+            .context("reading the kept block hashes")?
+            .iter()
+            .filter_map(|kept| kept.number().ok())
+            .find(|kept| *kept < block)
+            .with_context(|| format!("no kept block below block {block}"))?;
+        writer.begin_window().await?.roll_back(to).await?;
+        indexer.rolled_back(to);
+        tracing::warn!(
+            block,
+            rolled_back_to = to,
+            "the endpoint answers an event of an indexed block that the index does not hold; indexing again from the kept block below it"
+        );
+        // The rollback withdrew the protocol values: the window that reaches
+        // the target reads them again.
+        self.values = ProtocolValues::Outdated;
+        Ok(true)
     }
 
     /// Store the final block before a window when the cursor stands at it
@@ -1329,28 +1447,68 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// One `eth_getLogs` window, inclusive on both ends, in chain order.
-    async fn fetch(&self, from: u64, to: u64) -> anyhow::Result<Vec<Log>> {
+    /// [`Self::fetch`], or its new blocks alone when that fails: an endpoint
+    /// that limits the logs of an answer may refuse the longer range, and the
+    /// new blocks are read all the same.
+    async fn fetch_with_indexed(
+        &self,
+        asked_from: u64,
+        from: u64,
+        to: u64,
+    ) -> anyhow::Result<FetchedLogs> {
+        match self.fetch(asked_from, from, to).await {
+            Err(error) if asked_from < from => {
+                let error = self.indexer.rpc.redact(&error);
+                tracing::warn!(
+                    %error,
+                    asked_from,
+                    from,
+                    to,
+                    "the indexed blocks were not read again; asking for the new ones alone"
+                );
+                self.fetch(from, from, to).await
+            }
+            fetched => fetched,
+        }
+    }
+
+    /// One `eth_getLogs` window from `asked_from` through `to`, inclusive on
+    /// both ends, split at `from`, its first block past the cursor.
+    async fn fetch(
+        &self,
+        asked_from: u64,
+        from: u64,
+        to: u64,
+    ) -> anyhow::Result<FetchedLogs> {
         let config = &self.indexer.config;
         let mut logs = config
             .contracts
             .logs(
                 &self.provider,
                 self.protocol.as_ref(),
-                from..=to,
+                asked_from..=to,
                 config.max_log_addresses,
             )
             .await
-            .with_context(|| format!("the logs of blocks {from}..{to}"))?;
+            .with_context(|| format!("the logs of blocks {asked_from}..{to}"))?;
         // Every log has to sit in the window the cursor will pass.
         anyhow::ensure!(
             logs.iter().all(|log| log
                 .block_number
-                .is_some_and(|block| (from..=to).contains(&block))),
-            "eth_getLogs {from}..{to} answered a log outside the window"
+                .is_some_and(|block| (asked_from..=to).contains(&block))),
+            "eth_getLogs {asked_from}..{to} answered a log outside the window"
         );
         logs.sort_by_key(|log| (log.block_number, log.log_index));
-        Ok(logs)
+        let new =
+            logs.split_off(logs.partition_point(|log| {
+                log.block_number.is_some_and(|block| block < from)
+            }));
+        let new = config
+            .contracts
+            .timed(&self.provider, new)
+            .await
+            .with_context(|| format!("the logs of blocks {from}..{to}"))?;
+        Ok(FetchedLogs { again: logs, new })
     }
 
     /// The first block past the cursor, or where a fresh scan starts.

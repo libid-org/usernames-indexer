@@ -91,6 +91,7 @@ use usernames_fixtures::{
         Node,
         Proof,
         Transacts,
+        BIND_FEE,
     },
     protocol::Verifiers,
     relay::Relay,
@@ -165,6 +166,9 @@ struct TaggedFinal {
     tagged: u64,
     newest: u64,
 }
+
+/// A topic no build declares.
+const UNKNOWN_TOPIC: B256 = B256::repeat_byte(0x7E);
 
 /// What a proof that `handle` on X is held reports: the handle doubles as
 /// the account id.
@@ -320,6 +324,76 @@ impl Chain {
             .fetch_one(&self.pool)
             .await
             .expect("the journal's count")
+    }
+
+    /// As [`Self::config`], each catch-up in one window, with every block it
+    /// ends at kept.
+    fn keeping(&self) -> IndexerConfig {
+        IndexerConfig {
+            max_block_range: 10_000,
+            reorg_depth: 1_000,
+            ..self.config(0)
+        }
+    }
+
+    /// Mine four blocks one at a time, the index following each: one question
+    /// a block, where a rollback asks again, and each for `indexed` too.
+    async fn follow_asking_again_for(&self, indexed: u64) {
+        let registry = *self.libid.registry.address();
+        let asked = self.relay.logs_ranges(registry).len();
+        for _ in 0..4 {
+            self.mine(1).await;
+            self.wait_for_index(self.head().await).await;
+        }
+        let ranges = self.relay.logs_ranges(registry).split_off(asked);
+        assert_eq!(ranges.len(), 4, "{ranges:?}");
+        assert!(
+            ranges.iter().all(|range| range.contains(&indexed)),
+            "block {indexed} in each of {ranges:?}"
+        );
+    }
+
+    /// `holder` binds `handle` with the registry's logs of the bind left out
+    /// of every answer; the block it landed in.
+    async fn bind_omitted(&mut self, handle: &'static str, holder: Address) -> u64 {
+        let registry = *self.libid.registry.address();
+        let from = self.head().await + 1;
+        self.relay.omit_logs_of(Some((registry, from..=u64::MAX)));
+        let bound = self.bind(handle, holder).await;
+        self.relay.omit_logs_of(Some((registry, from..=bound)));
+        bound
+    }
+
+    /// The escrow logs [`UNKNOWN_TOPIC`], as an escrow upgraded to a new
+    /// event would, then runs its own code again; the log's block.
+    async fn log_unknown_topic(&self, sender: Address) -> u64 {
+        let escrow = *self.libid.escrow.address();
+        let provider = &self.node.provider;
+        let code = provider
+            .get_code_at(escrow)
+            .await
+            .expect("the escrow's code");
+        // PUSH32 topic, PUSH1 0, PUSH1 0, LOG1, STOP.
+        let emitter = [
+            &[0x7F][..],
+            UNKNOWN_TOPIC.as_slice(),
+            &[0x60, 0, 0x60, 0, 0xA1, 0],
+        ]
+        .concat();
+        provider
+            .anvil_set_code(escrow, emitter.into())
+            .await
+            .expect("the escrow logs the topic");
+        let logged = provider
+            .mined(TransactionRequest::default().from(sender).to(escrow))
+            .await
+            .block_number
+            .expect("a mined block");
+        provider
+            .anvil_set_code(escrow, code)
+            .await
+            .expect("the escrow's code again");
+        logged
     }
 
     /// Run the indexer over the relay.
@@ -1522,30 +1596,7 @@ async fn an_unknown_escrow_topic_stops_the_index_before_it() {
     // Past a window, so the bind commits before the window that fails.
     chain.mine(5).await;
 
-    // The escrow logs a topic no build declares, as an escrow upgraded to
-    // a new event would, then runs its own code again.
-    let escrow = *chain.libid.escrow.address();
-    let topic = B256::repeat_byte(0x7E);
-    let provider = &chain.node.provider;
-    let code = provider
-        .get_code_at(escrow)
-        .await
-        .expect("the escrow's code");
-    // PUSH32 topic, PUSH1 0, PUSH1 0, LOG1, STOP.
-    let emitter = [&[0x7F][..], topic.as_slice(), &[0x60, 0, 0x60, 0, 0xA1, 0]].concat();
-    provider
-        .anvil_set_code(escrow, emitter.into())
-        .await
-        .expect("the escrow logs the topic");
-    let logged = provider
-        .mined(TransactionRequest::default().from(holder).to(escrow))
-        .await
-        .block_number
-        .expect("a mined block");
-    provider
-        .anvil_set_code(escrow, code)
-        .await
-        .expect("the escrow's code again");
+    let logged = chain.log_unknown_topic(holder).await;
     chain.mine(3).await;
 
     let running = chain.run(chain.config(1));
@@ -1554,10 +1605,11 @@ async fn an_unknown_escrow_topic_stops_the_index_before_it() {
         .until(|state| state.window_error.is_some())
         .await;
     let cursor = stopped.position().cursor;
+    let escrow = chain.libid.escrow.address();
     let error = stopped.window_error.expect("the failed window's error");
     assert!(
         error.contains(&format!(
-            "unknown event topic {topic} from the escrow {escrow} at block {logged}:"
+            "unknown event topic {UNKNOWN_TOPIC} from the escrow {escrow} at block {logged}:"
         )),
         "{error}"
     );
@@ -2559,6 +2611,369 @@ async fn an_event_between_two_subscriptions_is_indexed_once_confirmed() {
         chain.relay.sockets().len(),
         sockets + 1,
         "indexed before the next renewal"
+    );
+    chain.stop(running).await;
+}
+
+/// A log an answer left out is indexed once a later question's answer holds
+/// it, and every table then holds what a fresh index of the chain holds.
+#[tokio::test]
+async fn a_log_left_out_of_an_answer_is_indexed_by_a_later_question() {
+    let mut chain = Chain::start(
+        ChainId::IndexerLoopALogLeftOutOfAnAnswerIsIndexedByALaterQuestion.id(),
+    )
+    .await;
+    let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
+    let config = chain.keeping();
+    let running = chain.run(config.clone());
+    chain.wait_for_index(chain.head().await).await;
+
+    let bound = chain.bind_omitted("alice", alice).await;
+    let after = chain.bind("bob", bob).await;
+    chain.wait_for_index(after).await;
+    assert_eq!(chain.resolve("alice").await, Err(StatusCode::NOT_FOUND));
+    assert_eq!(chain.resolve("bob").await, Ok(bob));
+
+    chain.relay.omit_logs_of(None);
+    chain.mine(1).await;
+    let head = chain.head().await;
+    timeout(PATIENCE, async {
+        while chain.resolve("alice").await != Ok(alice) {
+            sleep(chain.config(0).poll_interval).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("alice's bind at {bound} is indexed"));
+    chain.wait_for_index(head).await;
+    assert_eq!(chain.resolve("bob").await, Ok(bob));
+
+    chain.restart(running).await;
+    let mut reader = chain.pool.acquire().await.expect("a connection");
+    let tables: Vec<String> =
+        sqlx::query_scalar(include_str!("sql/undo_recorded_tables.sql"))
+            .fetch_all(&mut *reader)
+            .await
+            .expect("the tables the index writes");
+    assert!(!tables.is_empty());
+    let id = chain.writer.store().chain_id();
+    for table in &tables {
+        let snapshot = include_str!("sql/undo_snapshot.sql")
+            .replace("{table}", table)
+            .replace("{chain}", &id.to_string());
+        sqlx::raw_sql(&snapshot)
+            .execute(&mut *reader)
+            .await
+            .expect("the rows before");
+    }
+    chain.writer.store().forget().await;
+    chain.writer = chain
+        .writer
+        .store()
+        .prepare(&mut chain.lease, &chain.libid.contracts())
+        .await
+        .expect("prepare");
+    let running = chain.run(config);
+    chain.wait_for_index(head).await;
+    for table in &tables {
+        let differing: i64 = sqlx::query_scalar(
+            &include_str!("sql/undo_differing.sql").replace("{table}", table),
+        )
+        .bind(id)
+        .fetch_one(&mut *reader)
+        .await
+        .expect("the rows compared");
+        assert_eq!(differing, 0, "names.{table}");
+    }
+    chain.stop(running).await;
+}
+
+/// An answer that lacks an indexed event takes nothing from the index.
+#[tokio::test]
+async fn an_answer_without_an_indexed_event_changes_nothing() {
+    let mut chain = Chain::start(
+        ChainId::IndexerLoopAnAnswerWithoutAnIndexedEventChangesNothing.id(),
+    )
+    .await;
+    let alice = chain.accounts()[0];
+    let registry = *chain.libid.registry.address();
+    let running = chain.run(chain.keeping());
+    let bound = chain.bind("alice", alice).await;
+    chain.wait_for_index(bound).await;
+    let journaled = chain.journaled().await;
+
+    chain.relay.omit_logs_of(Some((registry, bound..=bound)));
+    chain.follow_asking_again_for(bound).await;
+    assert_eq!(chain.journaled().await, journaled);
+    assert_eq!(chain.resolve("alice").await, Ok(alice));
+    chain.stop(running).await;
+}
+
+/// Each question holds at most `max_block_range` blocks, every block is
+/// asked for, and the question that reaches the target fills its range with
+/// indexed blocks, from past a kept one.
+#[tokio::test]
+async fn a_window_at_the_target_asks_for_as_many_blocks_as_it_may() {
+    let chain = Chain::start(
+        ChainId::IndexerLoopAWindowAtTheTargetAsksForAsManyBlocksAsItMay.id(),
+    )
+    .await;
+    let registry = *chain.libid.registry.address();
+    let config = IndexerConfig {
+        max_block_range: 5,
+        ..chain.keeping()
+    };
+    let most = config.max_block_range;
+    let first = chain.head().await;
+    let running = chain.run(config);
+    chain.wait_for_index(first).await;
+    for _ in 0..8 {
+        chain.mine(1).await;
+        chain.wait_for_index(chain.head().await).await;
+    }
+    chain.mine(most + 2).await;
+    let head = chain.head().await;
+    chain.wait_for_index(head).await;
+
+    let ranges = chain.relay.logs_ranges(registry);
+    for range in &ranges {
+        assert!(range.end() - range.start() < most, "{range:?}");
+    }
+    for block in 0..=head {
+        assert!(
+            ranges.iter().any(|range| range.contains(&block)),
+            "block {block} of {ranges:?}"
+        );
+    }
+    // The blocks mined one at a time are each a kept one.
+    let followed = first + 8;
+    assert!(
+        ranges.contains(&(followed + 1 - most..=followed)),
+        "{ranges:?}"
+    );
+    chain.stop(running).await;
+}
+
+/// What an answer left out is still found by the process after a failed
+/// question and a restart.
+#[tokio::test]
+async fn a_log_left_out_is_indexed_after_an_error_and_a_restart() {
+    let mut chain = Chain::start(
+        ChainId::IndexerLoopALogLeftOutIsIndexedAfterAnErrorAndARestart.id(),
+    )
+    .await;
+    let alice = chain.accounts()[0];
+    let registry = *chain.libid.registry.address();
+    let config = chain.keeping();
+    let running = chain.run(config.clone());
+    chain.wait_for_index(chain.head().await).await;
+    let bound = chain.bind_omitted("alice", alice).await;
+    chain.wait_for_index(bound).await;
+    assert_eq!(chain.resolve("alice").await, Err(StatusCode::NOT_FOUND));
+
+    chain.relay.refuse_logs_of(Some((registry, u64::MAX)));
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+    chain.mine(1).await;
+    watch.until(|state| state.window_error.is_some()).await;
+    chain.restart(running).await;
+    chain.relay.refuse_logs_of(None);
+    chain.relay.omit_logs_of(None);
+
+    let running = chain.run(config);
+    timeout(PATIENCE, async {
+        while chain.resolve("alice").await != Ok(alice) {
+            sleep(chain.config(0).poll_interval).await;
+        }
+    })
+    .await
+    .expect("alice's bind is indexed");
+    chain.stop(running).await;
+}
+
+/// An added splitter's logs, which the journal lacks until its backfill is
+/// listed, roll nothing back.
+#[tokio::test]
+async fn an_unlisted_splitter_s_logs_roll_nothing_back() {
+    let mut chain =
+        Chain::start(ChainId::IndexerLoopAnUnlistedSplitterSLogsRollNothingBack.id())
+            .await;
+    let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
+    chain.bind("alice", alice).await;
+    chain.libid.replace_splitter().await;
+    let config = chain.keeping();
+    let running = chain.run(IndexerConfig {
+        contracts: chain.libid.contracts_before_the_splitter(),
+        ..config.clone()
+    });
+    chain.wait_for_index(chain.head().await).await;
+    let bound = chain
+        .libid
+        .bind_referred(
+            bob,
+            x_proof("bob"),
+            Handle(KnownPlatform::X, "alice"),
+            U256::from(BIND_FEE),
+        )
+        .await;
+    chain.wait_for_index(bound).await;
+    chain.restart(running).await;
+    assert_eq!(chain.writer.added_splitters().len(), 1);
+    let unlisted = chain.journaled().await;
+
+    let added = *chain.libid.splitter.address();
+    chain.relay.slow_logs_of(Some((added, bound)));
+    let running = chain.run(config);
+    timeout(PATIENCE, chain.relay.slowed(added))
+        .await
+        .expect("the backfill waits");
+    chain.follow_asking_again_for(bound).await;
+    assert_eq!(chain.journaled().await, unlisted);
+
+    chain.relay.slow_logs_of(None);
+    timeout(PATIENCE, async {
+        while chain.journaled().await == unlisted {
+            sleep(chain.config(0).poll_interval).await;
+        }
+    })
+    .await
+    .expect("the backfill is listed");
+    chain.follow_asking_again_for(bound).await;
+    chain.stop(running).await;
+}
+
+/// What a splitter's address logged before the splitter's start is no event
+/// the journal lacks.
+#[tokio::test]
+async fn a_splitter_s_earlier_logs_roll_nothing_back() {
+    let mut chain =
+        Chain::start(ChainId::IndexerLoopASplitterSEarlierLogsRollNothingBack.id()).await;
+    let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
+    chain.bind("alice", alice).await;
+    chain.libid.list_splitter_from(chain.head().await + 100);
+    chain.writer.store().forget().await;
+    chain.writer = chain
+        .writer
+        .store()
+        .prepare(&mut chain.lease, &chain.libid.contracts())
+        .await
+        .expect("prepare");
+    let running = chain.run(chain.keeping());
+    chain.wait_for_index(chain.head().await).await;
+    let bound = chain
+        .libid
+        .bind_referred(
+            bob,
+            x_proof("bob"),
+            Handle(KnownPlatform::X, "alice"),
+            U256::from(BIND_FEE),
+        )
+        .await;
+    chain.wait_for_index(bound).await;
+    chain.follow_asking_again_for(bound).await;
+    assert_eq!(chain.resolve("bob").await, Ok(bob));
+    chain.stop(running).await;
+}
+
+/// A new verifier whose event an answer left out is read once a later
+/// question's answer holds it.
+#[tokio::test]
+async fn a_protocol_event_left_out_is_read_by_a_later_question() {
+    let chain = Chain::start(
+        ChainId::IndexerLoopAProtocolEventLeftOutIsReadByALaterQuestion.id(),
+    )
+    .await;
+    let verifier =
+        Verifiers::deploy(&chain.node.provider, chain.node.accounts()[0], U256::ZERO)
+            .await
+            .x;
+    let running = chain.run(chain.keeping());
+    let head = chain.head().await;
+    chain.wait_for_index(head).await;
+
+    chain
+        .relay
+        .omit_logs_of(Some((chain.libid.proof_verifier, head + 1..=u64::MAX)));
+    let set = chain.libid.set_verifier(KnownPlatform::X, verifier).await;
+    chain.wait_for_index(set).await;
+    let reads = |state: &ChainState| {
+        state
+            .protocol()
+            .is_some_and(|protocol| protocol.watched().contains(&verifier))
+    };
+    let state = chain.writer.store().state().await.expect("the chain's row");
+    assert!(!reads(&state));
+
+    chain.relay.omit_logs_of(None);
+    chain.mine(1).await;
+    ChainWatch::new(&chain.pool, chain.writer.store())
+        .await
+        .until(reads)
+        .await;
+    chain.stop(running).await;
+}
+
+/// An escrow log of an unknown topic that an answer left out stops the index
+/// before it once a later question's answer holds it.
+#[tokio::test]
+async fn an_unknown_escrow_topic_left_out_stops_the_index_later() {
+    let chain = Chain::start(
+        ChainId::IndexerLoopAnUnknownEscrowTopicLeftOutStopsTheIndexLater.id(),
+    )
+    .await;
+    let escrow = *chain.libid.escrow.address();
+    let running = chain.run(chain.keeping());
+    let head = chain.head().await;
+    chain.wait_for_index(head).await;
+
+    chain
+        .relay
+        .omit_logs_of(Some((escrow, head + 1..=u64::MAX)));
+    let logged = chain.log_unknown_topic(chain.accounts()[0]).await;
+    chain.wait_for_index(logged).await;
+
+    chain.relay.omit_logs_of(None);
+    chain.mine(1).await;
+    let stopped = ChainWatch::new(&chain.pool, chain.writer.store())
+        .await
+        .until(|state| state.window_error.is_some())
+        .await;
+    let error = stopped.window_error.as_deref().expect("the error");
+    assert!(
+        error.contains(&format!(
+            "unknown event topic {UNKNOWN_TOPIC} from the escrow {escrow} at block {logged}:"
+        )),
+        "{error}"
+    );
+    let cursor = stopped.position().cursor;
+    assert!(cursor.is_some_and(|cursor| cursor < logged), "{cursor:?}");
+    chain.stop(running).await;
+}
+
+/// An endpoint that refuses the range with the indexed blocks still has its
+/// new blocks indexed, in the same poll and with no window error.
+#[tokio::test]
+async fn a_refused_longer_range_leaves_the_new_blocks_read() {
+    let mut chain =
+        Chain::start(ChainId::IndexerLoopARefusedLongerRangeLeavesTheNewBlocksRead.id())
+            .await;
+    let alice = chain.accounts()[0];
+    let registry = *chain.libid.registry.address();
+    let running = chain.run(chain.keeping());
+    chain.wait_for_index(chain.head().await).await;
+    chain.mine(1).await;
+    let head = chain.head().await;
+    chain.wait_for_index(head).await;
+
+    chain.relay.refuse_logs_from(Some(head));
+    let asked = chain.relay.logs_ranges(registry).len();
+    let bound = chain.bind("alice", alice).await;
+    chain.wait_for_index(bound).await;
+    assert_eq!(chain.resolve("alice").await, Ok(alice));
+    let state = chain.writer.store().state().await.expect("the chain's row");
+    assert_eq!(state.window_error, None);
+    let ranges = chain.relay.logs_ranges(registry).split_off(asked);
+    assert!(
+        ranges.iter().any(|range| *range.start() <= head),
+        "a longer range was asked for: {ranges:?}"
     );
     chain.stop(running).await;
 }

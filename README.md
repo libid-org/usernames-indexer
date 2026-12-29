@@ -59,7 +59,7 @@ indexer's settings.
 | `DATABASE_MAX_CONNECTIONS` | api | `10` | The most connections the API holds to the database, at least 1. A request runs up to two queries at once and a `/v1/stats` computation one more; with the campaign route on, its two batch slots hold up to two more, each for at most 20 seconds; past it, requests wait for a free connection. The indexer holds at most three: two in its pool and its writer lease's session |
 | `DATABASE_STATEMENT_TIMEOUT` | api | `10s` | How long one statement may run before the database stops it and frees its connection, a startup parameter of every API session. Shorter than `STATS_DEADLINE`, or the API does not start; the `/v1/stats` and campaign reads set their own deadline per statement |
 | `REQUEST_TIMEOUT` | api | `45s` | How long a `/v1` or gateway request may take before it is answered 503 `busy`. Longer than `STATS_DEADLINE`, which requests behind a `/v1/stats` computation wait, or the API does not start. The campaign route keeps its own 20 seconds |
-| `RPC_URL` | indexer | — | JSON-RPC endpoint of the chain to follow, `http` or `https`; any other scheme stops the start. No message quotes it: errors and `/v1/status` name it `<RPC_URL>`, and the log lines of the HTTP transport and of the WebSocket's handshake, which carry the URL, are left out at every `RUST_LOG`. When its `eth_getLogs` leaves out `blockTimestamp` (a field outside the method's standard answer), the indexer reads each such block's header, one call per block with logs. Prefer a single node or a sticky endpoint: a load balancer that mixes lagged replicas can answer `eth_getLogs` for blocks a backend has not seen, and events dropped that way past the confirmation margin are gone until a re-index. |
+| `RPC_URL` | indexer | — | JSON-RPC endpoint of the chain to follow, `http` or `https`; any other scheme stops the start. No message quotes it: errors and `/v1/status` name it `<RPC_URL>`, and the log lines of the HTTP transport and of the WebSocket's handshake, which carry the URL, are left out at every `RUST_LOG`. When its `eth_getLogs` leaves out `blockTimestamp` (a field outside the method's standard answer), the indexer reads each such block's header, one call per block with logs. Prefer a single node or a sticky endpoint: a load balancer that mixes lagged replicas can answer `eth_getLogs` for blocks a backend has not seen, and what it left out past the confirmation margin is indexed only while a poll still asks for those blocks ([Polling](#polling)). |
 | `IDENTITY_REGISTRY_ADDRESS` | indexer | — | The IdentityRegistry **ERC1967 proxy** (the implementation changes on upgrade; the proxy is the one that emits). The indexer records it per chain, and `/v1/status` reports it from there |
 | `HANDLE_ESCROW_ADDRESS` | indexer | unset | The HandleEscrow **ERC1967 proxy**, when the chain has one. The indexer refuses to start unless its `registry()` is `IDENTITY_REGISTRY_ADDRESS` and its `NATIVE()` is `0xEeee…EEeE` (EIP-7528). Its events share the registry's windows and cursor; setting, changing or unsetting it replays the chain. `/v1/status` reports it as `escrow` |
 | `REFERRAL_SPLITTER_ADDRESS` | indexer | unset | The ReferralSplitter that binds pay their fee to when they name a referrer, or a `ReferralSplitterV2` behind its proxy, which every bind through it pays. Requires `HANDLE_ESCROW_ADDRESS`; the indexer refuses to start unless its `REGISTRY()` and `ESCROW()` are the two addresses above. Its `Referred` events, or a `ReferralSplitterV2`'s `BindFee` events, feed `/v1/referrals`, and its `fee()` and `shareBps()` are the `bindFee` and `shareBps` `/v1/status` shows; setting it on a chain indexed without one adds it as `REFERRAL_SPLITTERS` adds a splitter, changing or unsetting it beside a new registry or escrow replays the chain, while for the same contracts the start is refused as `REFERRAL_SPLITTERS` refuses a dropped splitter. `/v1/status` reports it as `referralSplitter`. Read from the first block; `REFERRAL_SPLITTERS` lists several instead |
@@ -101,7 +101,19 @@ Every `POLL_INTERVAL` the indexer reads the head block with
 blocks. The newest such block is the target, stored in the transaction of
 the one window that reaches it, or before the windows of a longer catch-up:
 only the second shows the index behind meanwhile. A poll whose target has not
-passed the cursor asks for no logs. It records the chain's final block under
+passed the cursor asks for no logs.
+
+The window that reaches the target also asks for indexed blocks again, from
+past the lowest kept block from which the range fits `MAX_BLOCK_RANGE`;
+`REORG_DEPTH` bounds the kept blocks. The answer is compared with the journal;
+where the two differ, the chain rolls back to the kept block below, and the
+next poll indexes from there. An event the journal holds stays, whether or not
+the answer has it. Where the endpoint refuses the longer range, the new blocks
+are asked for alone. Two kinds of blocks are asked for once: those of the first
+window, with no kept block below them, and, after a longer catch-up, those
+further below the target than `MAX_BLOCK_RANGE`.
+
+A poll records the chain's final block under
 `FINALITY` with each window, in the window's transaction, or alone in a poll
 with no window, so a steady poll never shows it ahead of the cursor; a
 catch-up of several windows does until its last one commits. Otherwise it

@@ -1345,6 +1345,31 @@ impl ChainWriter {
         Ok(())
     }
 
+    /// Of `positions`, each a block and a log's index in it, the ones the
+    /// journal holds no event at.
+    pub async fn unjournaled(
+        &self,
+        positions: &[(u64, u64)],
+    ) -> Result<Vec<(u64, u64)>, ApplyError> {
+        let mut blocks = Vec::with_capacity(positions.len());
+        let mut indexes = Vec::with_capacity(positions.len());
+        for (block, index) in positions {
+            blocks.push(as_i64(*block, "block number")?);
+            indexes.push(as_i64(*index, "log index")?);
+        }
+        let absent: Vec<(i64, i64)> = sqlx::query_as(sql::UNJOURNALED)
+            .bind(self.store.chain_id)
+            .bind(blocks)
+            .bind(indexes)
+            .fetch_all(&self.store.pool)
+            .await?;
+        // Each came from a `u64`.
+        Ok(absent
+            .into_iter()
+            .map(|(block, index)| (block.unsigned_abs(), index.unsigned_abs()))
+            .collect())
+    }
+
     /// The block hashes kept for this chain, newest first: the last block of
     /// each committed window, as deep as [`Window::record_block`] keeps them.
     pub async fn kept_blocks(&self) -> Result<Vec<KeptBlock>, sqlx::Error> {
