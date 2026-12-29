@@ -347,6 +347,46 @@ pub enum ChainId {
     UndoSeveralChain = 43318,
     /// Undo uncovered chain.
     UndoUncoveredChain = 43319,
+    /// Indexer loop a log polls until its event is indexed.
+    IndexerLoopALogPollsUntilItsEventIsIndexed = 43320,
+    /// Indexer loop an event no subscription told is indexed at the renewal.
+    IndexerLoopAnEventNoSubscriptionToldIsIndexedAtTheRenewal = 43321,
+    /// Indexer loop an event during a poll is indexed.
+    IndexerLoopAnEventDuringAPollIsIndexed = 43322,
+    /// Indexer loop an endpoint without subscriptions is polled every interval.
+    IndexerLoopAnEndpointWithoutSubscriptionsIsPolledEveryInterval = 43323,
+    /// Indexer loop an unanswered socket holds up no poll.
+    IndexerLoopAnUnansweredSocketHoldsUpNoPoll = 43324,
+    /// Indexer loop an ended subscription is opened again.
+    IndexerLoopAnEndedSubscriptionIsOpenedAgain = 43325,
+    /// Indexer loop an unreadable push opens another subscription.
+    IndexerLoopAnUnreadablePushOpensAnotherSubscription = 43326,
+    /// Indexer loop a log far ahead ends its polls after a renewal time.
+    IndexerLoopALogFarAheadEndsItsPollsAfterARenewalTime = 43327,
+    /// Indexer loop an awaited block outlives a renewal.
+    IndexerLoopAnAwaitedBlockOutlivesARenewal = 43328,
+    /// Indexer loop a removed log rolls the chain back at once.
+    IndexerLoopARemovedLogRollsTheChainBackAtOnce = 43329,
+    /// Indexer loop a process killed in a window indexes each event once.
+    IndexerLoopAProcessKilledInAWindowIndexesEachEventOnce = 43330,
+    /// Indexer loop a question over many blocks never reads as behind.
+    IndexerLoopAQuestionOverManyBlocksNeverReadsAsBehind = 43331,
+    /// Indexer loop a failed question leaves the target and its report.
+    IndexerLoopAFailedQuestionLeavesTheTargetAndItsReport = 43332,
+    /// Indexer loop a waiting loop renews its report.
+    IndexerLoopAWaitingLoopRenewsItsReport = 43333,
+    /// Indexer loop a new verifier is subscribed to at once.
+    IndexerLoopANewVerifierIsSubscribedToAtOnce = 43334,
+    /// Indexer loop an event before the first subscription is indexed once confirmed.
+    IndexerLoopAnEventBeforeTheFirstSubscriptionIsIndexedOnceConfirmed = 43336,
+    /// Indexer loop a connection closed at once is opened again once an interval.
+    IndexerLoopAConnectionClosedAtOnceIsOpenedAgainOnceAnInterval = 43337,
+    /// Indexer loop an event between two subscriptions is indexed once confirmed.
+    IndexerLoopAnEventBetweenTwoSubscriptionsIsIndexedOnceConfirmed = 43345,
+    /// Logs a subscription writes none of the endpoint.
+    LogsASubscriptionWritesNoneOfTheEndpoint = 43346,
+    /// Subscription log chain.
+    SubscriptionLogChain = 43335,
     /// The chain id whose ENSIP-11 coin type, set with bit 31, is eden's.
     EdenCoinTypeTwin = 1_588_445_166,
     /// The eden testnet, `0xDEADBFEE`: bit 31 is already set, so its

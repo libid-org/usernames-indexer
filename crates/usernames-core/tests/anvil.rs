@@ -210,6 +210,7 @@ async fn indexes_a_real_chain_end_to_end() {
         start_block: None,
         // A report good for two minutes; the loop renews it every cycle.
         stale_after: Duration::from_secs(120),
+        subscription_renewal: None,
     };
     let task = tokio::spawn(
         indexer::Indexer::new(

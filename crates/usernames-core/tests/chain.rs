@@ -312,7 +312,7 @@ fn every_declared_event_is_read_or_named_unread() {
 fn an_unread_registry_is_pointed_at_a_node_keyed_registry() {
     let refused = RegistryRefused::Unread {
         registry: REGISTRY,
-        source: contract::Error::UnknownFunction("nodeKeyed".into()),
+        source: Box::new(contract::Error::UnknownFunction("nodeKeyed".into())),
     };
     assert_eq!(
         refused.to_string(),

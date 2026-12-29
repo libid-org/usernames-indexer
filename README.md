@@ -5,8 +5,8 @@ and [`HandleEscrow`](https://github.com/libid-org/libid-contracts/blob/main/soli
 events into Postgres and serves resolution and search over the claimed
 handles, the history of every address and handle, and what the escrow holds.
 **Two binaries over one read model**: `usernames-indexer`, a loop that
-polls the chain for the contracts' events
-and indexes their storage from those events alone, and `usernames-api`,
+polls the chain for the contracts' events, on a timer or when a log
+subscription tells of one, and indexes their storage from those events alone, and `usernames-api`,
 which serves what the loop wrote. They are separate because
 they scale and fail differently — one writer per chain holds a Postgres
 advisory lease, and its writes stop landing once another instance takes the
@@ -59,7 +59,7 @@ indexer's settings.
 | `DATABASE_MAX_CONNECTIONS` | api | `10` | The most connections the API holds to the database, at least 1. A request runs up to two queries at once and a `/v1/stats` computation one more; with the campaign route on, its two batch slots hold up to two more, each for at most 20 seconds; past it, requests wait for a free connection. The indexer holds at most three: two in its pool and its writer lease's session |
 | `DATABASE_STATEMENT_TIMEOUT` | api | `10s` | How long one statement may run before the database stops it and frees its connection, a startup parameter of every API session. Shorter than `STATS_DEADLINE`, or the API does not start; the `/v1/stats` and campaign reads set their own deadline per statement |
 | `REQUEST_TIMEOUT` | api | `45s` | How long a `/v1` or gateway request may take before it is answered 503 `busy`. Longer than `STATS_DEADLINE`, which requests behind a `/v1/stats` computation wait, or the API does not start. The campaign route keeps its own 20 seconds |
-| `RPC_URL` | indexer | — | JSON-RPC endpoint of the chain to follow, `http` or `https`; any other scheme stops the start. No message quotes it: errors and `/v1/status` name it `<RPC_URL>`, and the HTTP transport's own log lines, which carry the URL, are left out at every `RUST_LOG`. When its `eth_getLogs` leaves out `blockTimestamp` (a field outside the method's standard answer), the indexer reads each such block's header, one call per block with logs. Prefer a single node or a sticky endpoint: a load balancer that mixes lagged replicas can answer `eth_getLogs` for blocks a backend has not seen, and events dropped that way past the confirmation margin are gone until a re-index. |
+| `RPC_URL` | indexer | — | JSON-RPC endpoint of the chain to follow, `http` or `https`; any other scheme stops the start. No message quotes it: errors and `/v1/status` name it `<RPC_URL>`, and the log lines of the HTTP transport and of the WebSocket's handshake, which carry the URL, are left out at every `RUST_LOG`. When its `eth_getLogs` leaves out `blockTimestamp` (a field outside the method's standard answer), the indexer reads each such block's header, one call per block with logs. Prefer a single node or a sticky endpoint: a load balancer that mixes lagged replicas can answer `eth_getLogs` for blocks a backend has not seen, and events dropped that way past the confirmation margin are gone until a re-index. |
 | `IDENTITY_REGISTRY_ADDRESS` | indexer | — | The IdentityRegistry **ERC1967 proxy** (the implementation changes on upgrade; the proxy is the one that emits). The indexer records it per chain, and `/v1/status` reports it from there |
 | `HANDLE_ESCROW_ADDRESS` | indexer | unset | The HandleEscrow **ERC1967 proxy**, when the chain has one. The indexer refuses to start unless its `registry()` is `IDENTITY_REGISTRY_ADDRESS` and its `NATIVE()` is `0xEeee…EEeE` (EIP-7528). Its events share the registry's windows and cursor; setting, changing or unsetting it replays the chain. `/v1/status` reports it as `escrow` |
 | `REFERRAL_SPLITTER_ADDRESS` | indexer | unset | The ReferralSplitter that binds pay their fee to when they name a referrer, or a `ReferralSplitterV2` behind its proxy, which every bind through it pays. Requires `HANDLE_ESCROW_ADDRESS`; the indexer refuses to start unless its `REGISTRY()` and `ESCROW()` are the two addresses above. Its `Referred` events, or a `ReferralSplitterV2`'s `BindFee` events, feed `/v1/referrals`, and its `fee()` and `shareBps()` are the `bindFee` and `shareBps` `/v1/status` shows; setting it on a chain indexed without one adds it as `REFERRAL_SPLITTERS` adds a splitter, changing or unsetting it beside a new registry or escrow replays the chain, while for the same contracts the start is refused as `REFERRAL_SPLITTERS` refuses a dropped splitter. `/v1/status` reports it as `referralSplitter`. Read from the first block; `REFERRAL_SPLITTERS` lists several instead |
@@ -71,6 +71,7 @@ indexer's settings.
 | `FINALITY_MAX_AGE` | indexer | `1h` | Under a `FINALITY` tag, how old the tagged block may be. A poll that finds it older renews no report, as with a stale head. At least a second, and must exceed the tag's distance behind the head on a healthy chain plus the chain's longest gap between blocks. On healthy chains `finalized` ran 13 to 19 minutes old on Ethereum and Arbitrum, and up to 26 minutes on Base and 28 on Optimism Sepolia, whose `finalized` waits for L1 finality and the batcher |
 | `REORG_DEPTH` | indexer | `128` | How many blocks below the final block a reorg may reach and still be rolled back; a deeper one stops the chain for a replay |
 | `POLL_INTERVAL` | indexer | `5s` | The poll cycle, and the retry delay after a failure; above zero. See [Polling](#polling) |
+| `SUBSCRIPTION_RENEWAL` | indexer | unset | How often the subscription to the contracts' logs on `RPC_URL`'s WebSocket is renewed, `2m` say, with a poll after each renewal; must exceed `POLL_INTERVAL`. Unset subscribes to nothing and polls every `POLL_INTERVAL`. See [Subscription](#subscription) |
 | `STALE_AFTER` | indexer | four poll intervals + 1m | How long readers may trust this indexer's last report; the ENS gateway refuses this chain once it expires. Must exceed `POLL_INTERVAL` and the chain's longest gap between blocks, from a second to a year. Half of it also bounds every RPC call, and a head block older than it ends the poll unreported |
 | `MAX_BLOCK_RANGE` | indexer | `10000` | Largest `eth_getLogs` window |
 | `MAX_LOG_ADDRESSES` | indexer | `10` | Most contracts one `eth_getLogs` filter names; a window over more is read with one call per this many. publicnode refuses more than 10; `0` is refused |
@@ -97,8 +98,10 @@ indexer's settings.
 Every `POLL_INTERVAL` the indexer reads the head block with
 `eth_getBlockByNumber` and commits the blocks past the cursor that are
 `CONFIRMATIONS` deep, in `eth_getLogs` windows of up to `MAX_BLOCK_RANGE`
-blocks. That block is the target; a poll whose target has not passed the
-cursor asks for no logs. It records the chain's final block under
+blocks. The newest such block is the target, stored in the transaction of
+the one window that reaches it, or before the windows of a longer catch-up:
+only the second shows the index behind meanwhile. A poll whose target has not
+passed the cursor asks for no logs. It records the chain's final block under
 `FINALITY` with each window, in the window's transaction, or alone in a poll
 with no window, so a steady poll never shows it ahead of the cursor; a
 catch-up of several windows does until its last one commits. Otherwise it
@@ -129,6 +132,30 @@ set `STALE_AFTER` past the chain's longest gap between blocks. Under a
 the same way: a chain that stopped finalizing, or an endpoint serving an old
 tag, would otherwise keep the report fresh with a final block that no longer
 moves.
+
+### Subscription
+
+With `SUBSCRIPTION_RENEWAL` set, the indexer subscribes to the logs of every
+contract its windows read, by `eth_subscribe` on a WebSocket at `RPC_URL`'s
+host, port and path (`wss` for `https`, `ws` for `http`), and polls when there
+is something to read. The subscription only says when: the events come from
+the poll's `eth_getLogs`.
+
+- **A log** of a block past the cursor polls every `POLL_INTERVAL` until that
+  block is indexed, for one renewal time after the newest log at most. A log
+  at or below the cursor, or one the chain removed, polls at once.
+- **A renewal** opens a new connection, closes the old one once the new one is
+  subscribed, and polls once: the blocks since the last poll are read whether
+  or not a log came. A window that changes the contracts to read renews at
+  once. Keep the blocks a chain makes in one renewal time under
+  `MAX_BLOCK_RANGE`.
+- **Without a subscription**, on an endpoint that refuses it or after its
+  connection ended, the loop polls every `POLL_INTERVAL`. A lost connection is
+  opened again at once, at most once a `POLL_INTERVAL`; a refused one is tried
+  at each renewal time.
+- **The report** is renewed while the loop waits over a standing subscription,
+  so `STALE_AFTER` needs no more than it does without one. The stored head,
+  the target and, under a tag, the final block move with a poll alone.
 
 ## API
 
@@ -506,7 +533,7 @@ verifies the signature and returns the record. Both on-chain halves are `view`.
 | `ENS_CHAIN_ID` | `1` | The chain whose ENS registry the resolver is set in: `1` for Ethereum, `11155111` for Sepolia. A bare `addr(node)`, which is all a wallet on either network sends, is answered for this chain |
 | `ENS_DOMAIN` | `handles.link` | The domain the gateway's names sit under. A deployment that answers under a subname sets it (`testnet.handles.link`), and its names are then `alice.x.testnet.handles.link`; a name outside the domain is refused with a 400 |
 | `ENS_TTL` | `5m` | How long an answer stays good; the resolver enforces it. At most `55m`: the resolver's `MAX_LIFETIME` less five minutes for the chain to trail |
-| `ENS_MAX_LAG_BLOCKS` | `32` | How far behind the chain the index may be and still assert anything, in the gateway and in a read route asked for one chain. The target is set at the top of a cycle and the cursor catches up chunk by chunk, so this must exceed the blocks any served chain produces in one of its indexer's poll intervals |
+| `ENS_MAX_LAG_BLOCKS` | `32` | How far behind the chain the index may be and still assert anything, in the gateway and in a read route asked for one chain. The target moves with the blocks where one `MAX_BLOCK_RANGE` window reaches it; a longer catch-up sets it first and the cursor follows window by window |
 
 **Null is an answer; stale is not.** A name nobody holds gets a *signed* null —
 a wallet has to trust "nobody holds this" as much as it trusts an address, or
@@ -536,8 +563,8 @@ readiness probe may look at the STATUS CODE of `/v1/status`, which is 200
 whenever the database answers, but never at a chain's `stale`,
 `reportValidFor` or `lagBlocks`: one stopped indexer would take every chain
 out of rotation, when the gate already refuses that chain alone. And the
-report says only that the loop is alive and its endpoint's head is younger
-than `STALE_AFTER`. Progress is
+report says only that the loop is alive and its endpoint's head was younger
+than `STALE_AFTER` at the last poll. Progress is
 still what `ENS_MAX_LAG_BLOCKS` measures, and `lastWindowError` is the alert
 for a loop that is up but failing its windows.
 

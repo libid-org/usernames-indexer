@@ -1,12 +1,29 @@
 //! What the indexer process writes while it calls its endpoint, at the log
 //! levels an operator turns up to debug it.
 
-use std::process::Output;
+use std::process::{
+    Output,
+    Stdio,
+};
 
-use tokio::process::Command;
+use tokio::{
+    io::AsyncReadExt,
+    process::Command,
+    time::timeout,
+};
+use usernames_core::db::{
+    self,
+    ChainStore,
+};
 use usernames_fixtures::{
-    libid::Node,
+    database_url,
+    libid::{
+        Libid,
+        Node,
+    },
+    relay::Relay,
     ChainId,
+    PATIENCE,
 };
 
 /// The filters an operator may set: everything at debug, the HTTP
@@ -95,5 +112,63 @@ async fn a_refused_call_writes_none_of_the_endpoint_at_any_level() {
         if rust_log == "debug" {
             assert!(written.contains("DEBUG"), "{written}");
         }
+    }
+}
+
+/// The request that opens a WebSocket holds the endpoint's path and, for a
+/// URL with a user, its password; the client logs it whole at trace.
+#[tokio::test]
+async fn a_subscription_writes_none_of_the_endpoint() {
+    const CHAIN: ChainId = ChainId::LogsASubscriptionWritesNoneOfTheEndpoint;
+    let database = database_url();
+    let pool = db::connect_and_migrate(&database).await.expect("database");
+    ChainStore::new(pool, CHAIN.row()).forget().await;
+    let node = Node::spawn(CHAIN.id());
+    let libid = Libid::deploy(&node.provider, node.accounts()[0]).await;
+    let relay = Relay::start(node.rpc()).await;
+    relay.refuse_sockets(true);
+
+    let mut indexer = Command::new(env!("CARGO_BIN_EXE_usernames-indexer"))
+        .env_clear()
+        .current_dir(std::env::temp_dir())
+        .env("RUST_LOG", "trace")
+        .env(
+            "RPC_URL",
+            relay.keyed_url("u:MARKER-A", "MARKER-B").as_str(),
+        )
+        .env("DATABASE_URL", &database)
+        .env(
+            "IDENTITY_REGISTRY_ADDRESS",
+            libid.registry.address().to_string(),
+        )
+        .env("CHAIN_NAMES", format!("logs-{}", CHAIN.id()))
+        .env("CONFIRMATIONS", "0")
+        .env("POLL_INTERVAL", "100ms")
+        .env("SUBSCRIPTION_RENEWAL", "500ms")
+        .env("START_BLOCK", "0")
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("the indexer starts");
+    let mut log = indexer.stdout.take().expect("its log");
+    let reading = tokio::spawn(async move {
+        let mut written = String::new();
+        log.read_to_string(&mut written).await.expect("its log");
+        written
+    });
+    timeout(PATIENCE, relay.socket_asked(2))
+        .await
+        .expect("a refused WebSocket is asked for again");
+    relay.refuse_sockets(false);
+    timeout(PATIENCE, relay.subscribed(2))
+        .await
+        .expect("the indexer subscribed");
+    indexer.kill().await.expect("the indexer ends");
+
+    let written = reading.await.expect("the log is read");
+    assert!(written.contains("TRACE"), "{written}");
+    for hidden in ["MARKER", "Basic "] {
+        let line = written.lines().find(|line| line.contains(hidden));
+        assert_eq!(line, None);
     }
 }

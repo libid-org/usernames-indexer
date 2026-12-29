@@ -52,6 +52,7 @@ async fn the_retry_log_names_no_endpoint() {
         max_log_addresses: NonZeroUsize::MIN,
         start_block: None,
         stale_after: Duration::from_secs(40),
+        subscription_renewal: None,
     };
     let logging = tracing::subscriber::set_default(log.subscriber(Level::INFO));
     config

@@ -1258,7 +1258,9 @@ impl ChainWriter {
     }
 
     /// Record the block the cursor is actually chasing: the head minus the
-    /// confirmation depth.
+    /// confirmation depth. For a poll whose cursor does not reach it in one
+    /// window; a window that does records it with its cursor
+    /// ([`Window::set_target`]).
     ///
     /// Separate from [`Self::set_chain_head`] because the two answer different
     /// questions. The head is how far the CHAIN has grown, which is what
@@ -1483,6 +1485,23 @@ impl Window {
         sqlx::query(sql::SET_WINDOW_FINAL)
             .bind(self.chain_id)
             .bind(as_i64(final_block, "final block")?)
+            .execute(&mut *self.tx)
+            .await?;
+        Ok(())
+    }
+
+    /// Record the target this window reaches, and a report good for
+    /// `valid_for` from its start, with the window's cursor: a reader sees
+    /// the target move and the blocks up to it at once.
+    pub async fn set_target(
+        &mut self,
+        target: u64,
+        valid_for: Duration,
+    ) -> Result<(), ApplyError> {
+        sqlx::query(sql::SET_WINDOW_TARGET)
+            .bind(self.chain_id)
+            .bind(as_i64(target, "target")?)
+            .bind(ChainWriter::valid_for_bind(valid_for))
             .execute(&mut *self.tx)
             .await?;
         Ok(())

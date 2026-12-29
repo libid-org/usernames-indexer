@@ -162,6 +162,16 @@ impl Contracts {
             .collect()
     }
 
+    /// Every contract a window reads: [`Self::watched`] and the ones
+    /// `protocol` names, each once, in order.
+    pub fn watched_with(&self, protocol: Option<&Protocol>) -> Vec<Address> {
+        let mut watched = self.watched();
+        watched.extend(protocol.map(Protocol::watched).unwrap_or_default());
+        watched.sort_unstable();
+        watched.dedup();
+        watched
+    }
+
     /// Whether the index reads `log`: one of these contracts emitted it, a
     /// splitter at or after its start. A splitter's earlier logs belong to
     /// whatever the address was before the chain listed it.
@@ -296,10 +306,7 @@ impl Contracts {
         blocks: RangeInclusive<u64>,
         max_log_addresses: NonZeroUsize,
     ) -> Result<Vec<Log>, TransportError> {
-        let mut watched = self.watched();
-        watched.extend(protocol.map(Protocol::watched).unwrap_or_default());
-        watched.sort_unstable();
-        watched.dedup();
+        let watched = self.watched_with(protocol);
         let window = Filter::new()
             .from_block(BlockNumberOrTag::Number(*blocks.start()))
             .to_block(BlockNumberOrTag::Number(*blocks.end()));
@@ -393,7 +400,10 @@ impl Contracts {
             .nodeKeyed()
             .call()
             .await
-            .map_err(|source| RegistryRefused::Unread { registry, source })?;
+            .map_err(|source| RegistryRefused::Unread {
+                registry,
+                source: Box::new(source),
+            })?;
         if keyed {
             Ok(())
         } else {
@@ -416,7 +426,10 @@ impl Contracts {
         let instance = HandleEscrow::new(escrow, provider);
         let (registry, native) = (instance.registry(), instance.NATIVE());
         let (resolves, native) = tokio::try_join!(registry.call(), native.call())
-            .map_err(|source| EscrowRefused::Unread { escrow, source })?;
+            .map_err(|source| EscrowRefused::Unread {
+                escrow,
+                source: Box::new(source),
+            })?;
         if resolves != self.registry {
             return Err(EscrowRefused::OtherRegistry {
                 escrow,
@@ -476,7 +489,10 @@ impl Contracts {
             return Err(ReferralsRefused::NoEscrow { splitter });
         };
         let instance = ReferralSplitter::new(splitter, provider);
-        let unread = |source| ReferralsRefused::Unread { splitter, source };
+        let unread = |source| ReferralsRefused::Unread {
+            splitter,
+            source: Box::new(source),
+        };
         let (registry, escrow_call) = (instance.REGISTRY(), instance.ESCROW());
         let (registry, pays_through) =
             tokio::try_join!(registry.call(), escrow_call.call()).map_err(unread)?;
@@ -528,7 +544,7 @@ pub enum ReferralsRefused {
         splitter: Address,
         /// The call's failure.
         #[source]
-        source: contract::Error,
+        source: Box<contract::Error>,
     },
     /// The splitter is paid by another registry or pays through another
     /// escrow.
@@ -558,7 +574,7 @@ pub enum RegistryRefused {
         registry: Address,
         /// The call's failure.
         #[source]
-        source: contract::Error,
+        source: Box<contract::Error>,
     },
     /// The registry says it is not keyed by nodes.
     #[error("registry {registry} is not keyed by nodes")]
@@ -578,7 +594,7 @@ pub enum EscrowRefused {
         escrow: Address,
         /// The call's failure.
         #[source]
-        source: contract::Error,
+        source: Box<contract::Error>,
     },
     /// The escrow pays the holders of another registry.
     #[error(

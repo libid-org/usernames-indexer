@@ -191,3 +191,21 @@ fn a_zero_poll_interval_is_refused() {
         Some(Duration::from_secs(1))
     );
 }
+
+/// A renewal as often as the polls would add a subscription to them and
+/// save none. Unset, nothing is subscribed to.
+#[test]
+fn a_subscription_renewal_within_a_poll_interval_is_refused() {
+    let config = |renewal: Option<&str>| {
+        let mut config = polling("http://127.0.0.1:8545", "5s").expect("parses");
+        config.subscription_renewal = renewal
+            .map(|renewal| humantime::parse_duration(renewal).expect("a duration"));
+        config
+    };
+    assert!(config(Some("5s")).subscription_renewal().is_err());
+    assert_eq!(
+        config(Some("2m")).subscription_renewal().ok(),
+        Some(Some(Duration::from_secs(120)))
+    );
+    assert_eq!(config(None).subscription_renewal().ok(), Some(None));
+}
