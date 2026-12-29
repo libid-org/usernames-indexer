@@ -1235,7 +1235,7 @@ async fn an_added_splitter_is_read_from_the_set_start_block() {
         .libid
         .bind(alice, proof(alice_r, "111"), Disclose::Name, U256::ZERO)
         .await;
-    chain.libid.replace_splitter().await;
+    let from = chain.libid.replace_splitter().await;
     chain
         .libid
         .bind_referred(bob, proof(Handle(x, "bob_start"), "222"), alice_r, fee)
@@ -1245,6 +1245,7 @@ async fn an_added_splitter_is_read_from_the_set_start_block() {
     provider.anvil_mine(Some(1), None).await.expect("mine");
     let start = provider.get_block_number().await.expect("the head");
     provider.anvil_mine(Some(6), None).await.expect("mine");
+    assert!(from < start, "the splitter starts before the chain");
     let without_new = chain.libid.contracts_before_the_splitter();
     chain.start_block = Some(start);
     chain
@@ -1257,7 +1258,7 @@ async fn an_added_splitter_is_read_from_the_set_start_block() {
         .prepare(&mut lease, &without_new)
         .await
         .expect("prepare")
-        .set_deploy_block(added.from_block)
+        .set_deploy_block(from)
         .await
         .expect("the deployment block cached");
     lease.release().await.expect("the lease releases");
