@@ -90,7 +90,7 @@ pub const ENS_ANSWER: &str = include_str!("../../sql/ens_answer.sql");
 pub const CHAIN_NAMES_TAKEN: &str = include_str!("../../sql/chain_names_taken.sql");
 /// The names the chain goes by in an ENS name.
 pub const CLEAR_CHAIN_NAMES: &str = include_str!("../../sql/clear_chain_names.sql");
-pub const INSERT_CHAIN_NAME: &str = include_str!("../../sql/insert_chain_name.sql");
+pub const INSERT_CHAIN_NAMES: &str = include_str!("../../sql/insert_chain_names.sql");
 pub const CHAIN_NAMED: &str = include_str!("../../sql/chain_named.sql");
 pub const SYNCED: &str = include_str!("../../sql/synced.sql");
 /// The chains a final read withholds whatever their rows: their index has not
@@ -128,7 +128,8 @@ pub const ESCROW_TAKE_REFUNDABLE: &str =
     include_str!("../../sql/escrow_take_refundable.sql");
 pub const PREVIOUS_HOLDERS: &str = include_str!("../../sql/previous_holders.sql");
 pub const CLAIMED_SENDERS: &str = include_str!("../../sql/claimed_senders.sql");
-pub const RECORD_ADDRESS_EVENT: &str = include_str!("../../sql/record_address_event.sql");
+pub const RECORD_ADDRESS_EVENTS: &str =
+    include_str!("../../sql/record_address_events.sql");
 pub const RECORD_HANDLE_NODE: &str = include_str!("../../sql/record_handle_node.sql");
 /// An address's history: the events it took part in, each with its
 /// roles, the journal row and the handle the event concerns. The caller

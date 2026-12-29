@@ -951,6 +951,31 @@ async fn a_bind_names_what_it_took_and_from_whom() {
     suite.done();
 }
 
+/// A payer that refunds to itself has the refund once in its history, with
+/// both parts it plays, in the order the event names them.
+#[tokio::test]
+async fn a_refund_to_oneself_is_one_entry_with_both_roles() {
+    let suite = Suite::open(&SUITE, CHAIN).await;
+    let payer = Address::repeat_byte(0xC7);
+    suite
+        .apply(1, NamesEvent::deposited("own_refund", NATIVE, payer, 5))
+        .await;
+    suite
+        .apply(2, NamesEvent::refunded("own_refund", payer, 0, 5))
+        .await;
+
+    let history: AddressHistory = suite
+        .get(&format!("/v1/history/address/{payer}"))
+        .await
+        .answer();
+    let roles: Vec<_> = history.entries.iter().map(|e| e.roles.clone()).collect();
+    assert_eq!(
+        roles,
+        [vec![Role::Sender, Role::Recipient], vec![Role::Sender]]
+    );
+    suite.done();
+}
+
 /// A retirement is in the history of the address that held the handle, which
 /// the event names, whoever's bind retired it.
 #[tokio::test]

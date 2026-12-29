@@ -43,11 +43,12 @@ use crate::{
     nodes::DisclosedHandle,
 };
 
-/// What one event involves: the addresses, each with every part it plays in
-/// it, and the handle node it concerns, with its platform when the event
-/// names one.
+/// What one event involves: each address beside a part it plays, and the
+/// handle node it concerns, with its platform when the event names one.
 pub(crate) struct Involvement {
-    parties: Vec<(Address, Vec<Role>)>,
+    /// An address stands once for each part, and may repeat one: the
+    /// statement that records them makes one row of an address.
+    parties: Vec<(Address, Role)>,
     pub(crate) handle_node: Option<B256>,
     platform_id: Option<B256>,
     /// The node's text, when the event disclosed it.
@@ -55,16 +56,6 @@ pub(crate) struct Involvement {
 }
 
 impl Involvement {
-    /// One address plays one more part. A payer that refunds to itself is one
-    /// party with two roles, so its history lists the deposit once.
-    fn add(&mut self, address: Address, role: Role) {
-        match self.parties.iter_mut().find(|(party, _)| *party == address) {
-            Some((_, roles)) if roles.contains(&role) => {}
-            Some((_, roles)) => roles.push(role),
-            None => self.parties.push((address, vec![role])),
-        }
-    }
-
     /// The event names its handle's platform.
     fn named(&mut self, platform_id: B256) {
         self.platform_id = Some(platform_id);
@@ -89,16 +80,13 @@ impl Window {
     ) -> Result<Involvement, ApplyError> {
         let chain_id = self.chain_id;
         let mut involvement = Involvement {
-            parties: Vec::new(),
+            parties: event.parties(),
             // The event's own node; the unpublish, the ceremony and the fee,
             // which name none, are given theirs below.
             handle_node: event.handle_node(),
             platform_id: None,
             handle: event.disclosure().map(|(_, _, text)| text.clone()),
         };
-        for (address, role) in event.parties() {
-            involvement.add(address, role);
-        }
 
         match event {
             NamesEvent::IdentityBound {
@@ -121,7 +109,7 @@ impl Window {
                 ];
                 for (previous, role) in previous {
                     if let Some(previous) = previous.filter(|p| p != holder) {
-                        involvement.add(previous, role);
+                        involvement.parties.push((previous, role));
                     }
                 }
                 involvement.named(*platform_id);
@@ -148,7 +136,7 @@ impl Window {
             NamesEvent::CeremonyBound { .. } | NamesEvent::BindFeePaid { .. } => {
                 match self.bind.as_ref().filter(|bind| bind.tx_hash == at.tx_hash) {
                     Some(bind) => {
-                        involvement.add(bind.holder, Role::Holder);
+                        involvement.parties.push((bind.holder, Role::Holder));
                         involvement.handle_node = Some(bind.handle_node);
                     }
                     None => tracing::warn!(
@@ -185,9 +173,9 @@ impl Window {
                     .bind(token)
                     .fetch_all(&mut *self.tx)
                     .await?;
-                for sender in senders {
-                    involvement.add(sender, Role::Sender);
-                }
+                involvement
+                    .parties
+                    .extend(senders.into_iter().map(|sender| (sender, Role::Sender)));
             }
 
             NamesEvent::Escrow(EscrowEvent::Refunded { .. }) => {}
@@ -209,15 +197,19 @@ impl Window {
         at: &Position,
     ) -> Result<(), ApplyError> {
         let chain_id = self.chain_id;
-        for (address, roles) in involvement.parties {
-            let roles: Vec<&str> = roles.into_iter().map(Role::as_str).collect();
-            sqlx::query(sql::RECORD_ADDRESS_EVENT)
+        if !involvement.parties.is_empty() {
+            let (addresses, roles): (Vec<Vec<u8>>, Vec<&str>) = involvement
+                .parties
+                .into_iter()
+                .map(|(address, role)| (address.to_vec(), role.as_str()))
+                .unzip();
+            sqlx::query(sql::RECORD_ADDRESS_EVENTS)
                 .bind(chain_id)
-                .bind(address)
+                .bind(addresses)
+                .bind(roles)
                 .bind(at.block_time)
                 .bind(at.block)
                 .bind(at.log_index)
-                .bind(roles)
                 .execute(&mut *self.tx)
                 .await?;
         }

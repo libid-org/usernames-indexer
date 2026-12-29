@@ -1021,6 +1021,8 @@ impl ChainStore {
         );
         let mut wanted: Vec<String> =
             names.iter().map(|n| n.as_str().to_string()).collect();
+        // Two chains that start together insert in one order, so neither
+        // waits for a name while it holds one the other waits for.
         wanted.sort();
         wanted.dedup();
 
@@ -1037,13 +1039,11 @@ impl ChainStore {
             .bind(self.chain_id)
             .execute(&mut *tx)
             .await?;
-        for name in &wanted {
-            sqlx::query(sql::INSERT_CHAIN_NAME)
-                .bind(name)
-                .bind(self.chain_id)
-                .execute(&mut *tx)
-                .await?;
-        }
+        sqlx::query(sql::INSERT_CHAIN_NAMES)
+            .bind(&wanted)
+            .bind(self.chain_id)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(())
     }
