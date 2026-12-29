@@ -10,6 +10,7 @@ pub const LOCK_CHAIN: &str = include_str!("../../sql/lock_chain.sql");
 pub const CLAIM_CHAIN: &str = include_str!("../../sql/claim_chain.sql");
 pub const RESET_CHAIN: &str = include_str!("../../sql/reset_chain.sql");
 pub const HOLD_CHAIN: &str = include_str!("../../sql/hold_chain.sql");
+pub const UNJOURNALED: &str = include_str!("../../sql/unjournaled.sql");
 pub const SET_CURSOR: &str = include_str!("../../sql/set_cursor.sql");
 pub const SET_CHAIN_HEAD: &str = include_str!("../../sql/set_chain_head.sql");
 pub const SET_CHAIN_FINAL: &str = include_str!("../../sql/set_chain_final.sql");

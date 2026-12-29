@@ -381,10 +381,28 @@ pub enum ChainId {
     IndexerLoopAnEventBeforeTheFirstSubscriptionIsIndexedOnceConfirmed = 43336,
     /// Indexer loop a connection closed at once is opened again once an interval.
     IndexerLoopAConnectionClosedAtOnceIsOpenedAgainOnceAnInterval = 43337,
+    /// Indexer loop a log left out of an answer is indexed by a later question.
+    IndexerLoopALogLeftOutOfAnAnswerIsIndexedByALaterQuestion = 43338,
+    /// Indexer loop an answer without an indexed event changes nothing.
+    IndexerLoopAnAnswerWithoutAnIndexedEventChangesNothing = 43339,
+    /// Indexer loop a window at the target asks for as many blocks as it may.
+    IndexerLoopAWindowAtTheTargetAsksForAsManyBlocksAsItMay = 43340,
+    /// Indexer loop a log left out is indexed after an error and a restart.
+    IndexerLoopALogLeftOutIsIndexedAfterAnErrorAndARestart = 43341,
+    /// Indexer loop an unlisted splitter's logs roll nothing back.
+    IndexerLoopAnUnlistedSplitterSLogsRollNothingBack = 43342,
+    /// Indexer loop a splitter's earlier logs roll nothing back.
+    IndexerLoopASplitterSEarlierLogsRollNothingBack = 43343,
+    /// Indexer loop a protocol event left out is read by a later question.
+    IndexerLoopAProtocolEventLeftOutIsReadByALaterQuestion = 43344,
     /// Indexer loop an event between two subscriptions is indexed once confirmed.
     IndexerLoopAnEventBetweenTwoSubscriptionsIsIndexedOnceConfirmed = 43345,
     /// Logs a subscription writes none of the endpoint.
     LogsASubscriptionWritesNoneOfTheEndpoint = 43346,
+    /// Indexer loop an unknown escrow topic left out stops the index later.
+    IndexerLoopAnUnknownEscrowTopicLeftOutStopsTheIndexLater = 43347,
+    /// Indexer loop a refused longer range leaves the new blocks read.
+    IndexerLoopARefusedLongerRangeLeavesTheNewBlocksRead = 43348,
     /// Subscription log chain.
     SubscriptionLogChain = 43335,
     /// The chain id whose ENSIP-11 coin type, set with bit 31, is eden's.
