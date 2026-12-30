@@ -2420,6 +2420,79 @@ async fn a_removed_log_rolls_the_chain_back_at_once() {
     chain.stop(running).await;
 }
 
+/// The endpoint that is polled may learn of a reorg after the socket told of
+/// it: the loop polls until the blocks are rolled back.
+#[tokio::test]
+async fn a_removed_log_is_polled_for_until_the_rollback() {
+    let mut chain =
+        Chain::start(ChainId::IndexerLoopARemovedLogIsPolledForUntilTheRollback.id())
+            .await;
+    let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
+    let running = chain
+        .run_until_waiting(IndexerConfig {
+            reorg_depth: 20,
+            ..chain.subscribing(0, UNREACHED)
+        })
+        .await;
+    let first = chain.bind("alice", alice).await;
+    chain.wait_for_index(first).await;
+    let second = chain.bind("bob", bob).await;
+    chain.wait_for_index(second).await;
+    let mut log = chain.registry_log(second).await;
+    chain.waiting(0).await;
+
+    chain.relay.silence(true);
+    let polls = chain.relay.count("eth_getBlockByNumber");
+    log.removed = true;
+    chain.relay.push(log);
+    timeout(
+        PATIENCE,
+        chain.relay.called("eth_getBlockByNumber", polls + 5),
+    )
+    .await
+    .expect("the loop polls for the rollback");
+    assert_eq!(chain.resolve("bob").await, Ok(bob));
+
+    chain.replace_from(second).await;
+    chain.mine(1).await;
+    chain.wait_for_index(second + 1).await;
+    assert_eq!(chain.resolve("alice").await, Ok(alice));
+    assert_eq!(chain.resolve("bob").await, Err(StatusCode::NOT_FOUND));
+    chain.waiting(0).await;
+    chain.stop(running).await;
+}
+
+/// The socket's endpoint may be ahead of the one that is polled when it
+/// subscribes, and pushes no log of a block it already holds.
+#[tokio::test]
+async fn an_event_the_polled_endpoint_lacks_at_subscribing_is_indexed() {
+    let mut chain = Chain::start(
+        ChainId::IndexerLoopAnEventThePolledEndpointLacksAtSubscribingIsIndexed.id(),
+    )
+    .await;
+    let alice = chain.accounts()[0];
+    let bound = chain.bind("alice", alice).await;
+    chain.relay.pin_latest(Some(bound - 1));
+    let running = chain.run(chain.subscribing(0, UNREACHED));
+    timeout(PATIENCE, chain.relay.subscribed(1))
+        .await
+        .expect("the indexer subscribed");
+    let polls = chain.relay.count("eth_getBlockByNumber");
+    timeout(
+        PATIENCE,
+        chain.relay.called("eth_getBlockByNumber", polls + 5),
+    )
+    .await
+    .expect("the loop polls for the socket's head");
+    assert_eq!(chain.resolve("alice").await, Err(StatusCode::NOT_FOUND));
+
+    chain.relay.pin_latest(None);
+    chain.wait_for_index(bound).await;
+    assert_eq!(chain.resolve("alice").await, Ok(alice));
+    chain.waiting(0).await;
+    chain.stop(running).await;
+}
+
 /// A process that dies with a window open leaves none of it, and the next
 /// one indexes each event once.
 #[tokio::test]

@@ -1046,6 +1046,7 @@ impl<'a> Session<'a> {
                 && self.final_stored
                 && self.values == ProtocolValues::Current
                 && indexer.backfilled.load(Ordering::Relaxed),
+            rolled_back,
         })
     }
 

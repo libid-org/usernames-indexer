@@ -179,9 +179,16 @@ struct Subscribe {
     params: (String, Filter),
 }
 
-/// The answer to an `eth_subscribe` request.
+/// A later request on a subscribed socket: `eth_blockNumber`.
+#[derive(Deserialize)]
+struct HeadCall {
+    id: u64,
+    method: String,
+}
+
+/// The answer to a request on a WebSocket.
 #[derive(Serialize)]
-struct Subscribed {
+struct Answered {
     jsonrpc: &'static str,
     id: u64,
     result: U64,
@@ -785,7 +792,7 @@ impl Shared {
             .await
             .expect("anvil subscribes");
         let mut pushed = self.pushed.subscribe();
-        let answer = serde_json::to_string(&Subscribed {
+        let answer = serde_json::to_string(&Answered {
             jsonrpc: "2.0",
             id,
             result: SUBSCRIPTION,
@@ -809,6 +816,19 @@ impl Shared {
         loop {
             let push = tokio::select! {
                 message = socket.recv() => match message {
+                    Some(Ok(Message::Text(request))) => {
+                        let HeadCall { id, method } =
+                            serde_json::from_str(&request).expect("a request");
+                        assert_eq!(method, "eth_blockNumber");
+                        let head =
+                            node.get_block_number().await.expect("anvil's head");
+                        let answer = serde_json::to_string(&Answered {
+                            jsonrpc: "2.0",
+                            id,
+                            result: U64::from(head),
+                        });
+                        Message::Text(answer.expect("an answer serializes").into())
+                    }
                     Some(Ok(_)) => continue,
                     Some(Err(_)) | None => return,
                 },
