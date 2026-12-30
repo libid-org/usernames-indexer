@@ -158,8 +158,10 @@ the poll's `eth_getLogs`.
 - **A log** of a block past the cursor polls every `POLL_INTERVAL` until that
   block is indexed, for one renewal time after the newest log at most. A log
   at or below the cursor, or one the chain removed, polls at once; where its
-  block is not the indexed one, the loop polls on until the rollback, for one
-  renewal time at most.
+  block is not the indexed one, the loop polls on until the rollback and until
+  that block of the new fork is indexed, for one renewal time at most.
+  `SUBSCRIPTION_RENEWAL` must be longer than the chain takes for
+  `CONFIRMATIONS` blocks: past it an event waits for the next renewal.
 - **A renewal** opens a new connection, closes the old one once the new one is
   subscribed, and polls once: the blocks since the last poll are read whether
   or not a log came. After a first subscription, or one that follows a lost

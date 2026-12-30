@@ -411,6 +411,8 @@ pub enum ChainId {
     IndexerLoopARemovedLogIsPolledForUntilTheRollback = 43351,
     /// Indexer loop an event the polled endpoint lacks at subscribing is indexed.
     IndexerLoopAnEventThePolledEndpointLacksAtSubscribingIsIndexed = 43352,
+    /// Indexer loop a log of a replaced block is awaited through the rollback.
+    IndexerLoopALogOfAReplacedBlockIsAwaitedThroughTheRollback = 43353,
     /// Subscription log chain.
     SubscriptionLogChain = 43335,
     /// The chain id whose ENSIP-11 coin type, set with bit 31, is eden's.
