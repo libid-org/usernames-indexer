@@ -5,7 +5,10 @@
 //! renewal of the subscription is followed by a poll. The subscription says
 //! only when to poll: every event is read by the poll's `eth_getLogs`.
 
-use std::future::pending;
+use std::{
+    future::pending,
+    time::Duration,
+};
 
 use alloy::{
     primitives::Address,
@@ -69,10 +72,14 @@ pub(super) struct LogWatch<'a> {
     /// When the last opening started.
     tried: Option<Instant>,
     awaited: Option<Awaited>,
-    /// Whether the next poll's head is awaited: what stood before the
-    /// subscription that stands now did not tell of every log until then, so
-    /// events may lie between that poll's target and its head.
-    awaits_head: bool,
+    /// When the loop stops polling for the rollback of a reorg that a log told
+    /// of; the endpoint polled may trail the one that told.
+    reorg_until: Option<Instant>,
+    /// The head the socket named once its subscription stood, awaited with the
+    /// next poll's own: what stood before that subscription did not tell of
+    /// every log until then, so events may lie between that poll's target and
+    /// either head.
+    awaits_head: Option<u64>,
 }
 
 /// Where the subscription stands.
@@ -93,9 +100,12 @@ struct Standing {
     connection: RootProvider,
     /// The contracts it names.
     watched: Vec<Address>,
+    /// The chain's head as the socket named it after subscribing.
+    head: u64,
 }
 
-/// The newest block past the indexed ones that is known to matter.
+/// The newest block that is known to matter and not indexed: past the indexed
+/// ones, or one of theirs that a reorg replaced.
 struct Awaited {
     block: u64,
     /// When the loop stops polling for it: a log may name a block the chain
@@ -106,13 +116,15 @@ struct Awaited {
 /// How a poll ended.
 #[derive(Clone, Copy)]
 pub(super) struct Polled {
-    /// The block the index stands at.
+    /// The block the index stands at, after a rollback too.
     pub(super) through: u64,
     /// The head it read.
     pub(super) head: u64,
     /// Whether the poll did all it had to; the next one follows after a poll
     /// interval otherwise.
     pub(super) settled: bool,
+    /// Whether it rolled the chain back.
+    pub(super) rolled_back: bool,
 }
 
 impl<'a> LogWatch<'a> {
@@ -130,7 +142,8 @@ impl<'a> LogWatch<'a> {
             opening: JoinSet::new(),
             tried: None,
             awaited: None,
-            awaits_head: false,
+            reorg_until: None,
+            awaits_head: None,
         }
     }
 
@@ -147,15 +160,24 @@ impl<'a> LogWatch<'a> {
     ) -> bool {
         let now = Instant::now();
         let interval = now + self.config.poll_interval;
-        self.awaited = self
-            .awaited
-            .take()
-            .filter(|awaited| awaited.block > polled.through && awaited.until > now);
-        if std::mem::take(&mut self.awaits_head) && polled.head > polled.through {
-            self.wait_for(polled.head);
+        self.reorg_until = self
+            .reorg_until
+            .filter(|until| !polled.rolled_back && *until > now);
+        // Until the rollback the index stands on the old fork: a block it
+        // reached there says nothing of the new fork's.
+        let replaced = self.reorg_until.is_some();
+        self.awaited = self.awaited.take().filter(|awaited| {
+            (replaced || awaited.block > polled.through) && awaited.until > now
+        });
+        if let Some(head) = self.awaits_head.take() {
+            let head = head.max(polled.head);
+            if head > polled.through {
+                self.wait_for(head);
+            }
         }
         let polls = !polled.settled
             || self.awaited.is_some()
+            || self.reorg_until.is_some()
             || !matches!(self.link, Link::Up(_));
         let mut next = polls.then_some(interval);
         loop {
@@ -169,12 +191,12 @@ impl<'a> LogWatch<'a> {
                 biased;
                 () = cancel.cancelled() => return false,
                 Some(opened) = self.opening.join_next() => {
-                    self.opened(opened, polled.through);
+                    self.opened(opened, polled.through).await;
                     next = Some(interval);
                 }
                 log = self.link.next() => match log {
                     Ok(log) => {
-                        let at = self.note(&log, polled.through, interval);
+                        let at = self.note(&log, polled.through, interval).await;
                         next = Some(next.map_or(at, |next| next.min(at)));
                     }
                     Err(error) => {
@@ -237,7 +259,7 @@ impl<'a> LogWatch<'a> {
     /// whose unread logs are noted first; or, when the opening failed, stand
     /// without one. The next head is awaited unless the one that stood named
     /// the same contracts and was read to its end unbroken.
-    fn opened(
+    async fn opened(
         &mut self,
         opened: Result<anyhow::Result<Standing>, JoinError>,
         through: u64,
@@ -257,17 +279,20 @@ impl<'a> LogWatch<'a> {
             Link::Up(old) => {
                 let same =
                     matches!(&self.link, Link::Up(new) if new.watched == old.watched);
-                self.drain(old, through) && same
+                self.drain(old, through).await && same
             }
             Link::Down | Link::Refused | Link::Lost => false,
         };
-        self.awaits_head = !told;
+        self.awaits_head = (!told).then_some(match &self.link {
+            Link::Up(standing) => standing.head,
+            Link::Down | Link::Refused | Link::Lost => through,
+        });
     }
 
     /// Note the unread logs of `old` and close its connection, which ends
     /// its subscription. Whether it told of every log until now: a stream
     /// that closed, overflowed or pushed something unreadable may lack some.
-    fn drain(&mut self, old: Standing, through: u64) -> bool {
+    async fn drain(&mut self, old: Standing, through: u64) -> bool {
         let Standing {
             mut logs,
             connection,
@@ -277,7 +302,7 @@ impl<'a> LogWatch<'a> {
         let told = loop {
             match logs.try_recv_result() {
                 Ok(Ok(log)) => {
-                    self.note(&log, through, now);
+                    self.note(&log, through, now).await;
                 }
                 Err(TryRecvError::Empty) => break true,
                 Ok(Err(_)) | Err(TryRecvError::Closed | TryRecvError::Lagged(_)) => {
@@ -299,23 +324,55 @@ impl<'a> LogWatch<'a> {
     /// Take up `log` over an index that stands at `through`, and when to
     /// poll for it. One past `through` is awaited, from a poll interval from
     /// now on, since its block is yet to be confirmed. One at or below it, or
-    /// one its chain removed, tells of a reorg of indexed blocks: polled for
-    /// at `interval`, which has passed unless the last poll just ended.
-    fn note(&mut self, log: &Log, through: u64, interval: Instant) -> Instant {
+    /// one its chain removed, may tell of a reorg: polled for at `interval`,
+    /// which has passed unless the last poll just ended, and where it tells
+    /// against the indexed blocks, every interval until they are rolled back.
+    /// The block of the new fork that such a log stands in is awaited too.
+    async fn note(&mut self, log: &Log, through: u64, interval: Instant) -> Instant {
         let Some(block) = log
             .block_number
             .filter(|block| *block > through && !log.removed)
         else {
+            if self.tells_of_reorg(log, through).await {
+                self.reorg_until = Some(Instant::now() + self.renewal_time());
+                if let Some(block) = log.block_number.filter(|_| !log.removed) {
+                    self.wait_for(block);
+                }
+            }
             return interval;
         };
         self.wait_for(block);
         Instant::now() + self.config.poll_interval
     }
 
+    /// Whether `log` tells against the blocks indexed through `through`: it
+    /// left a block they still hold, or stands in one of another hash than
+    /// theirs. One in a block whose hash is not kept, or whose kept hash does
+    /// not read, may.
+    async fn tells_of_reorg(&self, log: &Log, through: u64) -> bool {
+        let Some(block) = log.block_number.filter(|block| *block <= through) else {
+            return false;
+        };
+        let kept = match self.writer.kept_blocks().await {
+            Ok(kept) => kept,
+            Err(error) => {
+                tracing::warn!(%error, "the kept block hashes unread; a log counts as a reorg's");
+                return true;
+            }
+        };
+        let kept = kept.iter().find(|kept| kept.number() == Ok(block));
+        kept.is_none_or(|kept| (Some(kept.block_hash) == log.block_hash) == log.removed)
+    }
+
+    /// How long the loop polls for what a log told of.
+    fn renewal_time(&self) -> Duration {
+        self.config.subscription_renewal.unwrap_or_default()
+    }
+
     /// Poll every interval until `block` is indexed, for one renewal time
     /// from now at most.
     fn wait_for(&mut self, block: u64) {
-        let renewal = self.config.subscription_renewal.unwrap_or_default();
+        let renewal = self.renewal_time();
         self.awaited = Some(Awaited {
             block: self
                 .awaited
@@ -358,10 +415,17 @@ impl Standing {
             .channel_size(STREAM_CAPACITY)
             .await
             .context("eth_subscribe")?;
+        // After subscribing: a log of a later block is pushed, and one up to
+        // this block may lie past what the polled endpoint holds.
+        let head = connection
+            .get_block_number()
+            .await
+            .context("the head over the WebSocket")?;
         Ok(Self {
             logs,
             connection,
             watched,
+            head,
         })
     }
 }

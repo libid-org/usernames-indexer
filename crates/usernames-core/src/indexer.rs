@@ -226,8 +226,9 @@ enum Fetched {
     /// Committed, with this many new events.
     Committed(usize),
     /// Not committed: a reorg found after its hash was read, or an event of
-    /// an indexed block that the journal lacks, rolled the chain back.
-    RolledBack,
+    /// an indexed block that the journal lacks, rolled the chain back to this
+    /// block.
+    RolledBack(u64),
 }
 
 /// What a window's `eth_getLogs` answered, each part in chain order.
@@ -248,8 +249,8 @@ enum Fork {
     /// below the head, which matched, or is 0 when none stands there.
     Behind { unchecked: u64 },
     /// A reorg replaced kept blocks; the chain is rolled back to the newest
-    /// one it still holds.
-    RolledBack,
+    /// one it still holds, this block.
+    RolledBack(u64),
 }
 
 /// What a window writes of the stored protocol values.
@@ -953,7 +954,7 @@ impl<'a> Session<'a> {
         // target, and as the window error the backfill read's, or none; the
         // next poll reads the head and the final block again.
         let mut vouched_cursor = true;
-        let mut rolled_back = false;
+        let mut rolled_back = None;
         if !first_keeps {
             match self.fork(&head).await? {
                 Fork::Held => {}
@@ -967,7 +968,7 @@ impl<'a> Session<'a> {
                     indexer.withdraw_final(unchecked).await;
                     self.final_stored = false;
                 }
-                Fork::RolledBack => rolled_back = true,
+                Fork::RolledBack(to) => rolled_back = Some(to),
             }
         }
         // `head` is how far the chain has grown, `target` how far this loop
@@ -982,7 +983,7 @@ impl<'a> Session<'a> {
                 .await;
 
         let mut total = 0usize;
-        if rolled_back {
+        if rolled_back.is_some() {
             // Nothing to store or fetch: the next poll reads head and tag
             // again.
         } else if from > target {
@@ -1002,7 +1003,7 @@ impl<'a> Session<'a> {
                 }
             }
         }
-        while !rolled_back && from <= target && !cancel.is_cancelled() {
+        while rolled_back.is_none() && from <= target && !cancel.is_cancelled() {
             let to = config.window_end(from, target);
             // Renewed before the fetch as well as after the commit: the fetch
             // is the slow part, and a report expiring during it would refuse
@@ -1019,8 +1020,8 @@ impl<'a> Session<'a> {
                     self.final_stored = true;
                     vouched |= one_window;
                 }
-                Fetched::RolledBack => {
-                    rolled_back = true;
+                Fetched::RolledBack(to) => {
+                    rolled_back = Some(to);
                     if one_window {
                         indexer
                             .writer
@@ -1039,13 +1040,14 @@ impl<'a> Session<'a> {
             tracing::info!(events = total, through_block = from - 1, "indexed");
         }
         Ok(Polled {
-            through: from.saturating_sub(1),
+            through: rolled_back.unwrap_or(from.saturating_sub(1)),
             head: head.number,
             settled: vouched
-                && !rolled_back
+                && rolled_back.is_none()
                 && self.final_stored
                 && self.values == ProtocolValues::Current
                 && indexer.backfilled.load(Ordering::Relaxed),
+            rolled_back: rolled_back.is_some(),
         })
     }
 
@@ -1077,8 +1079,8 @@ impl<'a> Session<'a> {
         let hash = match keep_hash {
             Some(head) => {
                 let hash = self.held_hash(head, to).await?;
-                if let Fork::RolledBack = self.fork(head).await? {
-                    return Ok(Fetched::RolledBack);
+                if let Fork::RolledBack(to) = self.fork(head).await? {
+                    return Ok(Fetched::RolledBack(to));
                 }
                 Some(hash)
             }
@@ -1101,8 +1103,8 @@ impl<'a> Session<'a> {
             .filter(|log| log.block_number > read_through)
             .any(Protocol::changed_by);
         if let Some(head) = keep_hash {
-            if self.index_again(again, head).await? {
-                return Ok(Fetched::RolledBack);
+            if let Some(to) = self.index_again(again, head).await? {
+                return Ok(Fetched::RolledBack(to));
             }
         }
         // A log of block `to` from another block than the one whose hash is
@@ -1174,20 +1176,20 @@ impl<'a> Session<'a> {
 
     /// Whether `again`, the logs of indexed blocks as the endpoint answers
     /// them now, holds an event the journal lacks. The chain is then rolled
-    /// back to the newest kept block below it, and the next poll indexes from
-    /// there: the projections take the events in chain order alone. An event
-    /// the journal holds and `again` lacks changes nothing, as an endpoint
-    /// behind the chain answers without it.
+    /// back to the newest kept block below it, which is returned, and the next
+    /// poll indexes from there: the projections take the events in chain order
+    /// alone. An event the journal holds and `again` lacks changes nothing, as
+    /// an endpoint behind the chain answers without it.
     async fn index_again(
         &mut self,
         mut again: Vec<Log>,
         head: &Head,
-    ) -> anyhow::Result<bool> {
+    ) -> anyhow::Result<Option<u64>> {
         let indexer = self.indexer;
         let writer = &indexer.writer;
         again.retain(|log| indexer.journals(log));
         if again.is_empty() {
-            return Ok(false);
+            return Ok(None);
         }
         let position = |log: &Log| log.block_number.zip(log.log_index);
         let positions: Vec<(u64, u64)> = again.iter().filter_map(position).collect();
@@ -1212,7 +1214,7 @@ impl<'a> Session<'a> {
             .find(|log| indexer.config.contracts.stops_at(log))
             .and_then(|log| log.block_number);
         let Some(block) = first.into_iter().chain(stops).min() else {
-            return Ok(false);
+            return Ok(None);
         };
         let hash = self.held_hash(head, block).await?;
         anyhow::ensure!(
@@ -1240,7 +1242,7 @@ impl<'a> Session<'a> {
         // The rollback withdrew the protocol values: the window that reaches
         // the target reads them again.
         self.values = ProtocolValues::Outdated;
-        Ok(true)
+        Ok(Some(to))
     }
 
     /// Store the final block before a window when the cursor stands at it
@@ -1369,7 +1371,7 @@ impl<'a> Session<'a> {
                 // The rollback withdrew the protocol values: the window that
                 // reaches the target reads them again.
                 self.values = ProtocolValues::Outdated;
-                return Ok(Fork::RolledBack);
+                return Ok(Fork::RolledBack(block));
             }
         }
         let oldest = kept[below..]

@@ -147,13 +147,14 @@ struct Shared {
     filters: watch::Sender<Vec<LogsRange>>,
     /// When the indexer asked for each WebSocket, in order.
     sockets: watch::Sender<Vec<Instant>>,
-    /// Whether a subscription's socket closes once it is answered.
+    /// Whether a subscription's socket closes once it stood.
     short_lived: watch::Sender<bool>,
     /// Whether a request for a WebSocket is answered `503`.
     sockets_refused: watch::Sender<bool>,
     /// Whether a request for a WebSocket goes unanswered.
     sockets_held: watch::Sender<bool>,
-    /// The addresses of every subscription answered, in order.
+    /// The addresses of every subscription that stood, its head answered too,
+    /// in order.
     subscriptions: watch::Sender<Vec<Vec<Address>>>,
     /// Whether the node's logs are withheld from the subscriptions.
     silent: watch::Sender<bool>,
@@ -179,9 +180,16 @@ struct Subscribe {
     params: (String, Filter),
 }
 
-/// The answer to an `eth_subscribe` request.
+/// The request that follows on a subscribed socket: `eth_blockNumber`.
+#[derive(Deserialize)]
+struct HeadCall {
+    id: u64,
+    method: String,
+}
+
+/// The answer to a request on a WebSocket.
 #[derive(Serialize)]
-struct Subscribed {
+struct Answered {
     jsonrpc: &'static str,
     id: u64,
     result: U64,
@@ -642,8 +650,8 @@ impl Relay {
         self.shared.sockets_held.send_replace(held);
     }
 
-    /// Close each subscription's socket once it is answered from now on, or
-    /// let it stand again.
+    /// Close each subscription's socket once it stood from now on, or let it
+    /// stand on again.
     pub fn close_each_socket(&self, short_lived: bool) {
         self.shared.short_lived.send_replace(short_lived);
     }
@@ -664,12 +672,13 @@ impl Relay {
             .expect("the relay outlives its sockets");
     }
 
-    /// The addresses of every subscription answered, in order.
+    /// The addresses of every subscription that stood, in order.
     pub fn subscriptions(&self) -> Vec<Vec<Address>> {
         self.shared.subscriptions.borrow().clone()
     }
 
-    /// Return once `times` subscriptions were answered.
+    /// Return once `times` subscriptions stood: each was answered, and the
+    /// head asked for after it.
     pub async fn subscribed(&self, times: usize) {
         self.shared
             .subscriptions
@@ -785,7 +794,7 @@ impl Shared {
             .await
             .expect("anvil subscribes");
         let mut pushed = self.pushed.subscribe();
-        let answer = serde_json::to_string(&Subscribed {
+        let answer = serde_json::to_string(&Answered {
             jsonrpc: "2.0",
             id,
             result: SUBSCRIPTION,
@@ -800,6 +809,27 @@ impl Shared {
                 return;
             }
         }
+        let HeadCall { id, method } = loop {
+            match socket.recv().await {
+                Some(Ok(Message::Text(request))) => {
+                    break serde_json::from_str(&request).expect("a request")
+                }
+                Some(Ok(_)) => {}
+                Some(Err(_)) | None => return,
+            }
+        };
+        assert_eq!(method, "eth_blockNumber");
+        let head = node.get_block_number().await.expect("anvil's head");
+        let answer = serde_json::to_string(&Answered {
+            jsonrpc: "2.0",
+            id,
+            result: U64::from(head),
+        })
+        .expect("an answer serializes");
+        if socket.send(Message::Text(answer.into())).await.is_err() {
+            return;
+        }
+        // Closed before this answer, the subscription never stood.
         let addresses = filter.address.iter().copied().collect();
         self.subscriptions
             .send_modify(|subscriptions| subscriptions.push(addresses));

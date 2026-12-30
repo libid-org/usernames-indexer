@@ -157,19 +157,28 @@ the poll's `eth_getLogs`.
 
 - **A log** of a block past the cursor polls every `POLL_INTERVAL` until that
   block is indexed, for one renewal time after the newest log at most. A log
-  at or below the cursor, or one the chain removed, polls at once.
+  at or below the cursor, or one the chain removed, polls at once; where its
+  block is not the indexed one, the loop polls on until the rollback and until
+  that block of the new fork is indexed, for one renewal time at most.
+  `SUBSCRIPTION_RENEWAL` must be longer than the chain takes for
+  `CONFIRMATIONS` blocks: past it an event waits for the next renewal.
 - **A renewal** opens a new connection, closes the old one once the new one is
   subscribed, and polls once: the blocks since the last poll are read whether
-  or not a log came. A window that changes the contracts to read renews at
-  once. Keep the blocks a chain makes in one renewal time to at most
-  half of `MAX_BLOCK_RANGE`, or a quiet chain's blocks are asked for only once.
+  or not a log came. After a first subscription, or one that follows a lost
+  connection, the loop polls until the head the socket named is indexed, for
+  one renewal time at most. A window that changes the contracts to read renews
+  at once. Keep the blocks a chain makes in one renewal time to at most half of
+  `MAX_BLOCK_RANGE`, or a quiet chain's blocks are asked for only once.
 - **Without a subscription**, on an endpoint that refuses it or after its
   connection ended, the loop polls every `POLL_INTERVAL`. A lost connection is
   opened again at once, at most once a `POLL_INTERVAL`; a refused one is tried
   at each renewal time.
 - **The report** is renewed while the loop waits over a standing subscription,
   so `STALE_AFTER` needs no more than it does without one. The stored head,
-  the target and, under a tag, the final block move with a poll alone.
+  the target and, under a tag, the final block move with a poll alone. A node
+  that stalls while its socket still answers pings has the report renewed for up
+  to `STALE_AFTER` plus one renewal time past its last block, and the report
+  expires `STALE_AFTER` after that.
 
 ## API
 
