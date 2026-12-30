@@ -104,7 +104,8 @@ struct Standing {
     head: u64,
 }
 
-/// The newest block past the indexed ones that is known to matter.
+/// The newest block that is known to matter and not indexed: past the indexed
+/// ones, or one of theirs that a reorg replaced.
 struct Awaited {
     block: u64,
     /// When the loop stops polling for it: a log may name a block the chain
@@ -115,7 +116,7 @@ struct Awaited {
 /// How a poll ended.
 #[derive(Clone, Copy)]
 pub(super) struct Polled {
-    /// The block the index stands at.
+    /// The block the index stands at, after a rollback too.
     pub(super) through: u64,
     /// The head it read.
     pub(super) head: u64,
@@ -159,13 +160,15 @@ impl<'a> LogWatch<'a> {
     ) -> bool {
         let now = Instant::now();
         let interval = now + self.config.poll_interval;
-        self.awaited = self
-            .awaited
-            .take()
-            .filter(|awaited| awaited.block > polled.through && awaited.until > now);
         self.reorg_until = self
             .reorg_until
             .filter(|until| !polled.rolled_back && *until > now);
+        // Until the rollback the index stands on the old fork: a block it
+        // reached there says nothing of the new fork's.
+        let replaced = self.reorg_until.is_some();
+        self.awaited = self.awaited.take().filter(|awaited| {
+            (replaced || awaited.block > polled.through) && awaited.until > now
+        });
         if let Some(head) = self.awaits_head.take() {
             let head = head.max(polled.head);
             if head > polled.through {
@@ -324,6 +327,7 @@ impl<'a> LogWatch<'a> {
     /// one its chain removed, may tell of a reorg: polled for at `interval`,
     /// which has passed unless the last poll just ended, and where it tells
     /// against the indexed blocks, every interval until they are rolled back.
+    /// The block of the new fork that such a log stands in is awaited too.
     async fn note(&mut self, log: &Log, through: u64, interval: Instant) -> Instant {
         let Some(block) = log
             .block_number
@@ -331,6 +335,9 @@ impl<'a> LogWatch<'a> {
         else {
             if self.tells_of_reorg(log, through).await {
                 self.reorg_until = Some(Instant::now() + self.renewal_time());
+                if let Some(block) = log.block_number.filter(|_| !log.removed) {
+                    self.wait_for(block);
+                }
             }
             return interval;
         };

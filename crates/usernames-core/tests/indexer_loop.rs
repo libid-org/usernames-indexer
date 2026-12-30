@@ -159,6 +159,15 @@ struct Running {
     task: JoinHandle<Result<(), Superseded>>,
 }
 
+/// An indexer that waits with two binds indexed.
+struct TwoBinds {
+    running: Running,
+    /// The block the first landed in.
+    first: u64,
+    /// The block the second landed in.
+    second: u64,
+}
+
 /// An indexer under a tag whose final block, `tagged`, stands between the kept
 /// blocks `kept` and `newest`.
 struct TaggedFinal {
@@ -283,6 +292,28 @@ impl Chain {
             .expect("the indexer subscribed");
         self.waiting(confirmations).await;
         running
+    }
+
+    /// Run the indexer over a subscription until it waits with two binds
+    /// indexed, each in a window of its own: `alice`'s "alice" and, a block
+    /// or more later, `bob`'s "bob".
+    async fn two_binds(&mut self, alice: Address, bob: Address) -> TwoBinds {
+        let running = self
+            .run_until_waiting(IndexerConfig {
+                reorg_depth: 20,
+                ..self.subscribing(0, UNREACHED)
+            })
+            .await;
+        let first = self.bind("alice", alice).await;
+        self.wait_for_index(first).await;
+        let second = self.bind("bob", bob).await;
+        self.wait_for_index(second).await;
+        self.waiting(0).await;
+        TwoBinds {
+            running,
+            first,
+            second,
+        }
     }
 
     /// Return once the loop made no call for five poll intervals, blocks
@@ -504,6 +535,13 @@ impl Chain {
     /// Every block from `block` on replaced by as many empty ones, their
     /// transactions dropped.
     async fn replace_from(&self, block: u64) {
+        let blocks = self.drop_from(block).await;
+        self.mine(blocks).await;
+    }
+
+    /// Take `block` and every one after it off the chain, their transactions
+    /// too; how many went.
+    async fn drop_from(&self, block: u64) -> u64 {
         let blocks = self.head().await - block + 1;
         let provider = &self.node.provider;
         provider
@@ -514,7 +552,7 @@ impl Chain {
             .anvil_drop_all_transactions()
             .await
             .expect("the transactions dropped");
-        self.mine(blocks).await;
+        blocks
     }
 
     /// Runs the indexer under a tag until its final block, past the block
@@ -2397,18 +2435,10 @@ async fn a_removed_log_rolls_the_chain_back_at_once() {
     let mut chain =
         Chain::start(ChainId::IndexerLoopARemovedLogRollsTheChainBackAtOnce.id()).await;
     let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
-    let running = chain
-        .run_until_waiting(IndexerConfig {
-            reorg_depth: 20,
-            ..chain.subscribing(0, UNREACHED)
-        })
-        .await;
-    let first = chain.bind("alice", alice).await;
-    chain.wait_for_index(first).await;
-    let second = chain.bind("bob", bob).await;
-    chain.wait_for_index(second).await;
+    let TwoBinds {
+        running, second, ..
+    } = chain.two_binds(alice, bob).await;
     let mut log = chain.registry_log(second).await;
-    chain.waiting(0).await;
 
     chain.replace_from(second).await;
     chain.mine(1).await;
@@ -2428,18 +2458,10 @@ async fn a_removed_log_is_polled_for_until_the_rollback() {
         Chain::start(ChainId::IndexerLoopARemovedLogIsPolledForUntilTheRollback.id())
             .await;
     let (alice, bob) = (chain.accounts()[0], chain.accounts()[1]);
-    let running = chain
-        .run_until_waiting(IndexerConfig {
-            reorg_depth: 20,
-            ..chain.subscribing(0, UNREACHED)
-        })
-        .await;
-    let first = chain.bind("alice", alice).await;
-    chain.wait_for_index(first).await;
-    let second = chain.bind("bob", bob).await;
-    chain.wait_for_index(second).await;
+    let TwoBinds {
+        running, second, ..
+    } = chain.two_binds(alice, bob).await;
     let mut log = chain.registry_log(second).await;
-    chain.waiting(0).await;
 
     chain.relay.silence(true);
     let polls = chain.relay.count("eth_getBlockByNumber");
@@ -2458,6 +2480,52 @@ async fn a_removed_log_is_polled_for_until_the_rollback() {
     chain.wait_for_index(second + 1).await;
     assert_eq!(chain.resolve("alice").await, Ok(alice));
     assert_eq!(chain.resolve("bob").await, Err(StatusCode::NOT_FOUND));
+    chain.waiting(0).await;
+    chain.stop(running).await;
+}
+
+/// A log of the new fork in a block the index stood at is awaited through the
+/// rollback, which the polled endpoint may allow before it holds that block.
+#[tokio::test]
+async fn a_log_of_a_replaced_block_is_awaited_through_the_rollback() {
+    let mut chain = Chain::start(
+        ChainId::IndexerLoopALogOfAReplacedBlockIsAwaitedThroughTheRollback.id(),
+    )
+    .await;
+    let (alice, bob, carol) = (
+        chain.accounts()[0],
+        chain.accounts()[1],
+        chain.accounts()[2],
+    );
+    let TwoBinds {
+        running,
+        first,
+        second,
+    } = chain.two_binds(alice, bob).await;
+    let mut watch = ChainWatch::new(&chain.pool, chain.writer.store()).await;
+
+    // The polled endpoint stands one block below the new fork's bind.
+    chain.relay.pin_latest(Some(second - 1));
+    chain.drop_from(first).await;
+    chain.mine(1).await;
+    // A bind takes as many blocks as bob's did after `first`.
+    assert_eq!(chain.bind("carol", carol).await, second);
+    watch
+        .until(|state| state.position().cursor == Some(second - 1))
+        .await;
+    let polls = chain.relay.count("eth_getBlockByNumber");
+    timeout(
+        PATIENCE,
+        chain.relay.called("eth_getBlockByNumber", polls + 10),
+    )
+    .await
+    .expect("the loop polls for the new fork's block");
+
+    chain.relay.pin_latest(None);
+    chain.wait_for_index(second).await;
+    assert_eq!(chain.resolve("alice").await, Err(StatusCode::NOT_FOUND));
+    assert_eq!(chain.resolve("bob").await, Err(StatusCode::NOT_FOUND));
+    assert_eq!(chain.resolve("carol").await, Ok(carol));
     chain.waiting(0).await;
     chain.stop(running).await;
 }
