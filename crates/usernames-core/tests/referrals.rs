@@ -53,11 +53,13 @@ static SUITE: Mutex<()> = Mutex::const_new(());
 const X: KnownPlatform = KnownPlatform::X;
 const NATIVE: Address = address!("EeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE");
 
-const ALICE: Address = Address::repeat_byte(0xA1);
-const BOB: Address = Address::repeat_byte(0xB2);
-const CAROL: Address = Address::repeat_byte(0xC3);
-const DAVE: Address = Address::repeat_byte(0xD4);
-const ERIN: Address = Address::repeat_byte(0xE6);
+// No other suite's: what an address holds is read across every chain, those
+// that another suite left rows on too.
+const ALICE: Address = Address::repeat_byte(0x91);
+const BOB: Address = Address::repeat_byte(0x92);
+const CAROL: Address = Address::repeat_byte(0x93);
+const DAVE: Address = Address::repeat_byte(0x94);
+const ERIN: Address = Address::repeat_byte(0x95);
 
 /// What the suite's binds pay, and the referrer's share of it at the rate:
 /// the splitter reports the share whatever became of it.
@@ -1047,6 +1049,10 @@ async fn an_unknown_handle_has_no_referrals() {
 #[tokio::test]
 async fn a_holders_referrals_answer_pinned_bytes() {
     const KIM: Address = Address::repeat_byte(0x6B);
+    // The binders the hashes were taken with; none is read by its address.
+    const BOB: Address = Address::repeat_byte(0xB2);
+    const CAROL: Address = Address::repeat_byte(0xC3);
+    const DAVE: Address = Address::repeat_byte(0xD4);
     let suite = TwoChains::open(&SUITE, CHAIN, OTHER_CHAIN).await;
     suite.bind(CHAIN, 1, "kim_b", KIM).await;
     suite.bind(OTHER_CHAIN, 2, "kim_b", KIM).await;
