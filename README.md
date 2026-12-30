@@ -162,10 +162,11 @@ the poll's `eth_getLogs`.
   renewal time at most.
 - **A renewal** opens a new connection, closes the old one once the new one is
   subscribed, and polls once: the blocks since the last poll are read whether
-  or not a log came. A first subscription, and one after a lost connection,
-  polls until the head its socket named is indexed. A window that changes the contracts to read renews at
-  once. Keep the blocks a chain makes in one renewal time to at most
-  half of `MAX_BLOCK_RANGE`, or a quiet chain's blocks are asked for only once.
+  or not a log came. After a first subscription, or one that follows a lost
+  connection, the loop polls until the head the socket named is indexed, for
+  one renewal time at most. A window that changes the contracts to read renews
+  at once. Keep the blocks a chain makes in one renewal time to at most half of
+  `MAX_BLOCK_RANGE`, or a quiet chain's blocks are asked for only once.
 - **Without a subscription**, on an endpoint that refuses it or after its
   connection ended, the loop polls every `POLL_INTERVAL`. A lost connection is
   opened again at once, at most once a `POLL_INTERVAL`; a refused one is tried
