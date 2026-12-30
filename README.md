@@ -176,8 +176,9 @@ the poll's `eth_getLogs`.
 - **The report** is renewed while the loop waits over a standing subscription,
   so `STALE_AFTER` needs no more than it does without one. The stored head,
   the target and, under a tag, the final block move with a poll alone. A node
-  that stalls while its socket still answers pings keeps the report fresh for
-  one renewal time past its last block, and `STALE_AFTER` runs from there.
+  that stalls while its socket still answers pings has the report renewed for up
+  to `STALE_AFTER` plus one renewal time past its last block, and the report
+  expires `STALE_AFTER` after that.
 
 ## API
 
